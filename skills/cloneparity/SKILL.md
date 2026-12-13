@@ -22,11 +22,11 @@ Use the first of these that works, and use it in place of `cloneparity` below:
 1. `cloneparity --version`
 2. `python -m cloneparity --version` (installed as a package, or `PYTHONPATH`
    pointing to a CloneParity checkout)
-3. `uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.0.0 cloneparity --version`
+3. `uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.1.0 cloneparity --version`
    (needs network once)
 
 If none works, ask the user to install it
-(`pipx install git+https://github.com/DamsLeMaso/CloneParity@v1.0.0`). Do not
+(`pipx install git+https://github.com/DamsLeMaso/CloneParity@v1.1.0`). Do not
 replace it with a hand-made `git clone` test: that checks one clone, not
 which local items are required, and misses worktree, environment and
 case-sensitivity differences.
@@ -43,7 +43,7 @@ cloneparity verify -- <test command>
 |---|---|---|---|
 | 0 | parity | a fresh checkout passes | done |
 | 1 | broken | fails fresh, passes with local state | run `check` (step 2) |
-| 3 | baseline_failed | fails with all local state | `check`: if it lists `breaking` items, your local state breaks the command (clean or restore them, after asking); otherwise the command itself fails: read its output |
+| 3 | baseline_failed | fails with all local state | `check`: if it lists `breaking` items, your local state breaks the command (clean or restore them, after asking; `required` items, if any, are needed as well); otherwise the command itself fails: read its output |
 | 2 | inconclusive | flaky or out of budget | re-run, or raise `--timeout` / `--max-experiments` |
 | 4 | error | usage, git or output error | read stderr |
 

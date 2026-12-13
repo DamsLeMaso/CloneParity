@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-12-13
 
 - Reverse search: when the command fails with all local state but a fresh
   checkout passes, `check` isolates and verifies a 1-minimal set of local
@@ -11,6 +11,10 @@
   google/elephant-goldfish-model#683 and tekmora/praetor#1234, where nested
   Claude Code worktrees under `.claude/worktrees/` break a test or a scan
   that passes in a clean checkout.
+- When the command needs some local items and fails on others (a fresh
+  checkout and the full tree both fail), `check` looks for a passing
+  configuration by leaving out parts of the local state, then isolates and
+  verifies both sets. Reports list them in separate sections.
 - Nested Git worktrees and repositories (for example `.claude/worktrees/x`)
   are kept as one unit: the analysis no longer narrows them down to a file
   inside them, and the hint is `git worktree remove` or skipping the folder,
@@ -26,6 +30,14 @@
   the command fails everywhere.
 - `PATH` and mixed-installation warnings are shown only when no local cause
   explains a `baseline_failed`.
+- `list --json` prints the candidates, withheld, excluded and skipped paths
+  as JSON.
+- A repository without commits gets a clear error: a fresh clone would be
+  empty.
+- On Windows, a stray file named after a device (`NUL`, `CON`...) is reported
+  as unreadable instead of as a write outside the checkout.
+- Fixed: the home directory was not replaced with `~` in output that prints
+  paths with doubled backslashes, such as a Node.js error object.
 
 ## 1.0.0 - 2026-12-13
 

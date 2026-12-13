@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cloneparity"
-version = "1.0.0"
+version = "1.1.0"
 description = "Your project works. But does a fresh clone? Finds the minimal, verified set of local files and settings your build or tests silently depend on."
 readme = "README.md"
 license = "MIT"

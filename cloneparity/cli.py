@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import signal
 import sys
 from pathlib import Path
@@ -81,6 +82,7 @@ def _parser() -> argparse.ArgumentParser:
 
     lst = sub.add_parser("list", help="list candidate local state without running anything")
     _common(lst)
+    lst.add_argument("--json", action="store_true", help="print the list as JSON")
     sub.add_parser("mcp", help="run the Model Context Protocol server on stdio")
     return p
 
@@ -203,6 +205,11 @@ def _run(args) -> int:
     try:
         if args.action == "list":
             found = Analyzer(args.repo, options_from(args)).discover()
+            if args.json:
+                print(json.dumps({"candidates": [{"kind": c.kind, "path": c.path} for c in found.candidates],
+                                  "withheld": found.withheld, "excluded": found.excluded,
+                                  "skipped": found.skipped}, indent=2))
+                return 0
             for c in found.candidates:
                 print(f"{c.kind:<10} {c.path}")
             for rel, reason in found.withheld.items():

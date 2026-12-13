@@ -3,7 +3,7 @@
 ```
 cloneparity verify [options] -- COMMAND [ARGS...]
 cloneparity check  [options] -- COMMAND [ARGS...]
-cloneparity list   [options]
+cloneparity list   [options] [--json]
 cloneparity mcp
 ```
 
@@ -15,7 +15,8 @@ cloneparity mcp
   command fails with all local state but passes in a fresh checkout, it names
   instead the local items that break it (`baseline_failed`, causes with
   `"effect": "breaks"` and fix `clean`, `restore` or `unset`).
-- `list` shows what a fresh clone would not have and runs nothing.
+- `list` shows what a fresh clone would not have and runs nothing; `--json`
+  prints it as JSON for scripts.
 - `mcp` starts the [MCP server](MCP.md).
 
 `verify` accepts the options of `check` that make sense for one or two runs:
@@ -71,7 +72,7 @@ It runs from the root of each checkout with `CLONEPARITY=1` set.
 | 0 | `parity` |
 | 1 | `broken` |
 | 2 | `inconclusive` |
-| 3 | `baseline_failed` (with `check`, `causes` lists breaking items when a fresh checkout passes) |
+| 3 | `baseline_failed` (with `check`, `causes` may list items that break the command and items it needs) |
 | 4 | usage, Git or output error (a report or `.worktreeinclude` that cannot be written) |
 | 130 | `interrupted` |
 

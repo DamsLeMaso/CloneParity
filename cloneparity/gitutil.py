@@ -96,7 +96,8 @@ def repo_root(path: str | os.PathLike) -> Path:
 def head_commit(repo: Path) -> str:
     out = git(["rev-parse", "--verify", "--quiet", "HEAD"], repo, check=False).strip()
     if not out:
-        raise GitError("the repository has no commit yet; commit something first")
+        raise GitError("the repository has no commit yet, so a fresh clone would be empty and every file "
+                       "is local state; commit the project first")
     return out
 
 

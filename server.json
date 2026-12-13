@@ -7,12 +7,12 @@
     "url": "https://github.com/DamsLeMaso/CloneParity",
     "source": "github"
   },
-  "version": "1.0.0",
+  "version": "1.1.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "cloneparity",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "runtimeHint": "uvx",
       "packageArguments": [
         {"type": "positional", "value": "mcp"}

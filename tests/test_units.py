@@ -14,7 +14,8 @@ from cloneparity.process import run_command  # noqa: E402
 from cloneparity.recommend import classify, fix_plan, recommend  # noqa: E402
 from cloneparity.reduce import ddmin  # noqa: E402
 from cloneparity.secretscan import is_secret_name, redact, scan_bytes  # noqa: E402
-from cloneparity.workspace import safe_rel  # noqa: E402
+from cloneparity.secretscan import SecretGuard  # noqa: E402
+from cloneparity.workspace import Transfer, TransferLog, safe_rel  # noqa: E402
 
 FAKE_GH = "ghp_" + "A1b2C3d4" * 5
 FAKE_AWS = "AKIA" + "ABCDEFGHIJKLMNOP"
@@ -66,6 +67,24 @@ class PathTests(unittest.TestCase):
         for bad in ["../x", "a/../../x", "/etc/passwd", "C:/x", "a\\b", ""]:
             with self.assertRaises(ValueError, msg=bad):
                 safe_rel(bad)
+
+
+    @unittest.skipUnless(os.name == "nt", "Windows device names")
+    def test_windows_device_name_is_reported_not_written(self):
+        # A stray `NUL` file, as left by `cmd > NUL` run from a POSIX shell.
+        with tempfile.TemporaryDirectory() as tmp:
+            log = TransferLog()
+            self.assertIsNone(Transfer(Path(tmp), SecretGuard(), [])._dest(Path(tmp), "NUL", log))
+            self.assertIn("NUL", log.unreadable)
+            self.assertFalse(log.unsafe)
+
+
+class ReportTests(unittest.TestCase):
+    def test_home_directory_is_hidden_in_every_form(self):
+        from cloneparity.report import _home_variants, _sanitize
+        home = str(Path.home())
+        text = f"{home}/a {home.replace(chr(92), '/')}/b {home.replace(chr(92), chr(92) * 2)}/c"
+        self.assertEqual(_sanitize(text, set(), _home_variants(), True), "~/a ~/b ~/c")
 
 
 class DdminTests(unittest.TestCase):

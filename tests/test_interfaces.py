@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -67,6 +68,18 @@ class InterfaceTests(unittest.TestCase):
         with redirect_stdout(stdout):
             self.assertEqual(main(["list", "--repo", str(self.repo.path)]), 0)
         self.assertIn("ignored    local", stdout.getvalue())
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            self.assertEqual(main(["list", "--json", "--repo", str(self.repo.path)]), 0)
+        self.assertIn({"kind": "ignored", "path": "local"}, json.loads(stdout.getvalue())["candidates"])
+
+    def test_cli_list_without_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                self.assertEqual(main(["list", "--repo", tmp]), 4)
+        self.assertIn("no commit yet", stderr.getvalue())
 
     def test_mcp_protocol(self):
         messages = [

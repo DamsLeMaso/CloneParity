@@ -107,7 +107,11 @@ class Transfer:
             if is_link(current) or (current.exists() and not current.is_dir()):
                 log.unsafe.add(rel)
                 return None
-        if not _within(Path(os.path.abspath(dest)), root):
+        absolute = os.path.abspath(dest)
+        if absolute.startswith("\\\\.\\"):  # Windows maps NUL, CON, COM1... to devices
+            log.unreadable[rel] = "Windows device name (NUL, CON, COM1...): cannot be recreated in a checkout"
+            return None
+        if not _within(Path(absolute), root):
             log.unsafe.add(rel)
             return None
         return dest

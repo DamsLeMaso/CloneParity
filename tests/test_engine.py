@@ -434,6 +434,21 @@ class DiagnosisTests(unittest.TestCase):
         # Its `.git` file points into the original repository: never copied into a checkout.
         self.assertIn(".claude/worktrees/feature/.git", r.external_links)
 
+    def test_needed_and_breaking_items_together(self):
+        # The command needs an untracked config and fails on a stale build file:
+        # both the full local state and a fresh checkout fail.
+        repo = self.make("build/\n", local={"app.cfg": "c", "build/stale.out": "s", "notes.txt": "n",
+                                            "build/keep.txt": "k", "draft.md": "d"})
+        cmd = py("import os, sys; sys.exit(0 if os.path.exists('app.cfg') "
+                 "and not os.path.exists('build/stale.out') else 1)")
+        r = analyze(repo.path, Options(command=cmd))
+        self.assertEqual((r.status, r.confirmed), (engine.BASELINE_FAILED, True), r.message)
+        effects = {c["path"]: c.get("effect", "needs") for c in r.causes}
+        self.assertEqual(effects, {"app.cfg": "needs", "build/stale.out": "breaks"})
+        self.assertIn("git clean -fdX -- build/stale.out   # -n to preview", r.fixes["cleanup"])
+        text = to_text(r)
+        self.assertLess(text.index("required:"), text.index("breaking:"))
+
     def test_budget_spent_on_alternatives_keeps_the_verdict(self):
         repo = self.make("*.local\n", local={f"{c}.local": c for c in "abcd"})
         cmd = requires("b.local")

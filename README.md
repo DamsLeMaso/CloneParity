@@ -2,25 +2,18 @@
 
 <!-- mcp-name: io.github.DamsLeMaso/cloneparity -->
 
-**Your tests pass locally but fail in CI, in a fresh clone or in an AI agent's
-worktree? CloneParity names the exact local file, folder or environment
-variable responsible, proves it, and prints the fix.**
+Tests pass in your working tree but fail in CI, in a fresh clone or in a
+coding agent's worktree? CloneParity finds the local files, folders and
+environment variables the command depends on, confirms them by rerunning it,
+and suggests a fix. It also finds the leftovers that make a command fail
+locally when a fresh clone passes.
 
-```console
-$ cloneparity check -- python -m unittest      # illustrative; examples/demo.py runs a reproducible case
-BROKEN (confirmed): A fresh checkout fails. Restoring 1 local item(s) makes it pass.
-Verified: the set passes on its own and every item is necessary.
-required:
-  ignored config.local.json [fix: copy]
-suggested fixes (hints, not verified):
-  .worktreeinclude: config.local.json
-output of experiment 2 (fresh checkout, no local state), last lines:
-  | FileNotFoundError: [Errno 2] No such file or directory: 'config.local.json'
-9 experiment(s), 8.8 s, exit code 1
-```
+![cloneparity check on the demo project: progress log, then the two required files and their fixes](docs/demo.svg)
 
-Here, `debug.log`, `.cache/` and `NOTES.md` were also present locally and
-correctly left out.
+A real run on [examples/demo.py](examples/demo.py)'s project
+(`python examples/demo_svg.py` regenerates the image). The other local items,
+`fixtures/orders.json`, `fixtures/cache/` and `build/out.log`, were tested and
+left out; `.env` was withheld as a secret and never copied.
 
 Running your tests in a fresh clone tells you *that* something is missing.
 CloneParity tells you *what*. It restores your local items into fresh
@@ -28,7 +21,7 @@ checkouts in controlled combinations, then reduces them with delta debugging to
 a **small, verified set of required items**. Each item comes with a fix
 category: `copy`, `commit`, `install`, `build`, `mkdir` or `env`.
 
-## Why now
+## Coding agents and worktrees
 
 Coding agents such as Codex, Claude Code and Conductor work in fresh git
 worktrees. A worktree has none of your ignored files: no `.env`, no local
@@ -37,8 +30,8 @@ there, the agent cannot tell whether its change broke them or its sandbox
 lacks a file. It is also easy for an agent, or you, to conclude "tests pass"
 after running them in a working tree full of uncommitted state.
 
-CloneParity answers that question in one command, in a form an agent can act
-on. It ships with an [MCP server](docs/MCP.md), an
+CloneParity answers that question with one command and a report an agent can
+read. It ships with an [MCP server](docs/MCP.md), an
 [Agent Skill](skills/cloneparity/SKILL.md) and an
 [AGENTS.md snippet](docs/AGENTS.md). It also writes the
 [`.worktreeinclude`](docs/AGENTS.md#worktreeinclude) lines that Claude Code,
@@ -49,14 +42,14 @@ the Codex app and Conductor read to copy ignored files into new worktrees.
 No install, with [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.0.0 cloneparity check -- npm test
+uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.1.0 cloneparity check -- npm test
 ```
 
 Or install the command:
 
 ```bash
-pipx install git+https://github.com/DamsLeMaso/CloneParity@v1.0.0
-# or: pip install git+https://github.com/DamsLeMaso/CloneParity@v1.0.0
+pipx install git+https://github.com/DamsLeMaso/CloneParity@v1.1.0
+# or: pip install git+https://github.com/DamsLeMaso/CloneParity@v1.1.0
 ```
 
 You need Python 3.10 or later and Git; there are no other dependencies.
@@ -65,7 +58,7 @@ You need Python 3.10 or later and Git; there are no other dependencies.
 
 ```bash
 cloneparity verify -- npm test              # fast yes/no: does a fresh clone pass? (1-2 runs)
-cloneparity check -- python -m pytest -q    # and if not, exactly what is missing
+cloneparity check -- python -m pytest -q    # and if not, what is missing
 cloneparity check --setup "npm ci" --exclude node_modules -- npm test
 cloneparity check --isolate-env -- make test        # also test environment variables
 cloneparity check --write-worktreeinclude -- pytest # append the copy fixes to .worktreeinclude
@@ -80,7 +73,7 @@ Reports: `--markdown`, `--json`, `--html`. All options: [docs/CLI.md](docs/CLI.m
 | 0 | `parity` | A fresh checkout passes on its own. |
 | 1 | `broken` | A fresh checkout fails; with `check`, the required local items were isolated. |
 | 2 | `inconclusive` | Local state does not explain the failure, or the budget ran out. |
-| 3 | `baseline_failed` | The command fails with all local state restored. If a fresh checkout passes, `check` names the local items that break it (see below); otherwise the command fails anyway, or needs a file withheld as a secret (the report says so). |
+| 3 | `baseline_failed` | The command fails with all local state restored. If a fresh checkout passes, `check` names the local items that break it (see below); if not, it also tries to isolate items that are needed and items that break it at the same time; otherwise the command fails anyway, or needs a file withheld as a secret (the report says so). |
 | 4 | error | Usage, Git or output error. |
 | 130 | `interrupted` | Ctrl+C; the report covers the experiments finished so far. |
 
@@ -108,6 +101,18 @@ test runner, a local edit, a variable. The fix is then a cleanup
 BASELINE_FAILED (confirmed): A fresh checkout passes, but your local state breaks the command: 1 local item(s) make it fail. Verified: the set breaks it on its own and every item is necessary.
 breaking:
   untracked tests/test_wip_tls.py [fix: clean]
+```
+
+When both happen at once (the command needs an uncommitted config file and
+fails on a stale build file, so the full tree and a fresh clone both fail),
+`check` reports the two sets, each verified:
+
+```
+BASELINE_FAILED (confirmed): A fresh checkout fails, and so does one with all local state: restoring 1 local item(s) makes it pass, and 1 other local item(s) break it. Verified: both sets hold on repeated runs and every item is necessary.
+required:
+  untracked app.cfg [fix: commit]
+breaking:
+  ignored build/stale.out [fix: clean]
 ```
 
 It also warns about things that would still break after copying:
@@ -163,7 +168,7 @@ It also warns about things that would still break after copying:
 ## GitHub Action
 
 ```yaml
-- uses: DamsLeMaso/CloneParity@v1.0.0
+- uses: DamsLeMaso/CloneParity@v1.1.0
   with:
     mode: verify            # or check
     command: python -m pytest -q
@@ -273,9 +278,11 @@ prints sensitive data (`--no-output` leaves output out).
   and are copied as a whole. Exclude them (`--exclude .venv`) and install
   dependencies with `--setup` instead when that is how your project builds.
 - Submodule contents are not restored.
-- The search for breaking items needs a fresh checkout that passes. When the
-  tree both lacks a needed item and holds a breaking one, neither set is
-  isolated: remove the suspect with `--exclude` and run again.
+- When the tree both lacks a needed item and holds a breaking one, the
+  search first looks for a passing configuration by leaving out a half, a
+  quarter, then an eighth of the local items (at most 14 runs). If the
+  breaking items are spread across all of these parts, it gives up: remove
+  the suspect with `--exclude` and run again.
 - Each experiment runs your command once (`--repeat` to run it more). The
   analyses in [docs/VALIDATION.md](docs/VALIDATION.md) took 5 to 24
   experiments; plan for a multiple of your command's duration. `verify`

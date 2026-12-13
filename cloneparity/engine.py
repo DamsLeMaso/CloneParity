@@ -37,7 +37,7 @@ from .gitutil import (
 )
 from .process import RunOutcome, run_command
 from .recommend import classify, fix_plan, recommend
-from .reduce import ddmin
+from .reduce import _split, ddmin
 from .secretscan import SecretGuard, redact, secret_env_values
 from .workspace import Transfer, change_time_ns, TransferLog, _within, is_link, matches, safe_rel
 
@@ -371,6 +371,7 @@ class Analyzer:
 
     # -------------------------------------------------------------- discovery
     def discover(self) -> Discovery:
+        head_commit(self.repo)  # a clear error for a repository without commits
         d = Discovery()
         submodules = gitlinks(self.repo)
         opts = self.opts
@@ -783,11 +784,13 @@ class Analyzer:
                 result = trial
         return result
 
-    def _refine(self, units: list[Candidate], want_pass: bool = True) -> list[Candidate]:
+    def _refine(self, units: list[Candidate], want_pass: bool = True, base=()) -> list[Candidate]:
         """Replace each required directory by a 1-minimal subset of its entries.
         The set ``others + children`` copies exactly what ``others + [unit]``
         copies, so its outcome is known and it is not re-run. ``want_pass``
-        False refines a set that makes the command fail."""
+        False refines a set that makes the command fail; ``base`` is restored
+        in every run but not refined."""
+        base = list(base)
         result = sorted(units)
         done: set[Candidate] = set()
         while True:
@@ -801,10 +804,11 @@ class Analyzer:
             if children is None:
                 continue
             others = [u for u in result if u != unit]
-            known = self._cache.get(frozenset(result))
+            known = self._cache.get(frozenset(base + result))
             if known is not None:
-                self._cache.setdefault(frozenset(others + children), known)
-            kept = ddmin(children, lambda s: self.experiment(others + list(s), f"refine {unit.path}/").passed == want_pass)
+                self._cache.setdefault(frozenset(base + others + children), known)
+            kept = ddmin(children, lambda s: self.experiment(base + others + list(s),
+                                                             f"refine {unit.path}/").passed == want_pass)
             result = sorted(others + kept)
 
     # -------------------------------------------------------------- analysis
@@ -971,6 +975,64 @@ class Analyzer:
                           f"{len(culprits)} local item(s) make it fail. {word}")
         return True
 
+    def _find_mixed(self, result: Result, candidates: list[Candidate]) -> bool:
+        """The command fails with all local state and with none. Some local items
+        may be needed while others break it. Look for a passing subset by leaving
+        out a half, a quarter, then an eighth of the candidates (at most 14
+        runs). From there, reduce what is needed, then what breaks it, and
+        verify both. Returns False if no passing subset was found."""
+        o = self.opts
+        passing = left_out = None
+        try:
+            for n in (2, 4, 8):
+                for chunk in _split(candidates, min(n, len(candidates))):
+                    rest = [c for c in candidates if c not in chunk]
+                    if self.experiment(rest, "mixed: leave out a part of the local state").passed:
+                        passing, left_out = rest, chunk
+                        break
+                if passing is not None or n >= len(candidates):
+                    break
+            if passing is None:
+                return False
+            required = ddmin(passing, lambda s: self.experiment(s, "reduce: what is needed").passed)
+            if o.refine:
+                required = self._directory_only(self._refine(required))
+            base = required
+            if self.experiment(required + left_out, "mixed: needed set + left-out items").passed:
+                base = passing  # the breakage involves other items of the passing set
+            breaking = ddmin(left_out, lambda s: not self.experiment(base + s, "reduce: what breaks it").passed)
+            if o.refine:
+                breaking = self._refine(breaking, want_pass=False, base=base)
+            confirmed = True
+            for i in range(o.verify_runs):
+                confirmed &= self.experiment(required, f"verify: needed set alone (run {i + 1})",
+                                             use_cache=False).passed
+                confirmed &= not self.experiment(base + breaking, f"verify: with the breaking set (run {i + 1})",
+                                                 use_cache=False).passed
+            for c in required:
+                confirmed &= not self.experiment([x for x in required if x != c], f"verify: without {c.key}",
+                                                 use_cache=False).passed
+            for c in breaking:
+                confirmed &= self.experiment(base + [x for x in breaking if x != c], f"verify: without {c.key}",
+                                             use_cache=False).passed
+        except BudgetExceeded:
+            found = ("Leaving out part of the local state makes it pass: some local items are needed and others "
+                     "break it, but" if passing is not None else "No part of the local state was isolated yet:")
+            result.message = (f"The command fails with all local state and with none. {found} the experiment budget "
+                              f"({o.max_experiments}) ran out; raise --max-experiments or narrow the candidates "
+                              "with --exclude.")
+            return True
+        result.confirmed = confirmed
+        result.causes = [self._cause(c, False) for c in required] + [self._breaking_cause(c) for c in breaking]
+        self._absolute_path_check(result, required)
+        result.minimality = ("1-minimal: each needed item is necessary for a pass and each breaking item for the "
+                             "failure. These are sufficient sets, not necessarily the smallest possible ones.")
+        word = ("Verified: both sets hold on repeated runs and every item is necessary." if confirmed else
+                "NOT confirmed: repeated runs disagreed, so the test may be flaky; treat the lists as hypotheses.")
+        result.message = (f"A fresh checkout fails, and so does one with all local state: restoring {len(required)} "
+                          f"local item(s) makes it pass, and {len(breaking)} other local item(s) break it. {word}")
+        return True
+
     def _nested_checkout(self, c: Candidate) -> str | None:
         """"worktree" or "repository" when ``c`` is a nested Git checkout (a
         folder with its own `.git`), else None."""
@@ -1083,6 +1145,8 @@ class Analyzer:
             if not full.passed:
                 result.status = BASELINE_FAILED
                 if candidates and self._find_breaking(result, candidates):
+                    return
+                if len(candidates) >= 2 and self._find_mixed(result, candidates):
                     return
                 note = self._not_copied_note()
                 result.message = ("The command fails even in a checkout that holds all the local state CloneParity "

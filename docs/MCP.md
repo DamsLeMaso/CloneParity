@@ -18,14 +18,14 @@ with `notifications/progress`.
 
 ## Setup
 
-Install CloneParity (`pipx install git+https://github.com/DamsLeMaso/CloneParity@v1.0.0`)
+Install CloneParity (`pipx install git+https://github.com/DamsLeMaso/CloneParity@v1.1.0`)
 so that `cloneparity` is on your `PATH`, or let [uv](https://docs.astral.sh/uv/)
 fetch it: replace the command `cloneparity mcp` below with
-`uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.0.0 cloneparity mcp`.
+`uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.1.0 cloneparity mcp`.
 For example, with Claude Code:
 
 ```bash
-claude mcp add cloneparity -- uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.0.0 cloneparity mcp
+claude mcp add cloneparity -- uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.1.0 cloneparity mcp
 ```
 
 The first start downloads it (a few seconds); uv caches it after that.
@@ -96,9 +96,10 @@ The fast gate to call before claiming a change works: one run in a fresh
 checkout of `HEAD`; on failure, one more with all local state, to tell
 `broken` (depends on something not committed) from `baseline_failed` (fails
 anyway). Same arguments as `cloneparity_check` except `max_experiments`.
-For a `baseline_failed`, `cloneparity_check` goes further: if a fresh checkout
-passes, its `causes` are the local items that break the command (`"effect":
-"breaks"`, fix `clean`, `restore` or `unset`).
+For a `baseline_failed`, `cloneparity_check` goes further: its `causes` with
+`"effect": "breaks"` are the local items that break the command (fix `clean`,
+`restore` or `unset`). When a fresh checkout fails too, it may also list the
+items the command needs (no `effect`), next to the ones that break it.
 Uncommitted changes are not in `HEAD`: commit first.
 
 ### `cloneparity_check`

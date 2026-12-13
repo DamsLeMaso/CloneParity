@@ -51,6 +51,20 @@ def git(repo: Path, *args: str) -> None:
                    cwd=repo, check=True, stdout=subprocess.DEVNULL)
 
 
+def make_repo(repo: Path) -> None:
+    """Commit the test script, then add the local files a fresh clone lacks."""
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / ".gitignore").write_text("fixtures/\nbuild/\n.env\n__pycache__/\n", encoding="utf-8")
+    (repo / "run_tests.py").write_text(TEST_SCRIPT, encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "demo project")
+    for rel, content in LOCAL.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", help="directory for demo-report.md, .json and .html")
@@ -59,17 +73,7 @@ def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="cloneparity-demo-"))
     repo = tmp / "demo-project"
     try:
-        repo.mkdir()
-        git(repo, "init", "-q")
-        (repo / ".gitignore").write_text("fixtures/\nbuild/\n.env\n__pycache__/\n", encoding="utf-8")
-        (repo / "run_tests.py").write_text(TEST_SCRIPT, encoding="utf-8")
-        git(repo, "add", "-A")
-        git(repo, "commit", "-q", "-m", "demo project")
-        for rel, content in LOCAL.items():
-            target = repo / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
-
+        make_repo(repo)
         result = analyze(repo, Options(command=[sys.executable, "-B", "run_tests.py"], log=stderr_logger))
         # Portable, anonymous values in the published report.
         result.repo = "<tmp>/demo-project"

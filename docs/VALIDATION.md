@@ -187,6 +187,27 @@ python benchmarks/cases.py --workdir DIR --only pqcscan-leftover-test
 Run on 2026-12-13, Windows 11, Python 3.13.15, together with the pqcscan
 case above (pass, 9 experiments, 16.7 s).
 
+### A private project (anonymized)
+
+A Node.js project of the author, run on 2026-12-13 with `node --test` on its
+test files: 254 local candidates (8 ignored, 165 untracked, 81 modified paths,
+including 5 Claude Code worktrees under `.claude/worktrees/`), 2 more withheld
+as secrets, 2 large data folders excluded with `--exclude`. No cause was
+found, and the result says why:
+
+- With 40 test files, the command failed in the working tree itself (a
+  package was not installed), so `baseline_failed` was correct.
+- With the 15 files that pass in the working tree, it still failed in every
+  checkout: the tests read a sibling repository (`../<other repository>`),
+  which no clone of this one contains. CloneParity reported
+  `baseline_failed` after 16 experiments (323 s), naming the links that point
+  outside the repository among the possible reasons. Projects split across
+  repositories that must sit side by side are outside what it can check.
+- A stray file named `NUL` (left by `> NUL` run from a POSIX shell) was
+  reported as a write outside the checkout. It is now reported as a Windows
+  device name, and the home directory is also hidden in error messages that
+  print paths with doubled backslashes; both were found in this run.
+
 ## 4. Multi-language benchmark
 
 `benchmarks/run.py` builds ten small repositories, each with one known hidden
@@ -215,9 +236,9 @@ Result on 2026-12-13 (Windows 11, Python 3.13.15, real toolchains: Node 24, Carg
 
 ## 5. Test suite
 
-`python -m unittest discover -s tests` (65 tests, 5 to 10 minutes) passes on
-this machine (Windows 11) with Python 3.13.15 (65 tests, 390 s, 2026-12-13,
-with the reverse search and nested worktrees; 59 tests, 378 s, at 1.0.0);
+`python -m unittest discover -s tests` (69 tests, 5 to 10 minutes) passes on
+this machine (Windows 11) with Python 3.13.15 (68 tests, 403 s, 2026-12-13,
+for 1.1.0 before the last report test was added; 59 tests, 378 s, at 1.0.0);
 the previous 57-test version also passed with Python 3.11.15, 3.12.13 and
 3.14.7. Under WSL2 Ubuntu the suite takes under 40 s.
 The suite covers, among others:
@@ -249,7 +270,7 @@ The suite covers, among others:
 |---|---|
 | Windows 11, Python 3.11-3.14 | Demonstrated on this machine: the test suite, the benchmark, the real cases and the MCP client test on this page. |
 | Linux: WSL2 Ubuntu 26.04, Python 3.14.4 | Demonstrated: 59 tests pass (2 Windows-only tests skipped) in 38 s; the benchmark passes 5 of 5 Python scenarios (Node, Rust, .NET and Java skipped: those toolchains are not installed in WSL); the pqcscan real case passes (6 experiments, 1.3 s). The other real cases were not run on Linux (missing toolchains). |
-| GitHub Actions: Ubuntu, macOS, Windows | First run on 2026-12-13, commit `a14e192`. The Action job passed on the three systems. Tests passed on Ubuntu with Python 3.13. On macOS and Windows, with Python 3.9 and 3.13, one test failed, the same one on both: the runners reach their temporary folder through a link (`/var` -> `/private/var` on macOS) or an 8.3 short name (Windows), and the check for files holding the repository's absolute path compared only the resolved form. Fixed, with a regression test, in the next commit. Python 3.9 did not start on Ubuntu, because setup-python has no 3.9 build for Ubuntu 26.04; CI now runs 3.9 on `ubuntu-24.04`. Second run, commit `8888a1a`: 8 of 9 jobs passed (Action on the three systems; tests on Ubuntu 3.13 and 24.04 with 3.9, macOS 3.9 and 3.13, Windows 3.13). Windows with Python 3.9 failed one test: Ctrl+Break was handled only after the 60 s command ended (exit code 130, but after 58 s). Rather than skip that test, Python 3.9 (end of life since October 2025) was dropped: CloneParity now requires 3.10, and CI runs 3.10 and 3.14 on the three systems. Commits `35514cf` (run 49156256574) and `0543eb0` (run 49159648790): all 9 jobs passed, no test skipped. The same failure then came back on Windows with Python 3.10 (runs 49160677528 and 49162975904), so 3.9 was not the cause. Reproduced locally with Python 3.10.20 (4 failures in 6 runs): when the interruption was handled as a 0.25 s `Popen.wait(timeout)` step ended, Python 3.10 waited again for the child with the time left, which was negative, and Windows read it as a wait of about 49 days. CloneParity now polls the process instead; after the fix, 10 of 10 local runs took 5.4 to 5.5 s. macOS is tested only in GitHub Actions, not on a physical Mac. |
+| GitHub Actions: Ubuntu, macOS, Windows | First run on 2026-12-13, commit `a14e192`. The Action job passed on the three systems. Tests passed on Ubuntu with Python 3.13. On macOS and Windows, with Python 3.9 and 3.13, one test failed, the same one on both: the runners reach their temporary folder through a link (`/var` -> `/private/var` on macOS) or an 8.3 short name (Windows), and the check for files holding the repository's absolute path compared only the resolved form. Fixed, with a regression test, in the next commit. Python 3.9 did not start on Ubuntu, because setup-python has no 3.9 build for Ubuntu 26.04; CI now runs 3.9 on `ubuntu-24.04`. Second run, commit `8888a1a`: 8 of 9 jobs passed (Action on the three systems; tests on Ubuntu 3.13 and 24.04 with 3.9, macOS 3.9 and 3.13, Windows 3.13). Windows with Python 3.9 failed one test: Ctrl+Break was handled only after the 60 s command ended (exit code 130, but after 58 s). Rather than skip that test, Python 3.9 (end of life since October 2025) was dropped: CloneParity now requires 3.10, and CI runs 3.10 and 3.14 on the three systems. Commits `35514cf` (run 49156256574) and `0543eb0` (run 49159648790): all 9 jobs passed, no test skipped. The same failure then came back on Windows with Python 3.10 (runs 49160677528 and 49162975904), so 3.9 was not the cause. Reproduced locally with Python 3.10.20 (4 failures in 6 runs): when the interruption was handled as a 0.25 s `Popen.wait(timeout)` step ended, Python 3.10 waited again for the child with the time left, which was negative, and Windows read it as a wait of about 49 days. CloneParity now polls the process instead; after the fix, 10 of 10 local runs took 5.4 to 5.5 s. Commit `747edf1` (run 49167141655): all 9 jobs passed, including Windows with Python 3.10. macOS is tested only in GitHub Actions, not on a physical Mac. |
 | Python 3.10 | Full suite in CI on Ubuntu, macOS and Windows (run 49159648790). |
 
 The matrix is defined in `.github/workflows/ci.yml`. Results of later runs

@@ -26,7 +26,8 @@ TITLES = {
 
 def _home_variants() -> list[str]:
     home = str(Path.home())
-    variants = {home, home.replace("\\", "/")}
+    # Also as printed in an escaped string, e.g. a Node.js error object.
+    variants = {home, home.replace("\\", "/"), home.replace("\\", "\\\\")}
     return sorted((v for v in variants if len(v) > 3), key=len, reverse=True)
 
 
@@ -59,8 +60,12 @@ FIX_LABELS = (("worktreeinclude", ".worktreeinclude"), ("setup", "setup"), ("com
               ("env", "env (document or set)"), ("cleanup", "cleanup"))
 
 
-def _breaks(d: dict) -> bool:
-    return any(c.get("effect") == "breaks" for c in d["causes"])
+def _groups(d: dict) -> list[tuple[str, list[dict]]]:
+    """Causes split into needed items and items that break the command."""
+    needed = [c for c in d["causes"] if c.get("effect") != "breaks"]
+    breaking = [c for c in d["causes"] if c.get("effect") == "breaks"]
+    return [(t, g) for t, g in (("Required local items", needed),
+                                ("Local items that break the command", breaking)) if g]
 
 
 def to_text(result: Result, max_items: int = 12, output_lines: int = 8) -> str:
@@ -70,13 +75,13 @@ def to_text(result: Result, max_items: int = 12, output_lines: int = 8) -> str:
     d = to_dict(result, include_output=output_lines > 0)
     head = d["status"].upper() + (" (confirmed)" if d["causes"] and d["confirmed"] else "")
     lines = [f"{head}: {d['message']}"]
-    if d["causes"]:
-        lines.append("breaking:" if _breaks(d) else "required:")
-        for c in d["causes"][:max_items]:
+    for title, group in _groups(d):
+        lines.append("breaking:" if title.endswith("command") else "required:")
+        for c in group[:max_items]:
             extra = ", replaceable" if c.get("replaceable") else ""
             lines.append(f"  {c['kind']} {c['path']} [fix: {c.get('fix', '?')}{extra}]")
-        if len(d["causes"]) > max_items:
-            lines.append(f"  ... {len(d['causes']) - max_items} more")
+        if len(group) > max_items:
+            lines.append(f"  ... {len(group) - max_items} more")
     fixes = d.get("fixes") or {}
     if fixes:
         lines.append("suggested fixes (hints, not verified):")
@@ -132,10 +137,11 @@ def to_markdown(result: Result, include_output: bool = True) -> str:
         "",
     ]
     if d["causes"]:
-        lines += ["## Local items that break the command" if _breaks(d) else "## Required local items", "",
-                  "| Kind | Item | Suggested fix |", "|------|------|---------------|"]
-        lines += [f"| {c['kind']} | `{_md(c['path'])}` | {_md(c['recommendation'])} |" for c in d["causes"]]
-        lines += ["", f"- **Verification:** {'confirmed' if d['confirmed'] else 'NOT confirmed (flaky?)'}",
+        for title, group in _groups(d):
+            lines += [f"## {title}", "", "| Kind | Item | Suggested fix |", "|------|------|---------------|"]
+            lines += [f"| {c['kind']} | `{_md(c['path'])}` | {_md(c['recommendation'])} |" for c in group]
+            lines.append("")
+        lines += [f"- **Verification:** {'confirmed' if d['confirmed'] else 'NOT confirmed (flaky?)'}",
                   f"- **Minimality:** {d['minimality']}"]
         if d["alternative"] is not None:
             lines.append("- **Alternative sources:** " + (
@@ -214,10 +220,12 @@ def to_html(result: Result, include_output: bool = True) -> str:
                f"{d['duration']:.1f} s; CloneParity {e(d['version'])}, Python {e(env.get('python', '?'))}, "
                f"{e(env.get('git', '?'))}, {e(env.get('platform', '?'))}</td></tr></table>")
     if d["causes"]:
-        out.append(f"<h2>{'Local items that break the command' if _breaks(d) else 'Required local items'}</h2><table><tr><th>Kind</th><th>Item</th><th>Suggested fix</th></tr>")
-        for c in d["causes"]:
-            out.append(f"<tr><td>{e(c['kind'])}</td><td><code>{e(c['path'])}</code></td><td>{e(c['recommendation'])}</td></tr>")
-        out.append("</table>")
+        for title, group in _groups(d):
+            out.append(f"<h2>{title}</h2><table><tr><th>Kind</th><th>Item</th><th>Suggested fix</th></tr>")
+            for c in group:
+                out.append(f"<tr><td>{e(c['kind'])}</td><td><code>{e(c['path'])}</code></td>"
+                           f"<td>{e(c['recommendation'])}</td></tr>")
+            out.append("</table>")
         out.append(f"<p><b>Verification:</b> {'confirmed' if d['confirmed'] else 'NOT confirmed (flaky?)'}. "
                    f"<b>Minimality:</b> {e(d['minimality'])}</p>")
         if d["alternative"] is not None:
