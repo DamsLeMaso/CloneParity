@@ -60,7 +60,9 @@ TOOLS = [
             "Run a build or test command in fresh checkouts of HEAD and find the minimal set of local, uncommitted "
             "items (git-ignored files, untracked files, local edits, environment variables) it needs to pass, with "
             "verification and suggested fixes (.worktreeinclude lines, setup commands, files to commit). Status: "
-            "parity, broken, inconclusive or baseline_failed. Each experiment runs the command once, so this can "
+            "parity, broken, inconclusive or baseline_failed; for baseline_failed, causes with effect 'breaks' are local "
+            "items (stale build output, leftover files, local edits, variables) that make the command fail while a "
+            "fresh checkout passes. Each experiment runs the command once, so this can "
             "take minutes: raise the client's tool timeout."),
         "inputSchema": {"type": "object", "properties": {
             **_RUN, "max_experiments": {"type": "integer", "description": "Experiment budget (default 60)."}},

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Reverse search: when the command fails with all local state but a fresh
+  checkout passes, `check` isolates and verifies a 1-minimal set of local
+  items that break it (leftover or stale files, local edits, variables).
+  They are reported as causes with `"effect": "breaks"` and a cleanup hint
+  (`git clean`, `git restore`, `unset`); the status stays `baseline_failed`
+  (exit code 3). Asked for in google/elephant-goldfish-model#683 and
+  tekmora/praetor#1234.
+- A `baseline_failed` now costs one more run (the fresh checkout), also when
+  the command fails everywhere.
+- `PATH` and mixed-installation warnings are shown only when no local cause
+  explains a `baseline_failed`.
+
 ## 1.0.0 - 2026-12-13
 
 Rewritten engine. Breaking changes from 0.1.0: the baseline no longer runs in

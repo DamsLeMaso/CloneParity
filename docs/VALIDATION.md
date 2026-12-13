@@ -168,6 +168,25 @@ Cases that were examined and not kept:
 - None of the bugs found came from an environment variable. The env-variable
   detection is therefore validated only on synthetic scenarios (section 4).
 
+### Reverse mode: local state that breaks the command
+
+This one is a scenario, not a reported bug: the local state is synthetic,
+the project and its command are real. At pqcscan's fix commit a fresh clone
+passes; the script adds an untracked, half-written test file (an import of a
+name that does not exist yet) plus the usual decoys, so the suite fails
+locally only.
+
+```powershell
+python benchmarks/cases.py --workdir DIR --only pqcscan-leftover-test
+```
+
+| Case | Language | Local state | Items found (fix) | Experiments | Time |
+|---|---|---|---|---|---|
+| pqcscan-leftover-test | Python | untracked `tests/test_wip_tls.py` among 3 decoys | `tests/test_wip_tls.py` (clean), status `baseline_failed`, confirmed | 9 | 10.3 s |
+
+Run on 2026-12-13, Windows 11, Python 3.13.15, together with the pqcscan
+case above (pass, 9 experiments, 16.7 s).
+
 ## 4. Multi-language benchmark
 
 `benchmarks/run.py` builds ten small repositories, each with one known hidden
@@ -196,8 +215,9 @@ Result on 2026-12-13 (Windows 11, Python 3.13.15, real toolchains: Node 24, Carg
 
 ## 5. Test suite
 
-`python -m unittest discover -s tests` (59 tests, 5 to 10 minutes) passes on
-this machine (Windows 11) with Python 3.13.15 (59 tests, 378 s, 2026-12-13);
+`python -m unittest discover -s tests` (64 tests, 5 to 10 minutes) passes on
+this machine (Windows 11) with Python 3.13.15 (64 tests, 368 s, 2026-12-13,
+with the reverse search; 59 tests, 378 s, at 1.0.0);
 the previous 57-test version also passed with Python 3.11.15, 3.12.13 and
 3.14.7. Under WSL2 Ubuntu the suite takes under 40 s.
 The suite covers, among others:

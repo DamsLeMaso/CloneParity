@@ -96,6 +96,9 @@ The fast gate to call before claiming a change works: one run in a fresh
 checkout of `HEAD`; on failure, one more with all local state, to tell
 `broken` (depends on something not committed) from `baseline_failed` (fails
 anyway). Same arguments as `cloneparity_check` except `max_experiments`.
+For a `baseline_failed`, `cloneparity_check` goes further: if a fresh checkout
+passes, its `causes` are the local items that break the command (`"effect":
+"breaks"`, fix `clean`, `restore` or `unset`).
 Uncommitted changes are not in `HEAD`: commit first.
 
 ### `cloneparity_check`

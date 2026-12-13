@@ -783,10 +783,11 @@ class Analyzer:
                 result = trial
         return result
 
-    def _refine(self, units: list[Candidate]) -> list[Candidate]:
+    def _refine(self, units: list[Candidate], want_pass: bool = True) -> list[Candidate]:
         """Replace each required directory by a 1-minimal subset of its entries.
         The set ``others + children`` copies exactly what ``others + [unit]``
-        copies, so it is known to pass and is not re-run."""
+        copies, so its outcome is known and it is not re-run. ``want_pass``
+        False refines a set that makes the command fail."""
         result = sorted(units)
         done: set[Candidate] = set()
         while True:
@@ -801,7 +802,7 @@ class Analyzer:
             known = self._cache.get(frozenset(result))
             if known is not None:
                 self._cache.setdefault(frozenset(others + children), known)
-            kept = ddmin(children, lambda s: self.experiment(others + list(s), f"refine {unit.path}/").passed)
+            kept = ddmin(children, lambda s: self.experiment(others + list(s), f"refine {unit.path}/").passed == want_pass)
             result = sorted(others + kept)
 
     # -------------------------------------------------------------- analysis
@@ -913,7 +914,7 @@ class Analyzer:
         if self.tlog.unsafe:
             self.warn("Refused to write through a link or outside the checkout for: "
                       + ", ".join(sorted(self.tlog.unsafe)[:10]))
-        if result.status == BASELINE_FAILED:
+        if result.status == BASELINE_FAILED and not result.causes:
             shadowed = shadowed_programs([o.command, o.setup])
             if shadowed:
                 result.environment["shadowed_programs"] = shadowed
@@ -933,6 +934,54 @@ class Analyzer:
         result.experiments = self.experiments
         result.duration = round(time.monotonic() - started, 2)
         return result
+
+    def _find_breaking(self, result: Result, candidates: list[Candidate]) -> bool:
+        """The command fails with all local state. If a fresh checkout passes,
+        some local items break it (stale build output, a leftover file, a local
+        edit, a variable): find a 1-minimal set of them with the outcome
+        reversed, and verify it. Returns False when a fresh checkout fails too."""
+        o = self.opts
+        if not self.experiment([], "fresh checkout, no local state").passed:
+            return False
+        try:
+            culprits = ddmin(candidates, lambda s: not self.experiment(s, "reduce: what breaks it").passed)
+            if o.refine:
+                culprits = self._refine(culprits, want_pass=False)
+            confirmed = True
+            for i in range(o.verify_runs):
+                confirmed &= not self.experiment(culprits, f"verify: breaking set alone (run {i + 1})",
+                                                 use_cache=False).passed
+            for c in culprits:
+                rest = [x for x in culprits if x != c]
+                confirmed &= self.experiment(rest, f"verify: without {c.key}", use_cache=False).passed
+        except BudgetExceeded:
+            result.message = ("A fresh checkout passes, but the command fails with all local state: some local "
+                              f"item breaks it. The experiment budget ({o.max_experiments}) ran out before it "
+                              "was isolated; raise --max-experiments or narrow the candidates with --exclude.")
+            return True
+        result.confirmed = confirmed
+        result.causes = [self._breaking_cause(c) for c in culprits]
+        result.minimality = ("1-minimal: without any single item the command passes. It is one sufficient set, "
+                             "not necessarily the smallest possible one.")
+        word = ("Verified: the set breaks it on its own and every item is necessary." if confirmed else
+                "NOT confirmed: repeated runs disagreed, so the test may be flaky; treat the list as a hypothesis.")
+        result.message = (f"A fresh checkout passes, but your local state breaks the command: "
+                          f"{len(culprits)} local item(s) make it fail. {word}")
+        return True
+
+    def _breaking_cause(self, c: Candidate) -> dict:
+        fix = {"ignored": "clean", "untracked": "clean", "modified": "restore", "deleted": "restore"}.get(c.kind, "unset")
+        rec = {
+            "clean": (f"Present in your tree, absent from a fresh clone, and it makes the command fail: often stale "
+                      f"build output, a leftover or generated file, or a nested checkout. Delete or regenerate it "
+                      f"(`git clean -n -- {c.path}` previews), or make the command ignore it."),
+            "restore": (f"Your uncommitted {'deletion' if c.kind == 'deleted' else 'change'} breaks the command; the "
+                        f"committed version passes. Review it (`git diff -- {c.path}`) or undo it "
+                        f"(`git restore -- {c.path}`)."),
+            "unset": (f"`{c.path}` is set in your environment and makes the command fail; without it the command "
+                      "passes. Unset it or fix its value, and make the code robust to it if users may set it."),
+        }[fix]
+        return {"kind": c.kind, "path": c.path, "effect": "breaks", "fix": fix, "recommendation": rec}
 
     def _not_copied_note(self) -> str:
         parts = []
@@ -1013,9 +1062,11 @@ class Analyzer:
             full = self.experiment(candidates, "baseline: checkout + all local state", watch_changes=True)
             if not full.passed:
                 result.status = BASELINE_FAILED
+                if candidates and self._find_breaking(result, candidates):
+                    return
                 note = self._not_copied_note()
                 result.message = ("The command fails even in a checkout that holds all the local state CloneParity "
-                                  "can copy, so there is nothing to compare."
+                                  "can copy, and a fresh checkout fails too, so there is nothing to compare."
                                   + (f" Possible reasons (unverified): {note}" if note else
                                      " The command may depend on something outside the repository "
                                      "(absolute paths, global tools, services) or be flaky."))

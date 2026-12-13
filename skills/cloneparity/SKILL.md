@@ -43,7 +43,7 @@ cloneparity verify -- <test command>
 |---|---|---|---|
 | 0 | parity | a fresh checkout passes | done |
 | 1 | broken | fails fresh, passes with local state | run `check` (step 2) |
-| 3 | baseline_failed | fails even with all local state | the command itself fails: read its output |
+| 3 | baseline_failed | fails with all local state | `check`: if it lists `breaking` items, your local state breaks the command (clean or restore them, after asking); otherwise the command itself fails: read its output |
 | 2 | inconclusive | flaky or out of budget | re-run, or raise `--timeout` / `--max-experiments` |
 | 4 | error | usage, git or output error | read stderr |
 

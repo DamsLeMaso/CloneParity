@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cloneparity import engine  # noqa: E402
 from cloneparity.engine import Analyzer, Options, UsageError, analyze  # noqa: E402
-from cloneparity.report import to_json  # noqa: E402
+from cloneparity.report import to_json, to_markdown, to_text  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from helpers import TempRepo, git, requires  # noqa: E402
@@ -191,7 +191,9 @@ class EngineTests(unittest.TestCase):
         repo = self.make("local/\n", local=DEMO_LOCAL)
         result = analyze(repo.path, Options(command=requires("does/not/exist")))
         self.assertEqual(result.status, engine.BASELINE_FAILED)
-        self.assertEqual(len(result.experiments), 1)
+        # baseline + one fresh checkout (which fails too: no breaking item to look for)
+        self.assertEqual((len(result.experiments), result.causes), (2, []))
+        self.assertIn("a fresh checkout fails too", result.message)
 
     def test_budget_and_interrupt(self):
         repo = self.make("local/\n", local=DEMO_LOCAL)
@@ -393,6 +395,29 @@ class DiagnosisTests(unittest.TestCase):
         self.assertEqual((broken.status, len(broken.experiments), broken.causes), (engine.BROKEN, 2, []))
         bad = analyze(repo.path, Options(command=requires("missing.txt"), diagnose=False))
         self.assertEqual(bad.status, engine.BASELINE_FAILED)
+
+    def test_local_state_that_breaks_the_command(self):
+        # A fresh clone passes; a stale file in an ignored build folder makes it fail.
+        repo = self.make("build/\n*.log\n", tracked={"src/app.txt": "x"},
+                         local={"build/stale.out": "old", "build/ok.txt": "ok", "debug.log": "noise"})
+        cmd = py("import pathlib, sys; sys.exit(1 if pathlib.Path('build/stale.out').exists() else 0)")
+        r = analyze(repo.path, Options(command=cmd))
+        self.assertEqual((r.status, r.exit_code, r.confirmed), (engine.BASELINE_FAILED, 3, True), r.message)
+        self.assertEqual(paths(r), ["build/stale.out"])
+        self.assertEqual((r.causes[0]["effect"], r.causes[0]["fix"]), ("breaks", "clean"))
+        self.assertIn("breaks the command", r.message)
+        self.assertEqual(r.fixes, {"cleanup": ["git clean -fdX -- build/stale.out   # -n to preview"]})
+        self.assertIn("breaking:", to_text(r))
+        self.assertIn("git clean -fdX -- build/stale.out", to_markdown(r))
+
+    def test_local_edit_that_breaks_the_command(self):
+        repo = self.make("", tracked={"conf.txt": "good", "other.txt": "o"})
+        repo.write({"conf.txt": "bad", "other.txt": "changed", "new.txt": "n"})
+        cmd = py("import pathlib, sys; sys.exit(pathlib.Path('conf.txt').read_text() != 'good')")
+        r = analyze(repo.path, Options(command=cmd))
+        self.assertEqual(paths(r), ["conf.txt"], r.message)
+        self.assertEqual((r.causes[0]["kind"], r.causes[0]["fix"]), ("modified", "restore"))
+        self.assertEqual(r.fixes, {"cleanup": ["git restore -- conf.txt"]})
 
     def test_budget_spent_on_alternatives_keeps_the_verdict(self):
         repo = self.make("*.local\n", local={f"{c}.local": c for c in "abcd"})

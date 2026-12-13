@@ -8,6 +8,10 @@ folder), runs `cloneparity check` with the project's own command and compares
 the reported causes with the file the fix actually added. The fresh clone at
 P fails for the same reason the project's CI or users saw.
 
+Cases marked ``breaks`` test the reverse search instead: at a commit where a
+fresh clone passes, the local files make the command fail, and CloneParity
+must name them (status ``baseline_failed``, causes with effect ``breaks``).
+
 Every case also gets decoys: local state the command does not need (an
 untracked file, an untracked folder, and an uncommitted edit to the README).
 A case passes only if CloneParity reports the expected items and none of the
@@ -97,6 +101,21 @@ CASES = [
         "expect": ["tests/fixtures/ignored/should_not_scan.py"],
     },
     {
+        # Reverse mode. Not a reported bug: a synthetic but common local state on a real project.
+        "name": "pqcscan-leftover-test", "lang": "Python", "repo": "https://github.com/kosa8ai/pqcscan",
+        "clone": "pqcscan", "breaks": True,
+        "parent": "f71b1e0167df9a20c9dc14502b76e4af80dd7fa6", "fix": "f71b1e0167df9a20c9dc14502b76e4af80dd7fa6",
+        "link": "https://github.com/kosa8ai/pqcscan/commit/f71b1e0167df9a20c9dc14502b76e4af80dd7fa6",
+        "story": "Scenario (synthetic local state, real project): a fresh clone passes, but an untracked, "
+                 "half-written test left by an abandoned session makes the suite fail locally.",
+        "needs": [],
+        "files": {"tests/test_wip_tls.py": "import unittest\n\n\nclass WipTlsTests(unittest.TestCase):\n"
+                                           "    def test_new_cipher_table(self):\n"
+                                           "        from scanner import CIPHERS_V2  # noqa: F401  (not written yet)\n"},
+        "command": [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+        "expect": ["tests/test_wip_tls.py"],
+    },
+    {
         "name": "kiss-conformance", "lang": "Rust", "repo": "https://github.com/ThinkersJournal/KISS",
         "parent": "a17b351f2187ca9212ab810c262e296ebc99d364", "fix": "14c585501a9f35cffadd292793e2dd9e85b7cfcb",
         "link": "https://github.com/ThinkersJournal/KISS/pull/810",
@@ -168,7 +187,7 @@ def sh(args: list[str], cwd: Path, **kw) -> subprocess.CompletedProcess:
 
 
 def prepare(case: dict, workdir: Path) -> Path:
-    repo = workdir / case["name"]
+    repo = workdir / case.get("clone", case["name"])
     if not (repo / ".git").exists():
         sh(["git", "clone", "-q", "--filter=blob:none", "--no-checkout", case["repo"], str(repo)], workdir)
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
@@ -283,7 +302,11 @@ def run(case: dict, workdir: Path) -> dict:
             else:
                 path.unlink(missing_ok=True)
     found = [c["path"] for c in result.causes]
-    ok = result.status == "broken" and result.confirmed and _same_items(found, case["expect"])
+    if case.get("breaks"):  # reverse mode: local items that make the command fail
+        ok = (result.status == "baseline_failed" and all(c.get("effect") == "breaks" for c in result.causes)
+              and result.confirmed and _same_items(found, case["expect"]))
+    else:
+        ok = result.status == "broken" and result.confirmed and _same_items(found, case["expect"])
     decoys = sorted(DECOY_FILES) + [p.name for p in edited]
     return {**row, "outcome": "pass" if ok else "fail", "status": result.status, "confirmed": result.confirmed,
             "decoys": decoys,
@@ -296,7 +319,7 @@ def markdown(rows: list[dict]) -> str:
     out = [f"# CloneParity {__version__}: real-world cases", "",
            f"{platform.system()} {platform.release()}, Python {platform.python_version()}, "
            f"{time.strftime('%Y-%m-%d')}", "",
-           "| Case | Language | Outcome | Required items found (fix) | Expected | Experiments | Time |",
+           "| Case | Language | Outcome | Items found (fix) | Expected | Experiments | Time |",
            "|---|---|---|---|---|---|---|"]
     for r in rows:
         name = f"[{r['name']}]({r['link']})"

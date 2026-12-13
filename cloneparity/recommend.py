@@ -102,10 +102,16 @@ def fix_plan(causes: list[dict], is_dir) -> dict:
     worktrees); ``setup``: install or build commands for a setup script or CI;
     ``commit``: git commands; ``env``: variables to document or set.
     Only suggestions: the analysis proves the items are needed, not the fix."""
-    plan: dict = {"worktreeinclude": [], "setup": [], "commit": [], "env": []}
+    plan: dict = {"worktreeinclude": [], "setup": [], "commit": [], "env": [], "cleanup": []}
     for c in causes:
         kind, path, fix = c["kind"], c["path"], c.get("fix") or classify(c["kind"], c["path"])
-        if fix == "env":
+        if fix == "clean":  # items that break the command (effect "breaks")
+            plan["cleanup"].append(f"git clean -fd{'X' if kind == 'ignored' else ''} -- {_arg(path)}   # -n to preview")
+        elif fix == "restore":
+            plan["cleanup"].append(f"git restore -- {_arg(path)}")
+        elif fix == "unset":
+            plan["cleanup"].append(f"unset {path}")
+        elif fix == "env":
             plan["env"].append(path)
         elif fix == "copy":
             plan["worktreeinclude"].append(_pattern(path, is_dir(path)))

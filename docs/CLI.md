@@ -11,7 +11,10 @@ cloneparity mcp
   `HEAD`. If that fails, it runs it once more with all local state, to tell
   `broken` (depends on something not committed) from `baseline_failed`
   (fails anyway).
-- `check` runs the full analysis and names the required items.
+- `check` runs the full analysis and names the required items. When the
+  command fails with all local state but passes in a fresh checkout, it names
+  instead the local items that break it (`baseline_failed`, causes with
+  `"effect": "breaks"` and fix `clean`, `restore` or `unset`).
 - `list` shows what a fresh clone would not have and runs nothing.
 - `mcp` starts the [MCP server](MCP.md).
 
@@ -68,7 +71,7 @@ It runs from the root of each checkout with `CLONEPARITY=1` set.
 | 0 | `parity` |
 | 1 | `broken` |
 | 2 | `inconclusive` |
-| 3 | `baseline_failed` |
+| 3 | `baseline_failed` (with `check`, `causes` lists breaking items when a fresh checkout passes) |
 | 4 | usage, Git or output error (a report or `.worktreeinclude` that cannot be written) |
 | 130 | `interrupted` |
 

@@ -80,7 +80,7 @@ Reports: `--markdown`, `--json`, `--html`. All options: [docs/CLI.md](docs/CLI.m
 | 0 | `parity` | A fresh checkout passes on its own. |
 | 1 | `broken` | A fresh checkout fails; with `check`, the required local items were isolated. |
 | 2 | `inconclusive` | Local state does not explain the failure, or the budget ran out. |
-| 3 | `baseline_failed` | The command fails even with all local state restored (including when it needs a file withheld as a secret; the report says so). |
+| 3 | `baseline_failed` | The command fails with all local state restored. If a fresh checkout passes, `check` names the local items that break it (see below); otherwise the command fails anyway, or needs a file withheld as a secret (the report says so). |
 | 4 | error | Usage, Git or output error. |
 | 130 | `interrupted` | Ctrl+C; the report covers the experiments finished so far. |
 
@@ -96,6 +96,19 @@ Reports: `--markdown`, `--json`, `--html`. All options: [docs/CLI.md](docs/CLI.m
 | Dependencies | `node_modules/`, `.venv/` | `install` |
 | Empty or output folder | a script writes into an ignored `.tmp/` | `mkdir` |
 | Environment variable | `API_URL` exported in your shell profile | `env` |
+
+It also works the other way round. When your tree fails but a fresh clone
+passes, `check` names the local items that **break** the command (status
+`baseline_failed`, causes with `"effect": "breaks"`): a leftover test from an
+abandoned session, stale build output, a nested checkout picked up by the
+test runner, a local edit, a variable. The fix is then a cleanup
+(`git clean`, `git restore`, `unset`), suggested as a hint.
+
+```
+BASELINE_FAILED (confirmed): A fresh checkout passes, but your local state breaks the command: 1 local item(s) make it fail. Verified: the set breaks it on its own and every item is necessary.
+breaking:
+  untracked tests/test_wip_tls.py [fix: clean]
+```
 
 It also warns about things that would still break after copying:
 
@@ -257,6 +270,9 @@ prints sensitive data (`--no-output` leaves output out).
   and are copied as a whole. Exclude them (`--exclude .venv`) and install
   dependencies with `--setup` instead when that is how your project builds.
 - Submodule contents are not restored.
+- The search for breaking items needs a fresh checkout that passes. When the
+  tree both lacks a needed item and holds a breaking one, neither set is
+  isolated: remove the suspect with `--exclude` and run again.
 - Each experiment runs your command once (`--repeat` to run it more). The
   analyses in [docs/VALIDATION.md](docs/VALIDATION.md) took 5 to 24
   experiments; plan for a multiple of your command's duration. `verify`

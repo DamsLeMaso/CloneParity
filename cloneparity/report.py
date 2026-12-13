@@ -56,7 +56,11 @@ def to_json(result: Result, include_output: bool = True) -> str:
 
 
 FIX_LABELS = (("worktreeinclude", ".worktreeinclude"), ("setup", "setup"), ("commit", "commit"),
-              ("env", "env (document or set)"))
+              ("env", "env (document or set)"), ("cleanup", "cleanup"))
+
+
+def _breaks(d: dict) -> bool:
+    return any(c.get("effect") == "breaks" for c in d["causes"])
 
 
 def to_text(result: Result, max_items: int = 12, output_lines: int = 8) -> str:
@@ -64,10 +68,10 @@ def to_text(result: Result, max_items: int = 12, output_lines: int = 8) -> str:
     items, fixes, warnings and the end of the failing output. Redacted like
     every other report."""
     d = to_dict(result, include_output=output_lines > 0)
-    head = d["status"].upper() + (" (confirmed)" if d["status"] == BROKEN and d["confirmed"] else "")
+    head = d["status"].upper() + (" (confirmed)" if d["causes"] and d["confirmed"] else "")
     lines = [f"{head}: {d['message']}"]
     if d["causes"]:
-        lines.append("required:")
+        lines.append("breaking:" if _breaks(d) else "required:")
         for c in d["causes"][:max_items]:
             extra = ", replaceable" if c.get("replaceable") else ""
             lines.append(f"  {c['kind']} {c['path']} [fix: {c.get('fix', '?')}{extra}]")
@@ -128,7 +132,7 @@ def to_markdown(result: Result, include_output: bool = True) -> str:
         "",
     ]
     if d["causes"]:
-        lines += ["## Required local items", "",
+        lines += ["## Local items that break the command" if _breaks(d) else "## Required local items", "",
                   "| Kind | Item | Suggested fix |", "|------|------|---------------|"]
         lines += [f"| {c['kind']} | `{_md(c['path'])}` | {_md(c['recommendation'])} |" for c in d["causes"]]
         lines += ["", f"- **Verification:** {'confirmed' if d['confirmed'] else 'NOT confirmed (flaky?)'}",
@@ -147,6 +151,8 @@ def to_markdown(result: Result, include_output: bool = True) -> str:
                 lines += ["Setup steps (setup script, CI, `--setup`):", "", "```sh", *fixes["setup"], "```", ""]
             if fixes.get("commit"):
                 lines += ["Commit:", "", "```sh", *fixes["commit"], "```", ""]
+            if fixes.get("cleanup"):
+                lines += ["Clean up (review first; `git clean -n` previews):", "", "```sh", *fixes["cleanup"], "```", ""]
             if fixes.get("env"):
                 lines += ["Environment variables to document or set: " + ", ".join(f"`{n}`" for n in fixes["env"]), ""]
         lines += ["", "Suggested fixes are hints based on the item's kind and name, not verified diagnoses.", ""]
@@ -208,7 +214,7 @@ def to_html(result: Result, include_output: bool = True) -> str:
                f"{d['duration']:.1f} s; CloneParity {e(d['version'])}, Python {e(env.get('python', '?'))}, "
                f"{e(env.get('git', '?'))}, {e(env.get('platform', '?'))}</td></tr></table>")
     if d["causes"]:
-        out.append("<h2>Required local items</h2><table><tr><th>Kind</th><th>Item</th><th>Suggested fix</th></tr>")
+        out.append(f"<h2>{'Local items that break the command' if _breaks(d) else 'Required local items'}</h2><table><tr><th>Kind</th><th>Item</th><th>Suggested fix</th></tr>")
         for c in d["causes"]:
             out.append(f"<tr><td>{e(c['kind'])}</td><td><code>{e(c['path'])}</code></td><td>{e(c['recommendation'])}</td></tr>")
         out.append("</table>")
