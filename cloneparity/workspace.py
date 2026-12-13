@@ -20,7 +20,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Sequence
 
-from .gitutil import remove_tree
+from .gitutil import _unlink_link, remove_tree
 from .secretscan import SecretGuard
 
 _REPARSE_POINT = 0x400
@@ -113,7 +113,9 @@ class Transfer:
         return dest
 
     def _clear(self, dest: Path) -> None:
-        if is_link(dest) or dest.is_file():
+        if is_link(dest):
+            _unlink_link(dest)  # the link itself, never its target
+        elif dest.is_file():
             os.unlink(dest)
         elif dest.is_dir():
             remove_tree(dest)
@@ -132,8 +134,9 @@ class Transfer:
         return "internal" if _within(resolved, self.repo) else "external"
 
     # ---------------------------------------------------------- operations
-    def copy(self, rel: str, root: Path, log: TransferLog) -> None:
-        """Copy working-tree path ``rel`` (file, link or directory) into ``root``."""
+    def copy(self, rel: str, root: Path, log: TransferLog, skip=frozenset()) -> None:
+        """Copy working-tree path ``rel`` (file, link or directory) into ``root``,
+        leaving out the paths in ``skip`` found inside a copied directory."""
         dest = self._dest(root, rel, log)
         if dest is None:
             return
@@ -141,14 +144,20 @@ class Transfer:
         if not os.path.lexists(src):
             return
         dest.parent.mkdir(parents=True, exist_ok=True)
-        self._copy_entry(src, dest, rel, log)
+        self._copy_entry(src, dest, rel, log, skip)
+
+    def make_dir(self, rel: str, root: Path, log: TransferLog) -> None:
+        """Create directory ``rel`` (and its parents), empty, under ``root``."""
+        dest = self._dest(root, rel, log)
+        if dest is not None and not os.path.lexists(dest):
+            dest.mkdir(parents=True)
 
     def delete(self, rel: str, root: Path, log: TransferLog) -> None:
         dest = self._dest(root, rel, log)
         if dest is not None and os.path.lexists(dest):
             self._clear(dest)
 
-    def _copy_entry(self, src: Path, dest: Path, rel: str, log: TransferLog) -> None:
+    def _copy_entry(self, src: Path, dest: Path, rel: str, log: TransferLog, skip=frozenset()) -> None:
         if matches(rel, self.excludes):
             return
         link = self.link_status(src)
@@ -173,7 +182,9 @@ class Transfer:
             if reason:
                 log.withheld[rel] = reason
                 return
-            if os.path.lexists(dest) and not dest.is_dir():
+            # A link in the checkout (e.g. a committed symlink replaced by a real
+            # directory locally) must be removed, not followed.
+            if is_link(dest) or (os.path.lexists(dest) and not dest.is_dir()):
                 self._clear(dest)
             dest.mkdir(exist_ok=True)
             try:
@@ -182,7 +193,9 @@ class Transfer:
                 log.unreadable[rel] = exc.strerror or str(exc)
                 return
             for name in names:
-                self._copy_entry(src / name, dest / name, f"{rel}/{name}", log)
+                child = f"{rel}/{name}"
+                if child not in skip:  # copied (or not) as a candidate of its own
+                    self._copy_entry(src / name, dest / name, child, log, skip)
             return
         if not stat.S_ISREG(mode):
             log.unreadable[rel] = "special file (fifo, socket or device)"
@@ -197,3 +210,39 @@ class Transfer:
             shutil.copy2(src, dest, follow_symlinks=False)
         except OSError as exc:
             log.unreadable[rel] = exc.strerror or str(exc)
+
+
+def change_time_ns(path, st: os.stat_result):
+    """Time of the last change to a file's content or metadata, or None.
+
+    POSIX: st_ctime. Windows: the NTFS ChangeTime (st_ctime there is the
+    creation time), read with GetFileInformationByHandleEx(FileBasicInfo)."""
+    if os.name != "nt":
+        return st.st_ctime_ns
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+        k32.GetFileInformationByHandleEx.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                                                     wintypes.DWORD)
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        info = (ctypes.c_int64 * 5)()  # FILE_BASIC_INFO: 4 times + attributes (padded)
+        # FILE_READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING,
+        # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        handle = k32.CreateFileW(str(path), 0x80, 7, None, 3, 0x02000000 | 0x00200000, None)
+        if handle in (None, wintypes.HANDLE(-1).value):
+            return None
+        try:
+            if not k32.GetFileInformationByHandleEx(handle, 0, info, ctypes.sizeof(info)):
+                return None
+        finally:
+            k32.CloseHandle(handle)
+        # ChangeTime counts 100 ns units since 1601; convert to the Unix epoch
+        # of st_mtime_ns and time.time_ns(), which it is compared with.
+        return (info[3] - 116_444_736_000_000_000) * 100
+    except (OSError, AttributeError, ImportError):
+        return None

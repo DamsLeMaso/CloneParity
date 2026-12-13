@@ -1,13 +1,23 @@
 # Command line
 
 ```
-cloneparity check [options] -- COMMAND [ARGS...]
-cloneparity list  [options]
+cloneparity verify [options] -- COMMAND [ARGS...]
+cloneparity check  [options] -- COMMAND [ARGS...]
+cloneparity list   [options]
 cloneparity mcp
 ```
 
-`check` runs the analysis. `list` shows what a fresh clone would not have and
-runs nothing. `mcp` starts the [MCP server](MCP.md).
+- `verify` is the fast gate. It runs the command once in a fresh checkout of
+  `HEAD`. If that fails, it runs it once more with all local state, to tell
+  `broken` (depends on something not committed) from `baseline_failed`
+  (fails anyway).
+- `check` runs the full analysis and names the required items.
+- `list` shows what a fresh clone would not have and runs nothing.
+- `mcp` starts the [MCP server](MCP.md).
+
+`verify` accepts the options of `check` that make sense for one or two runs:
+candidates, `--setup`, `--timeout`, `--repeat`, `--layout`, `--workdir`,
+reports.
 
 The command comes after `--`. With several arguments it is run directly; with
 a single argument it is run by the shell, so `-- "npm ci && npm test"` works.
@@ -43,12 +53,13 @@ It runs from the root of each checkout with `CLONEPARITY=1` set.
 | `--no-alternatives` | | Skip the run that looks for alternative (OR) sources. |
 | `--skip-baseline` | | Do not first check that the command passes with all local state. |
 | `--baseline-in-place` | | Also run the command once in your real working tree. **It may modify it.** |
-| `--cache-dir DIR` | | Reuse results across runs. Keyed by commit, exact command and setup (a string and an argument list differ), timeout, options, and the path, size, modification time, permission bits and link target of every restored file (values of tested environment variables are hashed). It does not see changes outside the repository, such as a new tool version: delete the directory after one. Must be outside the repository. |
+| `--cache-dir DIR` | | Reuse results across runs. The key covers: the commit; the exact command and setup (a string and an argument list differ); the timeout and options; the content, permission bits and link target of every restored file (content hashes are memoized by size and modification time); the hashed values of toolchain variables (`PATH`, `JAVA_HOME`, `VIRTUAL_ENV`...) and of tested variables; and the path, size and time of the first program of the command and of the setup. It does not see other changes outside the repository, such as a system library or a global config file: delete the directory after one. Must be outside the repository. |
 | `--workdir DIR` | temp dir | Parent of the analysis's own new `cp-*` directory, the only thing removed afterwards. Must be outside the repository. |
 | `--keep-workdir` | | Keep checkouts and per-run logs for inspection. |
 | `--json FILE`, `--markdown FILE`, `--html FILE` | | Reports. The HTML report is a single file with no external resources. |
 | `--no-output` | | Leave command output out of reports. |
 | `--quiet` | | No progress on stderr. |
+| `--write-worktreeinclude` | | After a `broken` result, append the `copy` items (ignored, non-secret files) to the repository's `.worktreeinclude`, keeping existing lines. This is the only option besides `--baseline-in-place` that writes to your repository. |
 
 ## Exit codes
 
@@ -58,7 +69,7 @@ It runs from the root of each checkout with `CLONEPARITY=1` set.
 | 1 | `broken` |
 | 2 | `inconclusive` |
 | 3 | `baseline_failed` |
-| 4 | usage or Git error |
+| 4 | usage, Git or output error (a report or `.worktreeinclude` that cannot be written) |
 | 130 | `interrupted` |
 
 ## JSON report

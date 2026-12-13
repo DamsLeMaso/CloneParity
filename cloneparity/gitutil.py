@@ -29,23 +29,55 @@ class GitError(RuntimeError):
     pass
 
 
+# Variables that tie git to one particular repository (`git rev-parse
+# --local-env-vars`). Inherited from a hook or an alias, they would make git
+# commands, in CloneParity or in the user's command, act on the original
+# repository instead of the disposable checkout.
+GIT_LOCAL_ENV = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+)
+
+
+_CONFIG_ENV = ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
+
+
+def without_git_locals(env: dict, keep_config: bool = False) -> dict:
+    """``env`` without the variables that point git at one repository. The
+    user's command gets none of them, as git does for hooks run in another
+    repository. CloneParity's own git calls keep configuration passed through
+    the environment (``-c`` / ``GIT_CONFIG_COUNT``), e.g. ``safe.directory``
+    in a CI container: it names no repository."""
+    upper = {n.upper() for n in GIT_LOCAL_ENV} - (set(_CONFIG_ENV) if keep_config else set())
+    return {k: v for k, v in env.items() if k.upper() not in upper and (keep_config or not (
+            k.upper().startswith("GIT_CONFIG_KEY_") or k.upper().startswith("GIT_CONFIG_VALUE_")))}
+
+
 def _env() -> dict:
-    env = dict(os.environ)
+    env = without_git_locals(dict(os.environ), keep_config=True)
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"
     env.setdefault("GIT_LFS_SKIP_SMUDGE", "1")
     return env
 
 
-def git(args: list[str], cwd: str | os.PathLike, check: bool = True) -> str:
+def git(args: list[str], cwd: str | os.PathLike, check: bool = True, input: str | None = None) -> str:
     proc = subprocess.run(
-        ["git", "-c", "core.quotepath=off", *args], cwd=str(cwd), env=_env(),
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ["git", "-c", "core.quotepath=off", *args], cwd=str(cwd), env=_env(), input=input,
+        stdin=subprocess.DEVNULL if input is None else None, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace",
     )
     if check and proc.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
     return proc.stdout
+
+
+def git_returncode(args: list[str], cwd: str | os.PathLike) -> int:
+    """Exit code of a git command whose output is not needed."""
+    return subprocess.run(["git", *args], cwd=str(cwd), env=_env(), stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
 
 
 def git_version() -> str:
@@ -56,6 +88,8 @@ def git_version() -> str:
 
 
 def repo_root(path: str | os.PathLike) -> Path:
+    if not os.path.isdir(path):
+        raise GitError(f"not a directory: {path}")
     return Path(git(["rev-parse", "--show-toplevel"], path).strip()).resolve()
 
 
@@ -71,11 +105,22 @@ def _z(out: str) -> list[str]:
 
 
 def untracked_paths(repo: Path, ignored: bool) -> list[str]:
-    """Untracked (or ignored) paths; fully untracked directories end with '/'."""
-    args = ["ls-files", "--others", "--exclude-standard", "--directory", "--no-empty-directory", "-z"]
+    """Untracked (or ignored) paths; fully untracked directories end with '/'.
+    Empty directories are listed too: code may need one to exist (an output
+    or temp folder), and a fresh clone never has it."""
+    args = ["ls-files", "--others", "--exclude-standard", "--directory", "-z"]
     if ignored:
         args.insert(2, "--ignored")
     return sorted(_z(git(args, repo)))
+
+
+def ignored_among(repo: Path, paths: list[str]) -> set[str]:
+    """The given paths (directories ending with '/') that .gitignore rules
+    ignore. Git does not list ignored files inside untracked directories."""
+    if not paths:
+        return set()
+    out = git(["check-ignore", "-z", "--stdin"], repo, check=False, input="\0".join(paths) + "\0")
+    return set(_z(out))
 
 
 def changed_paths(repo: Path) -> list[tuple[str, str]]:

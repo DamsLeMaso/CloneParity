@@ -26,9 +26,82 @@ class RunOutcome:
         return self.returncode == 0 and not self.timed_out and not self.error
 
 
+class _WindowsJob:
+    """A job object that holds the command and every process it starts.
+
+    The command is created suspended, put in the job, then resumed, so even
+    its first child cannot escape. Closing or terminating the job kills all
+    of them (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). Any failure leaves
+    ``self.handle`` empty and the caller falls back to taskkill /T.
+    """
+
+    def __init__(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        self.handle = None
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+        k32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+        k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        k32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        self._k32 = k32
+
+        class _Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class _Extended(ctypes.Structure):
+            _fields_ = [("Basic", _Basic), ("Io", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            return
+        info = _Extended()
+        info.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            k32.CloseHandle(job)
+            return
+        self.handle = job
+
+    def adopt(self, proc: subprocess.Popen) -> bool:
+        """Put the suspended ``proc`` in the job, then resume it."""
+        import ctypes
+
+        handle = int(proc._handle)  # type: ignore[attr-defined]
+        ok = bool(self._k32.AssignProcessToJobObject(self.handle, handle))
+        ntdll = ctypes.WinDLL("ntdll")
+        ntdll.NtResumeProcess.argtypes = (ctypes.c_void_p,)
+        ntdll.NtResumeProcess(handle)
+        return ok
+
+    def close(self, kill: bool = True) -> None:
+        if self.handle:
+            if kill:
+                self._k32.TerminateJobObject(self.handle, 1)
+            self._k32.CloseHandle(self.handle)
+            self.handle = None
+
+
+def _new_job() -> "_WindowsJob | None":
+    try:
+        job = _WindowsJob()
+    except (OSError, AttributeError, ImportError):
+        return None
+    return job if job.handle else None
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
     if os.name == "nt":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+        taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+        subprocess.run([taskkill, "/F", "/T", "/PID", str(proc.pid)],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
         try:
@@ -58,18 +131,38 @@ def _tail(path: Path, lines: int) -> str:
     return "\n".join(text.splitlines()[-lines:]) if lines > 0 else ""
 
 
+def _wait(proc: subprocess.Popen, timeout: float | None, cancel) -> int:
+    """proc.wait(timeout), raising KeyboardInterrupt when ``cancel`` (an
+    object with is_set(), e.g. threading.Event) becomes set. Waits in short
+    steps even without ``cancel``: on Windows a long wait is not interrupted
+    by Ctrl+C, and the command, in its own process group, does not get it."""
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        if cancel is not None and cancel.is_set():
+            raise KeyboardInterrupt
+        step = 0.25 if deadline is None else max(0.0, min(0.25, deadline - time.monotonic()))
+        try:
+            return proc.wait(timeout=step)
+        except subprocess.TimeoutExpired:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise
+
+
 def run_command(command: Command, cwd: Path, env: dict, timeout: float | None,
-                log_path: Path, tail_lines: int = 20) -> RunOutcome:
+                log_path: Path, tail_lines: int = 20, cancel=None) -> RunOutcome:
     """Run ``command`` (a string goes through the shell) in ``cwd``.
 
     stdout and stderr go to ``log_path``. On timeout or interruption, the
-    whole process tree is killed. On POSIX, processes left behind in the
-    command's session are also killed when it exits.
+    whole process tree is killed. Processes left behind when the command
+    exits are killed too: on POSIX those still in its session, on Windows
+    those in its job object. A process that leaves the session (setsid,
+    double fork into a new session) or the job is not tracked.
     """
     shell = isinstance(command, str)
     kwargs: dict = {}
+    job = _new_job() if os.name == "nt" else None
     if os.name == "nt":
-        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | (0x4 if job else 0)  # CREATE_SUSPENDED
     else:
         kwargs["start_new_session"] = True
     start = time.monotonic()
@@ -80,17 +173,25 @@ def run_command(command: Command, cwd: Path, env: dict, timeout: float | None,
                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, **kwargs,
             )
         except OSError as exc:
+            if job:
+                job.close()
             return RunOutcome(None, False, time.monotonic() - start, "",
                               f"could not start command: {exc}")
+        if job and not job.adopt(proc):
+            job.close(kill=False)
+            job = None
         timed_out = False
         try:
-            code: int | None = proc.wait(timeout=timeout)
+            code: int | None = _wait(proc, timeout, cancel)
         except subprocess.TimeoutExpired:
             _kill_tree(proc)
             code, timed_out = None, True
         except BaseException:  # KeyboardInterrupt and friends
             _kill_tree(proc)
             raise
+        finally:
+            if job:
+                job.close()  # leftovers on Windows
         if os.name != "nt" and not timed_out:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)  # leftovers in the session

@@ -9,6 +9,10 @@ inputs:
   command:
     description: Command to check, run by the shell from the root of a fresh checkout (for example "npm test").
     required: true
+  mode:
+    description: "check (default: find the exact local items a fresh clone is missing) or verify (fast gate: only say whether a fresh checkout passes, two runs at most)."
+    required: false
+    default: check
   setup:
     description: Optional command run before `command` in every fresh checkout (for example "npm ci").
     required: false
@@ -18,7 +22,7 @@ inputs:
     required: false
     default: "."
   args:
-    description: Extra CloneParity options, split on spaces (for example "--timeout 300 --env API_URL").
+    description: Extra CloneParity options, split on spaces without glob expansion (for example "--timeout 300 --exclude *.log").
     required: false
     default: ""
   python:
@@ -43,7 +47,7 @@ outputs:
     description: parity, broken, inconclusive, baseline_failed, interrupted or error.
     value: ${{ steps.run.outputs.status }}
   exit-code:
-    description: CloneParity exit code (0 parity, 1 broken, 2 inconclusive, 3 baseline failed, 4 usage or git error).
+    description: CloneParity exit code (0 parity, 1 broken, 2 inconclusive, 3 baseline failed, 4 usage, git or output error).
     value: ${{ steps.run.outputs.exit-code }}
   report-dir:
     description: Directory holding cloneparity.json, cloneparity.md and cloneparity.html.
@@ -58,6 +62,7 @@ runs:
       env:
         CP_COMMAND: ${{ inputs.command }}
         CP_SETUP: ${{ inputs.setup }}
+        CP_MODE: ${{ inputs.mode }}
         CP_ARGS: ${{ inputs.args }}
         CP_PYTHON: ${{ inputs.python }}
         CP_FAIL_ON: ${{ inputs.fail-on }}
@@ -70,11 +75,17 @@ runs:
         fi
         out="$RUNNER_TEMP/cloneparity-report"
         mkdir -p "$out"
-        opts=(check --json "$out/cloneparity.json" --markdown "$out/cloneparity.md" --html "$out/cloneparity.html")
+        case "$CP_MODE" in
+          check|verify) ;;
+          *) echo "::error title=CloneParity::mode must be check or verify, not '$CP_MODE'"; exit 1 ;;
+        esac
+        opts=("$CP_MODE" --json "$out/cloneparity.json" --markdown "$out/cloneparity.md" --html "$out/cloneparity.html")
         if [ -n "$CP_SETUP" ]; then opts+=(--setup "$CP_SETUP"); fi
-        # Word splitting of the extra options is intended.
+        # Word splitting of the extra options is intended; glob expansion is not.
+        set -f
         # shellcheck disable=SC2206
         extra=($CP_ARGS)
+        set +f
         set +e
         PYTHONPATH="$CP_ACTION_PATH" "$py" -m cloneparity "${opts[@]}" ${extra[@]+"${extra[@]}"} -- "$CP_COMMAND"
         code=$?

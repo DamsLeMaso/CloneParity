@@ -3,23 +3,26 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
+from pathlib import Path
 
 from . import __version__
 from .engine import Analyzer, Options, UsageError, stderr_logger
 from .gitutil import GitError
-from .report import write_reports
+from .report import to_text, write_reports
 
 EPILOG = """\
 examples:
   cloneparity check -- python -m pytest -q
+  cloneparity verify -- npm test     (fast gate: does a fresh checkout pass?)
   cloneparity check --setup "npm ci" --html report.html -- npm test
   cloneparity check --isolate-env --json report.json -- make test
   cloneparity list
   cloneparity mcp            (Model Context Protocol server on stdio)
 
 exit codes: 0 parity, 1 broken (causes found), 2 inconclusive, 3 baseline fails,
-            4 usage or git error, 130 interrupted
+            4 usage, git or output error, 130 interrupted
 """
 
 
@@ -53,15 +56,40 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"cloneparity {__version__}")
     sub = p.add_subparsers(dest="action", required=True)
 
-    check = sub.add_parser("check", help="run the analysis", epilog=EPILOG,
+    check = sub.add_parser("check", help="find the local items a fresh clone is missing", epilog=EPILOG,
                            formatter_class=argparse.RawDescriptionHelpFormatter)
+    verify = sub.add_parser("verify", help="fast gate: does the command pass in a fresh checkout of HEAD?",
+                            epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for sp in (check, verify):
+        _run_options(sp)
+    check.add_argument("--max-experiments", type=int, default=200)
+    check.add_argument("--verify-runs", type=int, default=2,
+                       help="extra runs of the final set to detect flaky results (default 2)")
+    check.add_argument("--no-refine", action="store_true",
+                       help="do not narrow required directories down to their contents")
+    check.add_argument("--no-alternatives", action="store_true",
+                       help="skip the extra runs that look for alternative (OR) sources")
+    check.add_argument("--skip-baseline", action="store_true",
+                       help="do not first check that the command passes with all local state")
+    check.add_argument("--baseline-in-place", action="store_true",
+                       help="also run the command (not the setup) once in the original working tree")
+    check.add_argument("--write-worktreeinclude", action="store_true",
+                       help="append the suggested patterns to the repository's .worktreeinclude")
+    for sp in (check, verify):
+        sp.add_argument("command", nargs=argparse.REMAINDER,
+                        help="command to run, after '--' (a single argument is run by the shell)")
+
+    lst = sub.add_parser("list", help="list candidate local state without running anything")
+    _common(lst)
+    sub.add_parser("mcp", help="run the Model Context Protocol server on stdio")
+    return p
+
+
+def _run_options(check: argparse.ArgumentParser) -> None:
     _common(check)
     check.add_argument("--setup", metavar="CMD",
                        help="command run in each checkout before the command (shell string)")
     check.add_argument("--timeout", type=float, default=600, help="seconds per run (default 600)")
-    check.add_argument("--max-experiments", type=int, default=200)
-    check.add_argument("--verify-runs", type=int, default=2,
-                       help="extra runs of the final set to detect flaky results (default 2)")
     check.add_argument("--repeat", type=int, default=1,
                        help="run the command N times per experiment; it passes only if every run passes")
     check.add_argument("--layout", choices=["clone", "worktree"], default="clone",
@@ -70,14 +98,6 @@ def _parser() -> argparse.ArgumentParser:
                        help="create a new checkout for every experiment instead of resetting one in place")
     check.add_argument("--allow-external-links", action="store_true",
                        help="recreate symlinks that point outside the repository")
-    check.add_argument("--no-refine", action="store_true",
-                       help="do not narrow required directories down to their contents")
-    check.add_argument("--no-alternatives", action="store_true",
-                       help="skip the extra run that looks for alternative (OR) sources")
-    check.add_argument("--skip-baseline", action="store_true",
-                       help="do not first check that the command passes with all local state")
-    check.add_argument("--baseline-in-place", action="store_true",
-                       help="also run the command once in the original working tree (it may modify it)")
     check.add_argument("--cache-dir", metavar="DIR",
                        help="reuse experiment results across runs (outside the repository)")
     check.add_argument("--keep-workdir", action="store_true", help="keep checkouts and logs for inspection")
@@ -87,13 +107,6 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--html", metavar="FILE", help="write a self-contained HTML report")
     check.add_argument("--no-output", action="store_true", help="leave command output out of reports")
     check.add_argument("--quiet", action="store_true", help="no progress on stderr")
-    check.add_argument("command", nargs=argparse.REMAINDER,
-                       help="command to run, after '--' (a single argument is run by the shell)")
-
-    lst = sub.add_parser("list", help="list candidate local state without running anything")
-    _common(lst)
-    sub.add_parser("mcp", help="run the Model Context Protocol server on stdio")
-    return p
 
 
 def options_from(args, command="") -> Options:
@@ -125,15 +138,65 @@ def options_from(args, command="") -> Options:
         keep_workdir=getattr(args, "keep_workdir", False),
         workdir=getattr(args, "workdir", None),
         cache_dir=getattr(args, "cache_dir", None),
+        diagnose=getattr(args, "action", "check") != "verify",
         log=None if getattr(args, "quiet", True) else stderr_logger,
     )
 
 
+def _interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
+def write_worktreeinclude(repo: Path, patterns: list[str]) -> list[str]:
+    """Append the patterns missing from ``repo/.worktreeinclude``; return them."""
+    target = repo / ".worktreeinclude"
+    try:
+        existing = target.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        existing = ""
+    have = {line.strip() for line in existing.splitlines()}
+    new = [p for p in patterns if p not in have]
+    if new:
+        prefix = "" if not existing or existing.endswith("\n") else "\n"
+        with open(target, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(prefix + "# added by cloneparity\n" + "\n".join(new) + "\n")
+    return new
+
+
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")  # never die on a character the console cannot show
+        except (AttributeError, ValueError):
+            pass
     args = _parser().parse_args(argv)
     if args.action == "mcp":
         from .mcp import serve
         return serve()
+    # A CI cancellation or `kill` ends the analysis like Ctrl+C: processes are
+    # stopped and the work directory is removed. A signal that is already
+    # ignored (nohup) stays ignored; the previous handlers are restored.
+    saved = {}
+    for name in ("SIGTERM", "SIGBREAK", "SIGHUP"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            if signal.getsignal(sig) in (signal.SIG_DFL, None):
+                saved[sig] = signal.signal(sig, _interrupt)
+        except (ValueError, OSError):  # not the main thread
+            pass
+    try:
+        return _run(args)
+    finally:
+        for sig, old in saved.items():
+            try:
+                signal.signal(sig, old if old is not None else signal.SIG_DFL)
+            except (ValueError, OSError):
+                pass
+
+
+def _run(args) -> int:
     try:
         if args.action == "list":
             found = Analyzer(args.repo, options_from(args)).discover()
@@ -158,12 +221,20 @@ def main(argv: list[str] | None = None) -> int:
     except (GitError, UsageError) as exc:
         print(f"cloneparity: {exc}", file=sys.stderr)
         return 4
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:  # never report an internal error as a verdict (exit 1 means broken)
+        print(f"cloneparity: internal error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 4
 
-    write_reports(result, args.json, args.markdown, args.html, include_output=not args.no_output)
-    print(f"\n{result.status.upper()}: {result.message}")
-    for cause in result.causes:
-        print(f"  required {cause['kind']}: {cause['path']}")
-        print(f"    suggestion: {cause['recommendation']}")
-    for warning in result.warnings:
-        print(f"  warning: {warning}")
+    print("\n" + to_text(result, output_lines=0 if args.no_output else 8))
+    # A report that cannot be written must not exit 1, which means "broken".
+    try:
+        write_reports(result, args.json, args.markdown, args.html, include_output=not args.no_output)
+        if getattr(args, "write_worktreeinclude", False) and result.fixes.get("worktreeinclude"):
+            added = write_worktreeinclude(Path(result.repo), result.fixes["worktreeinclude"])
+            print(f"{len(added)} pattern(s) added to {Path(result.repo) / '.worktreeinclude'}")
+    except (OSError, UnicodeError) as exc:
+        print(f"cloneparity: could not write the output: {exc}", file=sys.stderr)
+        return 4
     return result.exit_code

@@ -55,6 +55,42 @@ def to_json(result: Result, include_output: bool = True) -> str:
     return json.dumps(to_dict(result, include_output), indent=2, ensure_ascii=False)
 
 
+FIX_LABELS = (("worktreeinclude", ".worktreeinclude"), ("setup", "setup"), ("commit", "commit"),
+              ("env", "env (document or set)"))
+
+
+def to_text(result: Result, max_items: int = 12, output_lines: int = 8) -> str:
+    """Short plain-text summary for terminals and AI agents: verdict, required
+    items, fixes, warnings and the end of the failing output. Redacted like
+    every other report."""
+    d = to_dict(result, include_output=output_lines > 0)
+    head = d["status"].upper() + (" (confirmed)" if d["status"] == BROKEN and d["confirmed"] else "")
+    lines = [f"{head}: {d['message']}"]
+    if d["causes"]:
+        lines.append("required:")
+        for c in d["causes"][:max_items]:
+            extra = ", replaceable" if c.get("replaceable") else ""
+            lines.append(f"  {c['kind']} {c['path']} [fix: {c.get('fix', '?')}{extra}]")
+        if len(d["causes"]) > max_items:
+            lines.append(f"  ... {len(d['causes']) - max_items} more")
+    fixes = d.get("fixes") or {}
+    if fixes:
+        lines.append("suggested fixes (hints, not verified):")
+        for key, label in FIX_LABELS:
+            for item in fixes.get(key, []):
+                lines.append(f"  {label}: {item}")
+    for w in d["warnings"]:
+        lines.append(f"warning: {w}")
+    if output_lines and d["status"] in (BROKEN, BASELINE_FAILED, INCONCLUSIVE):
+        failing = next((e for e in d["experiments"] if not e["passed"] and e.get("output_tail")), None)
+        if failing:
+            tail = failing["output_tail"].strip().splitlines()[-output_lines:]
+            lines.append(f"output of experiment {failing['id']} ({failing['label']}), last lines:")
+            lines += [f"  | {t}" for t in tail]
+    lines.append(f"{len(d['experiments'])} experiment(s), {d['duration']:.1f} s, exit code {d['exit_code']}")
+    return "\n".join(lines)
+
+
 def _cmd(command) -> str:
     if command is None:
         return ""
@@ -101,6 +137,18 @@ def to_markdown(result: Result, include_output: bool = True) -> str:
             lines.append("- **Alternative sources:** " + (
                 "yes, the other candidates also make it pass (OR dependency)" if d["alternative"]
                 else "none: the other candidates alone do not make it pass"))
+        fixes = d.get("fixes") or {}
+        if fixes:
+            lines += ["", "## Fix it", ""]
+            if fixes.get("worktreeinclude"):
+                lines += ["`.worktreeinclude` (copied into new worktrees by Claude Code, the Codex app, Conductor...):",
+                          "", "```gitignore", *fixes["worktreeinclude"], "```", ""]
+            if fixes.get("setup"):
+                lines += ["Setup steps (setup script, CI, `--setup`):", "", "```sh", *fixes["setup"], "```", ""]
+            if fixes.get("commit"):
+                lines += ["Commit:", "", "```sh", *fixes["commit"], "```", ""]
+            if fixes.get("env"):
+                lines += ["Environment variables to document or set: " + ", ".join(f"`{n}`" for n in fixes["env"]), ""]
         lines += ["", "Suggested fixes are hints based on the item's kind and name, not verified diagnoses.", ""]
     if d["warnings"]:
         lines += ["## Warnings", ""] + [f"- {w}" for w in d["warnings"]] + [""]
@@ -170,6 +218,10 @@ def to_html(result: Result, include_output: bool = True) -> str:
             out.append("<p><b>Alternative sources:</b> " + (
                 "yes, the other candidates also make it pass (OR dependency)." if d["alternative"]
                 else "none found.") + "</p>")
+        fixes = d.get("fixes") or {}
+        for key, label in FIX_LABELS:
+            if fixes.get(key):
+                out.append(f"<p><b>{e(label)}</b></p><pre>" + e("\n".join(fixes[key])) + "</pre>")
         out.append("<p><i>Suggested fixes are hints based on the item's kind and name, not verified diagnoses.</i></p>")
     if d["warnings"]:
         out.append("<h2>Warnings</h2><ul>" + "".join(f"<li>{e(w)}</li>" for w in d["warnings"]) + "</ul>")

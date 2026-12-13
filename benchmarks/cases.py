@@ -1,0 +1,251 @@
+"""Real-world case studies: CloneParity on public repositories, at the commit
+just before a "forgot to commit a file" fix.
+
+Each case names a public repository, the parent commit P where the bug was
+present and the fix commit F. The runner checks P out, recreates the local
+state the author had (the file from F, left untracked or ignored, or an empty
+folder), runs `cloneparity check` with the project's own command and compares
+the reported causes with the file the fix actually added. The fresh clone at
+P fails for the same reason the project's CI or users saw.
+
+    python benchmarks/cases.py --workdir DIR [--only NAME] [--markdown FILE] [--json FILE]
+
+DIR holds one clone per case (reused when present, created with
+`git clone --filter=blob:none` otherwise). Cases whose toolchain is missing
+are skipped. Network access is needed for the first clone and for
+dependency installs (cargo, npm, uv).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from cloneparity import __version__  # noqa: E402
+from cloneparity.engine import Options, analyze  # noqa: E402
+
+FROM_FIX = object()  # take the file's content from the fix commit
+
+CASES = [
+    {
+        "name": "ferrite", "lang": "Rust", "repo": "https://github.com/FerriteFW/ferrite",
+        "parent": "79eacb60020bef2990d8baaf066d376073652398", "fix": "86cbc790b0775daacde9975d8324222e7ace908b",
+        "link": "https://github.com/FerriteFW/ferrite/pull/601",
+        "story": "`include_bytes!` embeds a .bin file ignored by `*.bin`; the author's build passed because the "
+                 "file was there, untracked.",
+        "needs": ["cargo"], "files": {"tools/aprs-symbols/aprs-symbols.bin": FROM_FIX},
+        "command": "cargo check -p ferrite-sim --lib", "exclude": ["target"], "cargo_target": True,
+        "expect": ["tools/aprs-symbols/aprs-symbols.bin"],
+    },
+    {
+        "name": "aider", "lang": "Python", "repo": "https://github.com/Aider-AI/aider",
+        "parent": "360846320ffbe1376cf4dae1dc5c44a747a15b63", "fix": "0d4b6b6885efde93635644a37613643050e9fcfc",
+        "link": "https://github.com/Aider-AI/aider/commit/0d4b6b6885efde93635644a37613643050e9fcfc",
+        "story": "Three new modules imported by the package were never added (fix commit: \"added missing files\").",
+        "needs": [], "venv": True,
+        "files": {"aider/coders/search_replace.py": FROM_FIX, "aider/coders/udiff_coder.py": FROM_FIX,
+                  "aider/coders/udiff_prompts.py": FROM_FIX},
+        "command": ["{VENV_PY}", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_coder.py"],
+        "exclude": [".venv"],
+        "expect": ["aider/coders/search_replace.py", "aider/coders/udiff_coder.py", "aider/coders/udiff_prompts.py"],
+        "expect_note": "search_replace.py may not be needed by this test file",
+    },
+    {
+        "name": "gpx-utility-analyzer", "lang": "C#", "repo": "https://github.com/jchable/gpx-utility-analyzer",
+        "parent": "a7c4f77b3164f13f1e94ddb0a55c32b85113c4c6", "fix": "8f4941762c70d588fdd184a3c21d8ea051cf0f94",
+        "link": "https://github.com/jchable/gpx-utility-analyzer/pull/9",
+        "story": "A source folder `Data/` is ignored by the rule `api/data/` because git matches case-insensitively "
+                 "on Windows (core.ignorecase).",
+        "needs": ["dotnet"], "files": {"ui/api/Data/AppDbContext.cs": FROM_FIX},
+        "command": "dotnet build ui/api/GpxAnalyzer.Api.csproj --nologo", "exclude": ["bin", "obj"],
+        "timeout": 300, "expect": ["ui/api/Data"],
+    },
+    {
+        "name": "siyuan-assetfeed", "lang": "TypeScript", "repo": "https://github.com/assetfeed/siyuan-assetfeed",
+        "parent": "16905ad2e63f7395c68c7facd28bb39ae0999051", "fix": "5b25b55d1fabc0a43b4f0246803ae59c31488c0e",
+        "link": "https://github.com/assetfeed/siyuan-assetfeed/pull/1",
+        "story": "An unanchored `index.css` rule meant for build output also hides `src/index.css`.",
+        "needs": ["npm"], "files": {"src/index.css": FROM_FIX},
+        "setup": "npm ci --ignore-scripts --no-audit --no-fund", "command": "npm run build",
+        "exclude": ["node_modules", "dist"], "timeout": 300, "expect": ["src/index.css"],
+    },
+    {
+        "name": "pqcscan", "lang": "Python", "repo": "https://github.com/kosa8ai/pqcscan",
+        "parent": "8968c46cdde66bd617f5ec76ef6fe85305a8fc37", "fix": "f71b1e0167df9a20c9dc14502b76e4af80dd7fa6",
+        "link": "https://github.com/kosa8ai/pqcscan/pull/2",
+        "story": "A test fixture sits under a nested `.gitignore` (the test checks that ignored files are skipped), "
+                 "so it was never committed; the fix generates it at setup.",
+        "needs": [],
+        "files": {"tests/fixtures/ignored/should_not_scan.py":
+                  "k = rsa.generate_private_key(public_exponent=65537, key_size=2048)\n"},
+        "command": [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+        "expect": ["tests/fixtures/ignored/should_not_scan.py"],
+    },
+    {
+        "name": "kiss-conformance", "lang": "Rust", "repo": "https://github.com/ThinkersJournal/KISS",
+        "parent": "a17b351f2187ca9212ab810c262e296ebc99d364", "fix": "14c585501a9f35cffadd292793e2dd9e85b7cfcb",
+        "link": "https://github.com/ThinkersJournal/KISS/pull/810",
+        "story": "`Cargo.lock` of a sub-crate is ignored, so `--locked` fails everywhere but on the author's machine.",
+        "needs": ["cargo"],
+        "files": {"conformance/Cargo.lock": (FROM_FIX, ('version = "0.15.23"', 'version = "0.15.22"', 1))},
+        "command": "cargo metadata --locked --format-version 1 --manifest-path conformance/Cargo.toml",
+        "exclude": ["target"], "expect": ["conformance/Cargo.lock"],
+    },
+    {
+        "name": "swarmcraft", "lang": "JavaScript", "repo": "https://github.com/mafk21/swarmcraft",
+        "parent": "f1f30b86add9bd218a46d0f8b40ec5b1da36de5b", "fix": "4d36efd7b5b5d1f9a4271f7839e815d67913b9f8",
+        "link": "https://github.com/mafk21/swarmcraft/pull/6",
+        "story": "A script bundles into an ignored `.tmp/` folder, then imports the bundle; the folder only "
+                 "existed on the author's machine.",
+        "needs": ["npm"], "files": {".tmp/data-test.mjs": "// stale output of an earlier run\n"},
+        "setup": "npm ci --ignore-scripts --no-audit --no-fund", "command": "node scripts/data-test.mjs",
+        "exclude": ["node_modules"], "timeout": 300, "expect": [".tmp"],
+    },
+]
+
+
+def sh(args: list[str], cwd: Path, **kw) -> subprocess.CompletedProcess:
+    return subprocess.run(args, cwd=cwd, check=True, **kw)
+
+
+def prepare(case: dict, workdir: Path) -> Path:
+    repo = workdir / case["name"]
+    if not (repo / ".git").exists():
+        sh(["git", "clone", "-q", "--filter=blob:none", "--no-checkout", case["repo"], str(repo)], workdir)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    if head != case["parent"]:
+        sh(["git", "-c", "advice.detachedHead=false", "checkout", "-q", case["parent"]], repo)
+    if subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=repo,
+                      capture_output=True, text=True).stdout.strip():
+        raise RuntimeError(f"{repo} has local modifications to tracked files; refusing to touch it")
+    return repo
+
+
+def restore_local_state(case: dict, repo: Path) -> list[Path]:
+    created = []
+    for rel, spec in case.get("files", {}).items():
+        dest = repo / rel
+        if dest.exists():
+            continue
+        if spec is FROM_FIX or isinstance(spec, tuple):
+            data = sh(["git", "show", f"{case['fix']}:{rel}"], repo, capture_output=True).stdout
+            if isinstance(spec, tuple):
+                old, new, count = spec[1]
+                data = data.decode("utf-8").replace(old, new, count).encode("utf-8")
+        else:
+            data = spec.encode("utf-8")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+        created.append(dest)
+    for rel in case.get("dirs", []):
+        if not (repo / rel).exists():
+            (repo / rel).mkdir(parents=True)
+            created.append(repo / rel)
+    return created
+
+
+def venv_python(repo: Path, workdir: Path) -> str:
+    """aider at P needs Python 3.11 and setuptools<70 (pkg_resources)."""
+    venv = workdir / "_venv-aider"
+    py = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not py.exists():
+        sh(["uv", "venv", "-q", "--python", "3.11", str(venv)], workdir)
+        sh(["uv", "pip", "install", "-q", "--python", str(py), "-r", str(repo / "requirements.txt"),
+            "pytest", "setuptools<70"], workdir)
+    return str(py)
+
+
+def run(case: dict, workdir: Path) -> dict:
+    row = {"name": case["name"], "lang": case["lang"], "link": case["link"], "story": case["story"]}
+    missing = [t for t in case["needs"] + (["uv"] if case.get("venv") else []) if not shutil.which(t)]
+    if missing:
+        return {**row, "outcome": "skipped", "reason": "missing " + ", ".join(missing)}
+    repo = prepare(case, workdir)
+    command = case["command"]
+    env_backup = dict(os.environ)
+    if case.get("venv"):
+        py = venv_python(repo, workdir)
+        command = [py if part == "{VENV_PY}" else part for part in command]
+    if case.get("cargo_target"):
+        # Shared, outside the repository: dependencies compile once, not per experiment.
+        os.environ["CARGO_TARGET_DIR"] = str(workdir / "_cargo-target")
+    created = restore_local_state(case, repo)
+    try:
+        start = time.monotonic()
+        result = analyze(repo, Options(command=command, setup=case.get("setup"), excludes=case.get("exclude", []),
+                                       timeout=case.get("timeout", 600)))
+        elapsed = time.monotonic() - start
+    finally:
+        os.environ.clear()
+        os.environ.update(env_backup)
+        for path in reversed(created):
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+    found = [c["path"] for c in result.causes]
+    ok = result.status == "broken" and result.confirmed and sorted(found) == sorted(case["expect"])
+    return {**row, "outcome": "pass" if ok else "fail", "status": result.status, "confirmed": result.confirmed,
+            "expected": case["expect"], "found": found, "fixes": result.fixes,
+            "causes": result.causes, "warnings": result.warnings,
+            "experiments": len(result.experiments), "seconds": round(elapsed, 1), "message": result.message}
+
+
+def markdown(rows: list[dict]) -> str:
+    out = [f"# CloneParity {__version__}: real-world cases", "",
+           f"{platform.system()} {platform.release()}, Python {platform.python_version()}, "
+           f"{time.strftime('%Y-%m-%d')}", "",
+           "| Case | Language | Outcome | Required items found (fix) | Expected | Experiments | Time |",
+           "|---|---|---|---|---|---|---|"]
+    for r in rows:
+        name = f"[{r['name']}]({r['link']})"
+        if r["outcome"] == "skipped":
+            out.append(f"| {name} | {r['lang']} | skipped ({r['reason']}) | | | | |")
+            continue
+        found = ", ".join(f"`{c['path']}` ({c['fix']})" for c in r["causes"]) or r["status"]
+        expected = ", ".join(f"`{p}`" for p in r["expected"])
+        out.append(f"| {name} | {r['lang']} | {r['outcome']} | {found} | {expected} | {r['experiments']} | "
+                   f"{r['seconds']} s |")
+    return "\n".join(out) + "\n"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--workdir", required=True)
+    ap.add_argument("--only", action="append", default=[])
+    ap.add_argument("--markdown")
+    ap.add_argument("--json")
+    args = ap.parse_args()
+    workdir = Path(args.workdir).resolve()
+    workdir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for case in CASES:
+        if args.only and case["name"] not in args.only:
+            continue
+        try:
+            row = run(case, workdir)
+        except (subprocess.CalledProcessError, RuntimeError, OSError) as exc:
+            row = {"name": case["name"], "lang": case["lang"], "link": case["link"], "outcome": "skipped",
+                   "reason": f"preparation failed: {exc}"}
+        rows.append(row)
+        print(f"{row['outcome']:7} {case['name']}: " + (row.get("reason") or
+              f"{row['status']} found={row['found']} {row['experiments']} exp {row['seconds']} s"), flush=True)
+        if args.json:
+            Path(args.json).write_text(json.dumps(rows, indent=1), encoding="utf-8")
+    if args.markdown:
+        Path(args.markdown).write_text(markdown(rows), encoding="utf-8")
+    return 0 if all(r["outcome"] != "fail" for r in rows) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

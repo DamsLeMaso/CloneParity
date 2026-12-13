@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cloneparity.process import run_command  # noqa: E402
-from cloneparity.recommend import recommend  # noqa: E402
+from cloneparity.recommend import classify, fix_plan, recommend  # noqa: E402
 from cloneparity.reduce import ddmin  # noqa: E402
 from cloneparity.secretscan import is_secret_name, redact, scan_bytes  # noqa: E402
 from cloneparity.workspace import safe_rel  # noqa: E402
@@ -102,6 +102,76 @@ class RecommendTests(unittest.TestCase):
         self.assertIn("API_URL", recommend("env", "API_URL"))
         self.assertIn(".example", recommend("ignored", "config.local.json"))
 
+    def test_classify_and_fix_plan(self):
+        self.assertEqual(classify("ignored", "web/node_modules"), "install")
+        self.assertEqual(classify("ignored", "dist/app.js"), "build")
+        self.assertEqual(classify("ignored", "tests/fixtures/a.json"), "commit")
+        self.assertEqual(classify("ignored", "config/local.toml"), "copy")
+        self.assertEqual(classify("ignored", "packages/a/x.txt"), "copy")  # monorepo source, not dependencies
+        self.assertEqual(classify("untracked", "src/new.py"), "commit")
+        self.assertEqual(classify("env", "API_URL"), "env")
+        causes = [{"kind": "ignored", "path": "config/local.toml"}, {"kind": "ignored", "path": "data"},
+                  {"kind": "ignored", "path": "a/node_modules"}, {"kind": "ignored", "path": "b/node_modules"},
+                  {"kind": "ignored", "path": "odd[1]#.txt"}, {"kind": "untracked", "path": "my file.py"},
+                  {"kind": "env", "path": "API_URL"}]
+        plan = fix_plan(causes, lambda p: p == "data")
+        self.assertEqual(plan["worktreeinclude"], ["/config/local.toml", "/data/", "/odd\\[1\\]\\#.txt"])
+        self.assertEqual(len(plan["setup"]), 1)  # deduplicated
+        self.assertEqual(plan["commit"], ['git add -- "my file.py"'])
+        self.assertEqual(plan["env"], ["API_URL"])
+        self.assertEqual(fix_plan([], lambda p: False), {})
+
+
+class GitEnvTests(unittest.TestCase):
+    def test_own_git_calls_keep_environment_config(self):
+        from cloneparity.gitutil import without_git_locals
+        env = {"GIT_DIR": "/x", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory",
+               "GIT_CONFIG_VALUE_0": "*", "PATH": "p"}
+        self.assertEqual(without_git_locals(env), {"PATH": "p"})  # the user's command
+        self.assertEqual(without_git_locals(env, keep_config=True),
+                         {k: v for k, v in env.items() if k != "GIT_DIR"})  # CloneParity's own git
+
+
+class ChangeTimeTests(unittest.TestCase):
+    def test_change_time_is_on_the_unix_epoch(self):
+        from cloneparity.workspace import change_time_ns
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp, "f")
+            p.write_text("x")
+            st = os.stat(p)
+            changed = change_time_ns(p, st)
+        if changed is not None:  # compared with st_mtime_ns and time.time_ns()
+            self.assertLess(abs(changed - time.time_ns()), 3600 * 10**9)
+
+
+class ToolTests(unittest.TestCase):
+    def test_programs(self):
+        from cloneparity.engine import _programs
+        self.assertEqual(_programs("A=1 javac Main.java && java -cp . Main | tee log; make"),
+                         ["javac", "java", "tee", "make"])
+        self.assertEqual(_programs(["node", "x.js"]), ["node"])
+        self.assertEqual(_programs(None), [])
+
+    def test_shadowed_and_mixed_installations(self):
+        from unittest import mock
+        from cloneparity.engine import mixed_installations, shadowed_programs
+        with tempfile.TemporaryDirectory() as tmp:
+            new, old = Path(tmp, "jdk21"), Path(tmp, "java8")
+            for d, names in ((new, ("cptool1", "cptool2")), (old, ("cptool2",))):
+                d.mkdir()
+                for n in names:
+                    f = d / (n + (".bat" if os.name == "nt" else ""))
+                    f.write_text("@echo off\n" if os.name == "nt" else "#!/bin/sh\n")
+                    f.chmod(0o755)
+            env = {"PATH": os.pathsep.join([str(old), str(new)]), "PATHEXT": ".BAT;.EXE"}
+            with mock.patch.dict(os.environ, env):
+                shadowed = shadowed_programs(["cptool1 && cptool2"])
+                mixed = mixed_installations(["cptool1 && cptool2"])
+        self.assertEqual(list(shadowed), ["cptool2"])
+        self.assertEqual(len(shadowed["cptool2"]), 2)
+        self.assertEqual(len(mixed), 1)
+        self.assertIn("`cptool1` comes from", mixed[0])
+
 
 class ProcessTests(unittest.TestCase):
     def test_timeout_kills_grandchildren(self):
@@ -124,6 +194,24 @@ class ProcessTests(unittest.TestCase):
         while pid_alive(child) and time.monotonic() < deadline:
             time.sleep(0.2)
         self.assertFalse(pid_alive(child), "grandchild process survived the timeout")
+
+    def test_leftover_after_normal_exit_is_killed(self):
+        # The command starts a detached child (new process group / console) and exits 0.
+        tmp = Path(tempfile.mkdtemp(prefix="cp-proc-"))
+        pid_file = tmp / "child.pid"
+        flags = "creationflags=0x8" if os.name == "nt" else "start_new_session=False"
+        code = (
+            "import subprocess, sys, pathlib; "
+            f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], {flags}); "
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid))"
+        )
+        out = run_command([sys.executable, "-c", code], tmp, dict(os.environ), 60, tmp / "log.txt")
+        self.assertTrue(out.passed, out.output_tail)
+        child = int(pid_file.read_text())
+        deadline = time.monotonic() + 10
+        while pid_alive(child) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        self.assertFalse(pid_alive(child), "process left behind by the command survived")
 
     def test_missing_program(self):
         tmp = Path(tempfile.mkdtemp(prefix="cp-proc-"))

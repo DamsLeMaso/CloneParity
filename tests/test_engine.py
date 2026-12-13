@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -251,6 +252,18 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(analyze(repo.path, Options(**opts)).experiments[0].cached)
         os.chmod(repo.path / "local" / "a.txt", 0o444)  # same size and mtime, other mode
         self.assertFalse(analyze(repo.path, Options(**opts)).experiments[0].cached)
+        os.chmod(repo.path / "local" / "a.txt", 0o644)
+        self.assertTrue(analyze(repo.path, Options(**opts)).experiments[0].cached)
+        # Same size and modification time, other content: the digest must notice it.
+        target = repo.path / "local" / "a.txt"
+        st = os.stat(target)
+        old = target.read_bytes()
+        target.write_bytes(bytes(b ^ 1 for b in old))
+        os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertFalse(analyze(repo.path, Options(**opts)).experiments[0].cached)
+        # The program that runs is part of the key (here: another PATH value).
+        with mock.patch.dict(os.environ, {"PATH": os.environ.get("PATH", "") + os.pathsep + repo.tmp}):
+            self.assertFalse(analyze(repo.path, Options(**opts)).experiments[0].cached)
 
     # ------------------------------------------------- layouts and links
     def test_worktree_layout_and_linked_worktree_source(self):
@@ -355,6 +368,127 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(paths(result), ["local/a.txt"])
         self.assertIn("cache", result.external_links)
         self.assertTrue((outside / "big.txt").exists())
+
+
+class DiagnosisTests(unittest.TestCase):
+    """Verify mode, fix plans and the extended diagnostics."""
+
+    def setUp(self):
+        self.repos = []
+
+    def tearDown(self):
+        for repo in self.repos:
+            repo.cleanup()
+
+    def make(self, *args, **kwargs) -> TempRepo:
+        repo = TempRepo(*args, **kwargs)
+        self.repos.append(repo)
+        return repo
+
+    def test_verify_mode(self):
+        repo = self.make("local/\n", tracked={"src/app.txt": "x"}, local=DEMO_LOCAL)
+        ok = analyze(repo.path, Options(command=requires("src/app.txt"), diagnose=False))
+        self.assertEqual((ok.status, len(ok.experiments)), (engine.PARITY, 1))
+        broken = analyze(repo.path, Options(command=requires("local/a.txt"), diagnose=False))
+        self.assertEqual((broken.status, len(broken.experiments), broken.causes), (engine.BROKEN, 2, []))
+        bad = analyze(repo.path, Options(command=requires("missing.txt"), diagnose=False))
+        self.assertEqual(bad.status, engine.BASELINE_FAILED)
+
+    def test_budget_spent_on_alternatives_keeps_the_verdict(self):
+        repo = self.make("*.local\n", local={f"{c}.local": c for c in "abcd"})
+        cmd = requires("b.local")
+        full = analyze(repo.path, Options(command=cmd))
+        self.assertTrue(full.experiments[-1].label.startswith("alternatives"), full.experiments[-1].label)
+        short = analyze(repo.path, Options(command=cmd, max_experiments=len(full.experiments) - 1))
+        self.assertEqual((short.status, short.confirmed), (engine.BROKEN, True), short.message)
+        self.assertEqual([c["path"] for c in short.causes], [c["path"] for c in full.causes])
+        self.assertIsNone(short.alternative)
+        self.assertTrue(any("budget" in w for w in short.warnings))
+
+    def test_fix_plan_and_partial_alternatives(self):
+        # needs b.local AND (a.local OR c.local): only the OR item is replaceable
+        repo = self.make("*.local\n", local={"a.local": "1", "b.local": "2", "c.local": "3"})
+        cmd = py("import pathlib as p, sys; sys.exit(0 if p.Path('b.local').exists() and "
+                 "(p.Path('a.local').exists() or p.Path('c.local').exists()) else 1)")
+        result = analyze(repo.path, Options(command=cmd))
+        self.assertEqual(result.status, engine.BROKEN)
+        by_path = {c["path"]: c for c in result.causes}
+        self.assertIn("b.local", by_path)
+        self.assertFalse(by_path["b.local"].get("replaceable"))
+        other = next(p for p in by_path if p != "b.local")
+        self.assertTrue(by_path[other]["replaceable"])
+        self.assertEqual(sorted(result.fixes["worktreeinclude"]), sorted(f"/{p}" for p in by_path))
+        self.assertTrue(all(c["fix"] == "copy" for c in result.causes))
+
+    def test_git_variables_do_not_leak_into_experiments(self):
+        repo = self.make("local/\n", tracked={"src/app.txt": "x"}, local=DEMO_LOCAL)
+        bogus = str(Path(repo.tmp) / "nowhere.git")
+        cmd = py("import os, subprocess, sys; sys.exit(0 if 'GIT_DIR' not in os.environ and "
+                 "subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True).returncode == 0 else 1)")
+        with mock.patch.dict(os.environ, {"GIT_DIR": bogus, "GIT_CONFIG_KEY_0": "x"}):
+            result = analyze(repo.path, Options(command=cmd))
+        self.assertEqual(result.status, engine.PARITY, result.message)
+        self.assertTrue(any("GIT_DIR" in w for w in result.warnings))
+
+    def test_absolute_path_and_env_pointing_into_repo(self):
+        repo = self.make("local/\n")
+        repo.write({"local/settings.cfg": f"root = {repo.path}\n"})
+        with mock.patch.dict(os.environ, {"CP_TEST_HOME": str(repo.path / "local")}):
+            result = analyze(repo.path, Options(command=requires("local/settings.cfg")))
+        self.assertEqual(result.status, engine.BROKEN)
+        self.assertEqual(result.absolute_paths, ["local/settings.cfg"])
+        self.assertIn("CP_TEST_HOME", result.environment["env_pointing_into_repo"])
+        self.assertTrue(any("absolute path" in w for w in result.warnings))
+
+    def test_empty_ignored_directory(self):
+        # Seen in a real project: a script writes into an ignored `.tmp/`
+        # folder that only exists, empty, on the developer's machine.
+        repo = self.make(".tmp/\n", tracked={"keep.txt": "x"})
+        (repo.path / ".tmp").mkdir()
+        (repo.path / "other-empty").mkdir()
+        result = analyze(repo.path, Options(command=py("import pathlib; pathlib.Path('.tmp/out.txt').write_text('x')")))
+        self.assertEqual(result.status, "broken")
+        self.assertEqual([(c["kind"], c["path"], c["fix"]) for c in result.causes], [("ignored", ".tmp", "mkdir")])
+        self.assertEqual(result.fixes, {"setup": ["mkdir -p .tmp"]})
+
+    def test_output_folder_with_stale_files(self):
+        # The script writes into .out/ and reads its own output back: the stale
+        # local copies are not needed, only the folder.
+        repo = self.make(".out/\n", tracked={"keep.txt": "x"},
+                         local={".out/result.txt": "old", ".out/sub/more.txt": "old"})
+        code = ("import pathlib; p = pathlib.Path('.out/result.txt'); p.write_text('new'); "
+                "assert p.read_text() == 'new'")
+        result = analyze(repo.path, Options(command=py(code)))
+        self.assertEqual((result.status, result.confirmed), ("broken", True))
+        self.assertEqual([(c["kind"], c["path"], c["fix"]) for c in result.causes], [("ignored", ".out", "mkdir")])
+        self.assertEqual(result.fixes, {"setup": ["mkdir -p .out"]})
+
+    def test_ignored_only_by_case_insensitive_matching(self):
+        # Seen in a real project: `api/data/` (meant for runtime data) also hid
+        # the source folder `api/Data/` on Windows, where core.ignorecase=true.
+        repo = self.make("api/data/\n", tracked={"keep.txt": "x"}, local={"api/Data/Context.cs": "class C {}"})
+        git(repo.path, "config", "core.ignorecase", "true")
+        result = analyze(repo.path, Options(command=requires("api/Data/Context.cs")))
+        self.assertEqual(result.status, "broken")
+        cause = result.causes[0]
+        self.assertTrue(cause.get("case_insensitive_ignore"), cause)
+        self.assertEqual(cause["fix"], "commit")
+
+    def test_ignored_file_inside_untracked_directory(self):
+        repo = self.make("*.log\n")
+        repo.write({"tools/run.py": "x", "tools/debug.log": "l"})
+        result = analyze(repo.path, Options(command=requires("tools/debug.log")))
+        self.assertEqual(result.status, engine.BROKEN)
+        self.assertEqual([(c["kind"], c["path"]) for c in result.causes], [("ignored", "tools/debug.log")])
+        self.assertTrue(result.confirmed)
+
+    def test_budget_keeps_partial_causes(self):
+        local = {f"local/f{i}.txt": "x" for i in range(16)}
+        repo = self.make("local/\n", local=local)
+        result = analyze(repo.path, Options(command=requires("local/f3.txt", "local/f11.txt"), max_experiments=6))
+        self.assertEqual(result.status, engine.INCONCLUSIVE)
+        self.assertIn("budget", result.message)
+        self.assertTrue(result.causes)  # the best passing set found so far
 
 
 if __name__ == "__main__":

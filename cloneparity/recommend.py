@@ -2,6 +2,14 @@
 
 These are suggestions derived from the kind and name of the item, not
 diagnoses: CloneParity proves *that* a fresh clone needs the item, not *why*.
+
+``classify`` routes an item to one kind of fix:
+- ``commit``: source or test data that belongs in the repository;
+- ``copy``: local-only configuration that agent worktrees can copy
+  (`.worktreeinclude`), with a committed template for fresh clones and CI;
+- ``install``: installed dependencies, to recreate with an install step;
+- ``build``: generated output, to recreate with a build step;
+- ``env``: an environment variable to document or set.
 """
 
 from __future__ import annotations
@@ -15,11 +23,26 @@ DEPENDENCY_DIRS = {
     "Pods": "pod install",
     ".gradle": "./gradlew build",
     "target": "cargo build / mvn package",
-    "packages": "dotnet restore / nuget restore",
 }
-BUILD_DIRS = {"dist", "build", "out", "bin", "obj", "lib", "generated", "gen", ".next", ".nuxt", "coverage"}
+BUILD_DIRS = {"dist", "build", "out", "bin", "obj", "generated", "gen", ".next", ".nuxt", ".svelte-kit",
+              "coverage", "cmake-build-debug", "cmake-build-release", ".angular", ".turbo"}
 CONFIG_EXT = (".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".properties", ".xml", ".env")
 FIXTURE_HINTS = ("fixture", "testdata", "test_data", "tests/data", "snapshots", "__snapshots__", "golden")
+
+
+def classify(kind: str, path: str) -> str:
+    parts = path.split("/")
+    if kind == "env":
+        return "env"
+    if kind in ("untracked", "modified", "deleted"):
+        return "commit"
+    if any(part in DEPENDENCY_DIRS for part in parts):
+        return "install"
+    if any(h in path.lower() for h in FIXTURE_HINTS):
+        return "commit"
+    if any(part in BUILD_DIRS for part in parts):
+        return "build"
+    return "copy"
 
 
 def recommend(kind: str, path: str) -> str:
@@ -38,15 +61,61 @@ def recommend(kind: str, path: str) -> str:
                 f"commit the deletion (`git rm {path}`).")
     for part in parts:
         if part in DEPENDENCY_DIRS:
-            return (f"Installed dependencies live in `{part}`: run `{DEPENDENCY_DIRS[part]}` in a setup step "
+            return (f"`{part}` usually holds installed dependencies: run `{DEPENDENCY_DIRS[part]}` in a setup step "
                     "(CloneParity `--setup`, CI) instead of relying on the local copy.")
     if any(h in lower for h in FIXTURE_HINTS):
         return (f"Test data is ignored by a `.gitignore` rule: commit it, e.g. add `!{path}` after the "
                 "matching rule (check with `git check-ignore -v`).")
     if any(part in BUILD_DIRS for part in parts):
-        return "Generated output is ignored: add the build or generation step before the command (setup script, CI step)."
+        return ("Looks like generated output: add the build or generation step before the command "
+                "(setup script, CI step), or commit it if it is hand-written.")
     if name.endswith(CONFIG_EXT) or name.startswith("."):
-        return (f"Local configuration: commit a template (e.g. `{name}.example`) and create the real file "
-                "from it in setup, or give the code a default when it is missing.")
-    return (f"Ignored local file: commit it if it is source or data (`git check-ignore -v {path}` shows the rule), "
-            "or produce it in a setup step.")
+        return (f"Local configuration: list it in `.worktreeinclude` so agent worktrees get a copy, and for fresh "
+                f"clones and CI commit a template (e.g. `{name}.example`) or give the code a default.")
+    return (f"Ignored local file: commit it if it is source or data (`git check-ignore -v {path}` shows the rule); "
+            "if it must stay local, list it in `.worktreeinclude` and produce it in a setup step for CI.")
+
+
+def _pattern(path: str, is_dir: bool) -> str:
+    """Anchored gitignore-style pattern, as `.worktreeinclude` expects."""
+    special = "*?[]!#\\"
+    escaped = "".join("\\" + ch if ch in special else ch for ch in path)
+    return "/" + escaped + ("/" if is_dir else "")
+
+
+def _arg(path: str) -> str:
+    """Quote a path for a shell command line when it needs it."""
+    return path if path and all(ch.isalnum() or ch in "._-/+@=:," for ch in path) else '"' + path.replace('"', '\\"') + '"'
+
+
+def fix_plan(causes: list[dict], is_dir) -> dict:
+    """Concrete, copy-pasteable fixes for a list of required items.
+
+    ``worktreeinclude``: lines for `.worktreeinclude` (read by Claude Code,
+    the Codex app, Conductor and similar tools to copy ignored files into new
+    worktrees); ``setup``: install or build commands for a setup script or CI;
+    ``commit``: git commands; ``env``: variables to document or set.
+    Only suggestions: the analysis proves the items are needed, not the fix."""
+    plan: dict = {"worktreeinclude": [], "setup": [], "commit": [], "env": []}
+    for c in causes:
+        kind, path, fix = c["kind"], c["path"], c.get("fix") or classify(c["kind"], c["path"])
+        if fix == "env":
+            plan["env"].append(path)
+        elif fix == "copy":
+            plan["worktreeinclude"].append(_pattern(path, is_dir(path)))
+        elif fix == "install":
+            part = next(p for p in path.split("/") if p in DEPENDENCY_DIRS)
+            plan["setup"].append(DEPENDENCY_DIRS[part])
+        elif fix == "build":
+            plan["setup"].append(f"<build step that produces {path}>")
+        elif fix == "mkdir":
+            plan["setup"].append(f"mkdir -p {_arg(path)}")
+        elif kind == "modified":
+            plan["commit"].append(f"git add -- {_arg(path)}")
+        elif kind == "deleted":
+            plan["commit"].append(f"git rm -- {_arg(path)}")
+        elif kind == "ignored":
+            plan["commit"].append(f"git add -f -- {_arg(path)}   # and un-ignore it in .gitignore")
+        else:
+            plan["commit"].append(f"git add -- {_arg(path)}")
+    return {k: list(dict.fromkeys(v)) for k, v in plan.items() if v}

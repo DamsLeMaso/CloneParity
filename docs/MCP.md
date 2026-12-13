@@ -6,8 +6,15 @@ fresh clone before it opens a pull request, and learn which local files it
 forgot to commit.
 
 The server has no dependency beyond CloneParity itself. It speaks JSON-RPC 2.0
-over newline-delimited stdio and accepts protocol versions `2025-06-18`,
+over newline-delimited UTF-8 stdio (its own output is ASCII-only, safe on any
+console code page) and accepts protocol versions `2025-11-25`, `2025-06-18`,
 `2025-03-26` and `2024-11-05`.
+
+Tool calls run in worker threads: `ping` is answered during an analysis,
+`notifications/cancelled` stops the command's whole process tree and removes
+the temporary checkouts, and closing stdin does the same for every running
+call. When the call carries a `progressToken`, each experiment is reported
+with `notifications/progress`.
 
 ## Setup
 
@@ -45,6 +52,17 @@ or, shared with a project, in `.mcp.json` at the repository root:
 }
 ```
 
+**OpenCode**, in `opencode.json`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "cloneparity": { "type": "local", "command": ["cloneparity", "mcp"], "enabled": true }
+  }
+}
+```
+
 **Other clients**: any client that starts stdio servers. Use
 `python -m cloneparity mcp` as the command if the script is not on `PATH`.
 
@@ -63,10 +81,19 @@ read-only.
 | `env` | string[] | | Environment variable names to list as candidates. |
 | `isolate_env` | boolean | | List every non-essential environment variable as a candidate. |
 
+### `cloneparity_verify`
+
+The fast gate to call before claiming a change works: one run in a fresh
+checkout of `HEAD`; on failure, one more with all local state, to tell
+`broken` (depends on something not committed) from `baseline_failed` (fails
+anyway). Same arguments as `cloneparity_check` except `max_experiments`.
+Uncommitted changes are not in `HEAD`: commit first.
+
 ### `cloneparity_check`
 
-Runs the full analysis (see the [README](../README.md#how-it-works)) and
-returns a Markdown report followed by the JSON result.
+Runs the full analysis (see the [README](../README.md#how-it-works)): the
+minimal set of local items the command needs, verified, with fixes
+(`.worktreeinclude` patterns, setup commands, files to commit, variables).
 
 | Argument | Type | Required | Meaning |
 |---|---|---|---|
@@ -76,11 +103,18 @@ returns a Markdown report followed by the JSON result.
 | `timeout` | number | | Seconds per run (default 600). |
 | `max_experiments` | integer | | Experiment budget (default 60, lower than the CLI's 200). |
 | `layout` | `clone` or `worktree` | | Checkout type. |
+| `format` | `summary`, `markdown` or `json` | | Size of the text result (default `summary`, a few lines). |
 | `exclude`, `env`, `isolate_env` | | | As above. |
 
+`structuredContent` always carries the verdict, causes with their fix
+category, the fix plan and warnings; `format: "json"` adds every experiment.
+
 A failing analysis is a normal result (`status: broken`), not a tool error.
-Usage errors (missing `repo`, not a Git repository) are returned with
-`isError: true` so the agent can correct its call.
+Usage errors (missing `repo`, an argument of the wrong type, not a Git
+repository) are returned with `isError: true` so the agent can correct its
+call. Both run tools are annotated as running arbitrary commands
+(`destructiveHint: true`): the repository is never modified, but the command
+itself runs with the user's rights.
 
 ## What the agent should know
 
@@ -97,7 +131,15 @@ Usage errors (missing `repo`, not a Git repository) are returned with
 
 ```bash
 printf '%s\n' \
-  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | cloneparity mcp
 ```
+
+## Tested clients
+
+| Client | Version | Result |
+|---|---|---|
+| Codex CLI (`codex exec`) | 0.169.0-alpha | 2026-12-13, current server: asked in plain language, the model called `cloneparity_verify` (`broken`) then `cloneparity_check` (`broken`, confirmed, `config.local.json`, fix `copy`) and quoted the suggested `.worktreeinclude` line `/config.local.json`; 29,649 tokens for the whole session |
+| OpenCode | 2.4.1 | server connected and tools listed (`opencode mcp list`); no model call made |
+| Claude Code | | not tested in this release (expired login on the test machine) |

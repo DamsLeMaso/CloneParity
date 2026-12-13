@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -35,7 +36,8 @@ class InterfaceTests(unittest.TestCase):
         with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
             code = main(argv)
         self.assertEqual(code, 1)
-        self.assertIn("required ignored: local/a.txt", stdout.getvalue())
+        self.assertIn("ignored local/a.txt [fix: copy]", stdout.getvalue())
+        self.assertIn(".worktreeinclude: /local/a.txt", stdout.getvalue())
         data = json.loads((out / "r.json").read_text(encoding="utf-8"))
         self.assertEqual([c["path"] for c in data["causes"]], ["local/a.txt", "local/b.txt"])
         self.assertTrue(data["confirmed"])
@@ -81,14 +83,24 @@ class InterfaceTests(unittest.TestCase):
              "params": {"name": "cloneparity_check", "arguments": {"repo": str(self.repo.path)}}},
             {"jsonrpc": "2.0", "id": 6, "method": "nope"},
         ]
-        stdin = io.StringIO("\n".join(json.dumps(m) for m in messages) + "\nnot json\n")
         stdout = io.StringIO()
-        serve(stdin, stdout)
+
+        def stdin():  # a client that keeps the pipe open until it has its 7 replies
+            import time
+            yield from (json.dumps(m) + "\n" for m in messages)
+            yield "not json\n"
+            deadline = time.monotonic() + 300
+            while stdout.getvalue().count("\n") < 7 and time.monotonic() < deadline:
+                time.sleep(0.1)
+
+        serve(stdin(), stdout)
         replies = [json.loads(line) for line in stdout.getvalue().splitlines()]
         by_id = {r["id"]: r for r in replies}
         self.assertEqual(len(replies), 7)  # no reply to the notification
         self.assertEqual(by_id[1]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual({t["name"] for t in by_id[2]["result"]["tools"]}, {"cloneparity_check", "cloneparity_list"})
+        self.assertEqual({t["name"] for t in by_id[2]["result"]["tools"]},
+                         {"cloneparity_check", "cloneparity_list", "cloneparity_verify"})
+        self.assertTrue(stdout.getvalue().isascii())
         self.assertIn("ignored: local", by_id[3]["result"]["content"][0]["text"])
         check = by_id[4]["result"]
         self.assertFalse(check["isError"])
@@ -97,6 +109,90 @@ class InterfaceTests(unittest.TestCase):
         self.assertTrue(by_id[5]["result"]["isError"])
         self.assertEqual(by_id[6]["error"]["code"], -32601)
         self.assertEqual(by_id[None]["error"]["code"], -32700)
+
+    def test_mcp_ping_and_cancel_during_a_call(self):
+        import threading
+        import time
+        from cloneparity.mcp import Server
+        out = io.StringIO()
+        server = Server(out)
+        slow = f'"{sys.executable}" -c "import time; time.sleep(60)"'
+        server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "cloneparity_verify", "arguments": {"repo": str(self.repo.path), "command": slow},
+            "_meta": {"progressToken": "p"}}})
+        time.sleep(2)
+        server.handle({"jsonrpc": "2.0", "id": 2, "method": "ping"})
+        self.assertIn('"id": 2', out.getvalue())  # answered while the analysis runs
+        start = time.monotonic()
+        server.handle({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}})
+        server.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "cloneparity_list", "arguments": {"repo": str(self.repo.path), "exclude": "x"}}})
+        server.shutdown(wait=30)
+        self.assertLess(time.monotonic() - start, 30)
+        replies = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertFalse(any(r.get("id") == 1 for r in replies))  # no response to a cancelled request
+        self.assertTrue(any(r.get("method") == "notifications/progress" for r in replies))
+        bad = next(r for r in replies if r.get("id") == 3)
+        self.assertTrue(bad["result"]["isError"])  # a string where an array is expected
+        self.assertEqual(threading.active_count(), 1)
+
+    def test_mcp_eof_stops_running_calls(self):
+        import threading
+        import time
+        slow = f'"{sys.executable}" -c "import time; time.sleep(60)"'
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "cloneparity_verify", "arguments": {"repo": str(self.repo.path), "command": slow}}}
+
+        def stdin():  # the client sends one call, waits, then closes the pipe
+            yield json.dumps(call) + "\n"
+            time.sleep(2)
+
+        start = time.monotonic()
+        serve(stdin(), io.StringIO())
+        self.assertLess(time.monotonic() - start, 30)  # the 60 s command was killed
+        self.assertEqual(threading.active_count(), 1)
+
+    def test_cli_output_error_is_not_a_verdict(self):
+        import signal
+        before = signal.getsignal(signal.SIGTERM)
+        missing = Path(tempfile.mkdtemp(dir=self.repo.tmp))  # a directory: the report cannot be written there
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            code = main(["check", "--repo", str(self.repo.path), "--quiet", "--json", str(missing),
+                         "--", requires_shell("local/a.txt")])
+        self.assertEqual(code, 4)  # broken would be 1: a lost report must not read as a verdict
+        self.assertIn("could not write", err.getvalue())
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)  # handlers restored
+
+    @unittest.skipUnless(os.name == "nt", "Windows console events")
+    def test_ctrl_break_stops_a_running_command(self):
+        import signal
+        import subprocess
+        import time
+        root = str(Path(__file__).resolve().parents[1])
+        cmd = [sys.executable, "-m", "cloneparity", "verify", "--repo", str(self.repo.path), "--quiet", "--",
+               sys.executable, "-c", "import time; time.sleep(60)"]
+        proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        time.sleep(5)
+        start = time.monotonic()
+        proc.send_signal(signal.CTRL_BREAK_EVENT)
+        code = proc.wait(timeout=90)
+        self.assertEqual(code, 130)
+        self.assertLess(time.monotonic() - start, 20)  # not after the 60 s command
+
+    def test_cli_write_worktreeinclude(self):
+        target = self.repo.path / ".worktreeinclude"
+        target.write_text("# mine\n/local/a.txt", encoding="utf-8")  # no final newline
+        cmd = requires_shell("local/a.txt") + " && " + requires_shell("local/b.txt")
+        for _ in range(2):  # the second run must not add duplicates
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = main(["check", "--repo", str(self.repo.path), "--quiet", "--no-output",
+                             "--write-worktreeinclude", "--", cmd])
+            self.assertEqual(code, 1)
+        lines = target.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[:2], ["# mine", "/local/a.txt"])
+        self.assertEqual(lines.count("/local/a.txt"), 1)
+        self.assertEqual(lines.count("/local/b.txt"), 1)
 
 
 def requires_shell(path: str) -> str:

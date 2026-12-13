@@ -18,6 +18,8 @@ import hashlib
 import json
 import os
 import platform
+import re
+import shutil
 import stat
 import sys
 import tempfile
@@ -27,16 +29,17 @@ from pathlib import Path
 from typing import Callable, Sequence, Union
 
 from . import __version__
+from .gitutil import GIT_LOCAL_ENV, without_git_locals
 from .gitutil import (
-    GitError, changed_paths, checkout, git, git_version, gitlinks, head_commit, is_linked_worktree,
-    git_state, is_shallow, local_checkout_config, make_seed, remove_tree, repo_root, reusable_tree,
+    GitError, changed_paths, checkout, git, git_returncode, git_version, gitlinks, head_commit, is_linked_worktree,
+    git_state, ignored_among, is_shallow, local_checkout_config, make_seed, remove_tree, repo_root, reusable_tree,
     reset_checkout, tracked_changes, untracked_paths, uses_lfs,
 )
 from .process import RunOutcome, run_command
-from .recommend import recommend
+from .recommend import classify, fix_plan, recommend
 from .reduce import ddmin
 from .secretscan import SecretGuard, redact, secret_env_values
-from .workspace import Transfer, TransferLog, _within, is_link, matches, safe_rel
+from .workspace import Transfer, change_time_ns, TransferLog, _within, is_link, matches, safe_rel
 
 Command = Union[str, Sequence[str]]
 
@@ -68,6 +71,24 @@ KINDS = ("ignored", "untracked", "modified", "deleted", "env")
 
 class BudgetExceeded(Exception):
     pass
+
+
+# Environment variables that select or configure toolchains; their values are
+# part of the persistent cache key (hashed, never stored).
+TOOLCHAIN_VARS = frozenset({
+    "PATH", "PATHEXT", "VIRTUAL_ENV", "CONDA_PREFIX", "JAVA_HOME", "GOPATH", "GOROOT", "GOFLAGS",
+    "CC", "CXX", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "LANG", "TZ", "NODE_OPTIONS", "NODE_ENV",
+    "MAVEN_OPTS", "GRADLE_OPTS", "RUSTFLAGS", "RUSTUP_TOOLCHAIN", "CARGO_HOME", "CARGO_TARGET_DIR",
+})
+TOOLCHAIN_PREFIXES = ("PYTHON", "PIP_", "UV_", "NPM_CONFIG_", "YARN_", "PNPM_", "DOTNET_", "NUGET_", "LC_")
+
+
+# Above this many required items, alternatives are checked with one global
+# experiment instead of one per item.
+MAX_ALTERNATIVE_CHECKS = 8
+# Absolute-path scan of required files: per file and in total.
+SCAN_FILE_BYTES = 2 << 20
+SCAN_TOTAL_BYTES = 64 << 20
 
 
 class UsageError(ValueError):
@@ -110,6 +131,7 @@ class Options:
     refine: bool = True
     refine_max_children: int = 200
     check_alternatives: bool = True
+    diagnose: bool = True  # False: only say whether a fresh checkout passes (verify)
     skip_baseline: bool = False
     baseline_in_place: bool = False
     layout: str = "clone"
@@ -119,6 +141,7 @@ class Options:
     cache_dir: str | None = None
     output_lines: int = 20
     log: Callable[[str], None] | None = None
+    cancel: object = None  # threading.Event-like: set() stops the analysis as an interruption
 
 
 @dataclass
@@ -158,6 +181,8 @@ class Result:
     confirmed: bool = False
     minimality: str = ""
     alternative: bool | None = None
+    absolute_paths: list[str] = field(default_factory=list)
+    fixes: dict = field(default_factory=dict)
     withheld: dict = field(default_factory=dict)
     external_links: list[str] = field(default_factory=list)
     unreadable: dict = field(default_factory=dict)
@@ -201,8 +226,14 @@ class Analyzer:
         self.experiments: list[Experiment] = []
         self._cache: dict[frozenset, Experiment] = {}
         self._fingerprints: dict[Candidate, str] = {}
+        self._mkdir_origin: dict[str, str] = {}
+        self._memo: dict[str, str] | None = None  # content digests by path|size|mtime|inode
+        self._memo_used: dict[str, str] = {}
+        self._memo_time = 0
         self._secret_values = secret_env_values()
         self._env_candidates: list[Candidate] = []
+        self._candidate_paths: frozenset = frozenset()
+        self._all_candidates: list[Candidate] = []
         self._reuse = options.reuse_checkouts and not options.keep_workdir
         self._slot: Path | None = None
         self._slot_state = ""
@@ -225,6 +256,97 @@ class Analyzer:
             self._warned.add(message)
             self.warnings.append(message)
 
+
+    def _cause(self, c: Candidate, replaceable: bool = False) -> dict:
+        item = {"kind": c.kind, "path": c.path, "fix": classify(c.kind, c.path),
+                "recommendation": recommend(c.kind, c.path)}
+        if c.kind == "mkdir":
+            item["kind"] = self._mkdir_origin.get(c.path, "ignored")
+        if c.kind == "mkdir" or (c.kind in ("ignored", "untracked")
+                                 and _empty_tree(self.repo.joinpath(*c.path.split("/")))):
+            item["fix"] = "mkdir"
+            item["recommendation"] = ("Only an empty directory is needed. Git does not store empty directories, so "
+                                      "neither a clone nor `.worktreeinclude` will create it: create it in the code "
+                                      f"or a setup step (`mkdir -p {c.path}`).")
+        if c.kind == "ignored" and self._ignored_only_by_case(c.path):
+            item["case_insensitive_ignore"] = True
+            item["fix"] = "commit"
+            rule = git(["check-ignore", "-v", "--", c.path], self.repo, check=False).split("\t")[0].strip()
+            item["recommendation"] = (f"Ignored only because git matches ignore rules case-insensitively here "
+                                      f"(core.ignorecase=true; rule {rule or '?'}). On Linux CI the same rule does "
+                                      "not match, so behaviour differs by OS. Anchor or fix the rule's case and "
+                                      "commit the file.")
+        if replaceable:
+            item["replaceable"] = True
+        return item
+
+    def _ignored_only_by_case(self, rel: str) -> bool:
+        if git(["config", "--bool", "core.ignorecase"], self.repo, check=False).strip() != "true":
+            return False
+        # check-ignore -q exits 0 when ignored, 1 when not, 128 on error: an
+        # error must not read as "not ignored".
+        return (git_returncode(["-c", "core.ignorecase=true", "check-ignore", "-q", "--", rel], self.repo) == 0
+                and git_returncode(["-c", "core.ignorecase=false", "check-ignore", "-q", "--", rel], self.repo) == 1)
+
+    def _best_passing(self) -> list[Candidate] | None:
+        """Smallest set of candidates seen passing in a checkout, if any."""
+        by_key = {c.key: c for c in self._all_candidates}
+        passing = [e for e in self.experiments if e.passed and e.location != "original working tree"
+                   and all(k in by_key for k in e.included)]
+        if not passing:
+            return None
+        best = min(passing, key=lambda e: (len(e.included), e.id))
+        return [by_key[k] for k in best.included]
+
+    def _repo_spellings(self) -> list[bytes]:
+        root = str(self.repo)
+        forms = {root, root.replace("\\", "/"), root.replace("\\", "\\\\")}
+        return sorted({f.lower().encode("utf-8") for f in forms if len(f) > 3}, key=len, reverse=True)
+
+    def _env_leaks(self) -> list[str]:
+        """Environment variables whose value points into the repository: a
+        checkout runs with the same value, so it still uses the original tree."""
+        spellings = [s.decode() for s in self._repo_spellings()]
+        # The repository path itself or a path under it, not /srv/app-tools for /srv/app.
+        pattern = re.compile("|".join(re.escape(s) + r"(?=$|[\\/;:\s\"'])" for s in spellings))
+        return sorted(n for n, v in os.environ.items() if n.upper() != "PWD" and pattern.search(v.lower()))
+
+    def _absolute_path_check(self, result: Result, causes: list[Candidate]) -> None:
+        """Required files that contain this repository's absolute path: copied
+        to another place (a clone, a worktree, CI), they still point here."""
+        spellings = self._repo_spellings()
+        budget = SCAN_TOTAL_BYTES
+        found: list[str] = []
+        for c in causes:
+            if not c.is_path or c.kind in ("deleted", "mkdir"):
+                continue
+            root = self.repo.joinpath(*c.path.split("/"))
+            files = [root] if os.path.isfile(root) else []
+            if os.path.isdir(root) and not is_link(root):
+                for dirpath, dirnames, filenames in os.walk(root):
+                    dirnames[:] = sorted(d for d in dirnames if not is_link(os.path.join(dirpath, d)))
+                    files.extend(Path(dirpath, f) for f in sorted(filenames))
+            for f in files:
+                if budget <= 0 or len(found) >= 50:
+                    break
+                try:
+                    if not stat.S_ISREG(os.lstat(f).st_mode):
+                        continue  # a link, or a FIFO that open() would block on
+                    if self.guard.reason(f.relative_to(self.repo).as_posix(), f):
+                        continue
+                    with open(f, "rb") as fh:
+                        data = fh.read(SCAN_FILE_BYTES).lower()
+                except (OSError, ValueError):
+                    continue
+                budget -= len(data)
+                if any(s in data for s in spellings):
+                    found.append(f.relative_to(self.repo).as_posix())
+        if found:
+            result.absolute_paths = found
+            shown = ", ".join(found[:5]) + (" ..." if len(found) > 5 else "")
+            self.warn(f"{len(found)} required file(s) contain the absolute path of this repository ({shown}): "
+                      "copied anywhere else they still point here, so regenerate them (install or build step) "
+                      "rather than copying them.")
 
     # -------------------------------------------------------------- discovery
     def discover(self) -> Discovery:
@@ -280,7 +402,7 @@ class Analyzer:
 
     # ------------------------------------------------------------ execution
     def _env(self, included: frozenset) -> dict:
-        env = dict(os.environ)
+        env = without_git_locals(dict(os.environ))
         if self.opts.isolate_env:
             base = {n.upper() for n in BASE_ENV}
             env = {k: v for k, v in env.items() if k.upper() in base}
@@ -292,18 +414,18 @@ class Analyzer:
         env["CLONEPARITY"] = "1"
         return env
 
-    def _run_phases(self, cwd: Path, env: dict, n: int) -> tuple[str, RunOutcome]:
+    def _run_phases(self, cwd: Path, env: dict, n: int, setup: bool = True) -> tuple[str, RunOutcome]:
         logs = self.workroot / "logs"
         logs.mkdir(exist_ok=True)
-        if self.opts.setup:
+        if self.opts.setup and setup:
             out = run_command(self.opts.setup, cwd, env, self.opts.timeout, logs / f"{n:03d}-setup.log",
-                              self.opts.output_lines)
+                              self.opts.output_lines, self.opts.cancel)
             if not out.passed:
                 return "setup", out
         out = None
         for i in range(max(1, self.opts.repeat)):
             out = run_command(self.opts.command, cwd, env, self.opts.timeout,
-                              logs / f"{n:03d}-run{i + 1}.log", self.opts.output_lines)
+                              logs / f"{n:03d}-run{i + 1}.log", self.opts.output_lines, self.opts.cancel)
             if not out.passed:
                 break
         return "command", out
@@ -337,6 +459,8 @@ class Analyzer:
                 return exp
         if len(self.experiments) >= self.opts.max_experiments:
             raise BudgetExceeded()
+        if self.opts.cancel is not None and self.opts.cancel.is_set():
+            raise KeyboardInterrupt
         n = len(self.experiments) + 1
         dest = self._acquire(n)
         try:
@@ -344,8 +468,10 @@ class Analyzer:
             for c in sorted(key):
                 if c.kind == "deleted":
                     self.transfer.delete(c.path, dest, log)
+                elif c.kind == "mkdir":
+                    self.transfer.make_dir(c.path, dest, log)
                 elif c.is_path:
-                    self.transfer.copy(c.path, dest, log)
+                    self.transfer.copy(c.path, dest, log, self._candidate_paths)
             self.tlog.merge(log)
             phase, out = self._run_phases(dest, self._env(key), n)
             if watch_changes:
@@ -431,16 +557,58 @@ class Analyzer:
             self.warn(f"Could not fully remove {dest} (a process may still hold a file open).")
 
     # --------------------------------------------------------- persistent cache
+    def _memo_path(self) -> Path:
+        return Path(self.opts.cache_dir) / "digests.json"
+
+    def _file_digest(self, p: Path, st: os.stat_result) -> str:
+        """SHA-256 of a file's content, remembered between runs by path, size,
+        modification time, change time and inode. The change time is updated by
+        every write and cannot be set back by tools that restore modification
+        times. Like git's index, an entry is trusted only if the file changed
+        well before the entry was written, so a same-timestamp rewrite is never
+        missed. Without a readable change time, the file is read again."""
+        if self._memo is None:
+            self._memo = {}
+            try:
+                data = json.loads(self._memo_path().read_text(encoding="utf-8"))
+                self._memo, self._memo_time = dict(data["entries"]), int(data["time"])
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        changed = change_time_ns(p, st)
+        k = f"{p}|{st.st_size}|{st.st_mtime_ns}|{changed}|{getattr(st, 'st_ino', 0)}"
+        digest = self._memo.get(k)
+        if (digest is None or changed is None
+                or max(st.st_mtime_ns, changed) >= self._memo_time - 2_000_000_000):
+            h = hashlib.sha256()
+            with open(p, "rb") as fh:
+                for block in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(block)
+            digest = h.hexdigest()
+        self._memo_used[k] = digest
+        return digest
+
+    def _save_memo(self) -> None:
+        if self.opts.cache_dir and self._memo_used:
+            try:
+                Path(self.opts.cache_dir).mkdir(parents=True, exist_ok=True)
+                tmp = self._memo_path().with_suffix(".tmp")
+                tmp.write_text(json.dumps({"time": time.time_ns(), "entries": self._memo_used}), encoding="utf-8")
+                os.replace(tmp, self._memo_path())
+            except OSError:
+                pass
+
     def _fingerprint(self, c: Candidate) -> str:
         if c in self._fingerprints:
             return self._fingerprints[c]
         h = hashlib.sha256()
         if c.kind == "env":
             h.update(os.environ.get(c.path, "").encode("utf-8", "replace"))
+        elif c.kind == "mkdir":
+            h.update(b"empty directory")
         else:
             root = self.repo.joinpath(*c.path.split("/"))
-            # Size, modification time and permission bits of every entry, and the
-            # target of every link (links to directories are not followed).
+            # Content of every file, permission bits of every entry, and the target
+            # of every link (links to directories are not followed).
             entries = [root]
             if os.path.isdir(root) and not is_link(root):
                 for dirpath, dirnames, filenames in os.walk(root):
@@ -451,13 +619,40 @@ class Analyzer:
             for p in entries:
                 try:
                     st = os.lstat(p)
-                    target = os.readlink(p) if is_link(p) else ""
-                    h.update(f"{p.relative_to(self.repo).as_posix()}|{st.st_size}|{st.st_mtime_ns}|"
-                             f"{stat.S_IMODE(st.st_mode)}|{target}\n".encode("utf-8", "replace"))
+                    if is_link(p):
+                        detail = "link:" + os.readlink(p)
+                    elif stat.S_ISREG(st.st_mode):
+                        detail = self._file_digest(p, st)
+                    else:
+                        detail = "dir" if stat.S_ISDIR(st.st_mode) else "other"
+                    h.update(f"{p.relative_to(self.repo).as_posix()}|{stat.S_IMODE(st.st_mode)}|{detail}\n"
+                             .encode("utf-8", "replace"))
                 except (OSError, ValueError):
                     h.update(f"{p}|missing\n".encode("utf-8", "replace"))
         self._fingerprints[c] = h.hexdigest()
         return self._fingerprints[c]
+
+    def _toolchain(self) -> list:
+        """What the command's behaviour depends on outside the repository and is
+        cheap to observe: toolchain-related environment variables and the
+        program that runs first. Not part of the key: other variables (unless
+        given with --env), system libraries, global configuration files."""
+        names = sorted(n for n in os.environ if n.upper() in TOOLCHAIN_VARS
+                       or n.upper().startswith(TOOLCHAIN_PREFIXES))
+        values = [[n, hashlib.sha256(os.environ[n].encode("utf-8", "replace")).hexdigest()] for n in names
+                  if not any(c.path == n for c in self._env_candidates)]
+        programs = []
+        for cmd in (self.opts.command, self.opts.setup):
+            if not cmd:
+                continue
+            first = (cmd.split() or [""])[0] if isinstance(cmd, str) else str(list(cmd)[0])
+            found = shutil.which(first.strip("\"'")) if first else None
+            try:
+                st = os.stat(found) if found else None
+            except OSError:
+                st = None
+            programs.append([first, found, st.st_size if st else None, st.st_mtime_ns if st else None])
+        return [values, programs]
 
     def _disk_key(self, key: frozenset) -> str:
         o = self.opts
@@ -468,10 +663,15 @@ class Analyzer:
             "env_universe": sorted(c.path for c in self._env_candidates),
             "allow_secrets": o.allow_secrets, "allow_secret_globs": sorted(o.allow_secret_globs),
             "scan_content": o.scan_content, "allow_external_links": o.allow_external_links,
-            "patterns": sorted(self.patterns),
+            "patterns": sorted(self.patterns), "toolchain": self._toolchain_key(),
             "items": sorted(f"{c.key}|{self._fingerprint(c)}" for c in key),
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+    def _toolchain_key(self) -> list:
+        if not hasattr(self, "_toolchain_cached"):
+            self._toolchain_cached = self._toolchain()
+        return self._toolchain_cached
 
     def _disk_get(self, key: frozenset):
         if not self.opts.cache_dir:
@@ -485,7 +685,9 @@ class Analyzer:
             return None
 
     def _disk_put(self, key: frozenset, phase: str, out: RunOutcome) -> None:
-        if not self.opts.cache_dir:
+        # A command that could not start or timed out says more about the
+        # machine at that moment than about the state under test.
+        if not self.opts.cache_dir or out.error or out.timed_out:
             return
         cache = Path(self.opts.cache_dir)
         try:
@@ -493,7 +695,10 @@ class Analyzer:
             data = {"phase": phase, "returncode": out.returncode, "timed_out": out.timed_out,
                     "duration": out.duration, "output_tail": redact(out.output_tail, self._secret_values),
                     "error": out.error}
-            (cache / f"{self._disk_key(key)}.json").write_text(json.dumps(data), encoding="utf-8")
+            target = cache / f"{self._disk_key(key)}.json"
+            tmp = target.with_name(f"{target.stem}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            os.replace(tmp, target)
         except OSError:
             self.warn("Could not write to the cache directory.")
 
@@ -511,8 +716,8 @@ class Analyzer:
         children = []
         for name in names:
             rel = f"{c.path}/{name}"
-            if matches(rel, self.patterns):
-                continue
+            if matches(rel, self.patterns) or rel in self._candidate_paths:
+                continue  # excluded, or a candidate of its own
             child = path / name
             if not is_link(child) and not child.is_dir():
                 if self.guard.reason(rel, child):
@@ -522,7 +727,40 @@ class Analyzer:
             children.append(Candidate(c.kind, rel))
         if not children or len(children) > self.opts.refine_max_children:
             return None
+        if c.kind == "untracked":  # an ignored file in an untracked directory needs `git add -f`
+            names = {ch.path + ("/" if (self.repo / ch.path).is_dir() and not is_link(self.repo / ch.path) else ""):
+                     ch for ch in children}
+            ignored = {p.rstrip("/") for p in ignored_among(self.repo, list(names))}
+            children = [Candidate("ignored", ch.path) if ch.path in ignored else ch for ch in children]
         return children
+
+    def _directory_only(self, causes: list[Candidate]) -> list[Candidate]:
+        """Output folders: a required file or directory that lives in a folder
+        a fresh clone lacks may be needed only for that folder to exist (a
+        script writes there, then reads its own output). One experiment per
+        such item tests the empty folder instead; the fix is then `mkdir`, not
+        copying files that the command regenerates anyway."""
+        result = list(causes)
+        for c in causes:
+            if c.kind not in ("ignored", "untracked"):
+                continue
+            src = self.repo.joinpath(*c.path.split("/"))
+            if os.path.isdir(src) and not is_link(src):
+                folder = c.path
+                if _empty_tree(src):
+                    continue  # already the folder alone
+            elif "/" in c.path:
+                folder = c.path.rsplit("/", 1)[0]
+            else:
+                continue
+            if git(["ls-tree", "-d", "--name-only", self.commit, "--", folder], self.repo, check=False).strip():
+                continue  # the folder exists in a fresh clone: its content is what matters
+            probe = Candidate("mkdir", folder)
+            trial = [x for x in result if x != c] + ([] if probe in result else [probe])
+            if self.experiment(trial, f"refine: only the folder {folder}").passed:
+                self._mkdir_origin[folder] = c.kind
+                result = trial
+        return result
 
     def _refine(self, units: list[Candidate]) -> list[Candidate]:
         """Replace each required directory by a 1-minimal subset of its entries.
@@ -602,6 +840,20 @@ class Analyzer:
         }
         found = self.discover()
         self._env_candidates = [c for c in found.candidates if c.kind == "env"]
+        self._candidate_paths = frozenset(c.path for c in found.candidates if c.is_path)
+        self._all_candidates = list(found.candidates)
+        leaks = self._env_leaks()
+        if leaks:
+            result.environment["env_pointing_into_repo"] = leaks
+            self.warn("Environment variable(s) pointing into this repository: " + ", ".join(leaks)
+                      + ". Experiments inherit them, so checkouts may still use tools or files from the original "
+                      "tree, and a pass may not hold on another machine (--isolate-env tests this).")
+        # Values of the variables under test are redacted from reports like secrets.
+        self._secret_values += [os.environ[c.path] for c in self._env_candidates if len(os.environ[c.path]) >= 6]
+        leaked = sorted(n for n in os.environ if n.upper() in {v.upper() for v in GIT_LOCAL_ENV})
+        if leaked:
+            self.warn("Git variables that tie commands to one repository were removed from experiments: "
+                      + ", ".join(leaked) + ".")
         result.candidates = [{"kind": c.kind, "path": c.path} for c in found.candidates]
         result.excluded = found.excluded
         for rel, reason in found.skipped.items():
@@ -618,10 +870,16 @@ class Analyzer:
             result.status = INCONCLUSIVE
             result.message = (f"Experiment budget ({o.max_experiments}) exhausted before a conclusion. "
                               "Raise --max-experiments or narrow the candidates with --exclude.")
+            best = self._best_passing()
+            if best is not None:
+                result.causes = [self._cause(c) for c in best]
+                result.message += (f" The smallest passing set found so far ({len(best)} item(s)) is listed as "
+                                   "a partial result: it is sufficient but neither minimal nor verified.")
         except KeyboardInterrupt:
             result.status = INTERRUPTED
             result.message = "Interrupted; the report covers the experiments finished so far."
         finally:
+            self._save_memo()
             if self.workroot is not None and not o.keep_workdir and not remove_tree(self.workroot):
                 self.warn(f"Could not fully remove the work directory {self.workroot}.")
         result.withheld = dict(sorted(self.tlog.withheld.items()))
@@ -630,6 +888,22 @@ class Analyzer:
         if self.tlog.unsafe:
             self.warn("Refused to write through a link or outside the checkout for: "
                       + ", ".join(sorted(self.tlog.unsafe)[:10]))
+        if result.status == BASELINE_FAILED:
+            shadowed = shadowed_programs([o.command, o.setup])
+            if shadowed:
+                result.environment["shadowed_programs"] = shadowed
+                for name, paths in shadowed.items():
+                    self.warn(f"`{name}` resolves to {paths[0]}, but {len(paths) - 1} other `{name}` come later on "
+                              f"PATH ({', '.join(paths[1:3])}): a version mismatch between tools can explain a "
+                              "failure that does not depend on the repository.")
+            mixed = mixed_installations([o.command, o.setup])
+            if mixed:
+                result.environment["mixed_installations"] = mixed
+                for note in mixed:
+                    self.warn(f"Tools from different installations: {note}. Fix PATH, JAVA_HOME or the tool "
+                              "version manager, not the repository.")
+        if result.causes:
+            result.fixes = fix_plan(result.causes, lambda rel: os.path.isdir(self.repo.joinpath(*rel.split("/"))))
         result.warnings = self.warnings
         result.experiments = self.experiments
         result.duration = round(time.monotonic() - started, 2)
@@ -648,14 +922,60 @@ class Analyzer:
     def _baseline_in_place(self) -> Experiment:
         before = git(["status", "--porcelain", "-z", "--ignored"], self.repo, check=False)
         self.workroot.joinpath("logs").mkdir(exist_ok=True)
-        phase, out = self._run_phases(self.repo, dict(os.environ, CLONEPARITY="1"), 0)
+        # The setup command is not run here: an install step such as `npm ci`
+        # would rewrite the original dependencies.
+        phase, out = self._run_phases(self.repo, dict(without_git_locals(dict(os.environ)), CLONEPARITY="1"), 0,
+                                      setup=False)
         after = git(["status", "--porcelain", "-z", "--ignored"], self.repo, check=False)
         if before != after:
             self.warn("The in-place baseline changed the repository's working tree (git status differs).")
         return self._record("baseline in the original working tree", "original working tree", (), phase, out)
 
+    def _alternatives(self, result: Result, candidates: list[Candidate], causes: list[Candidate],
+                      replaceable: set) -> None:
+        """Is each required item indispensable, or could other local items
+        stand in for it (an OR dependency)? Fills ``replaceable``."""
+        if not self.opts.check_alternatives:
+            return
+        if len(causes) <= MAX_ALTERNATIVE_CHECKS:
+            # Is each item indispensable? Everything else that was found, with
+            # this item (and whatever contains it) left out.
+            for c in causes:
+                rest = [x for x in candidates if not _overlap(x, c)]
+                rest += [y for y in causes if y != c and y not in rest and not _overlap(y, c)]
+                if rest and self.experiment(rest, f"alternatives: everything except {c.key}").passed:
+                    replaceable.add(c)
+            result.alternative = bool(replaceable)
+        else:
+            others = [x for x in candidates if not any(_overlap(x, c) for c in causes)]
+            if others:
+                result.alternative = self.experiment(others, "alternatives: other candidates without the required set").passed
+
+    def _verify(self, result: Result, candidates: list[Candidate]) -> None:
+        """Fast gate: one run in a fresh checkout; on failure, one more with all
+        local state to tell a clone-only failure from a failing command."""
+        fresh = self.experiment([], "fresh checkout, no local state", watch_changes=True)
+        if fresh.passed:
+            result.status = PARITY
+            result.message = "A fresh checkout of HEAD passes."
+            return
+        full = self.experiment(candidates, "checkout + all local state") if candidates else None
+        if full is None or not full.passed:
+            result.status = BASELINE_FAILED
+            result.message = ("A fresh checkout fails, and so does a checkout with all local state: the command "
+                              "fails for another reason (see its output)." if full is not None else
+                              "A fresh checkout fails, and there is no local state it lacks: the command fails "
+                              "for another reason (see its output).")
+            return
+        result.status = BROKEN
+        result.message = ("A fresh checkout fails but passes with your local state: the command depends on "
+                          f"something not committed (among {len(candidates)} local item(s)). "
+                          "Run `cloneparity check` to find which.")
+
     def _analyze(self, result: Result, candidates: list[Candidate]) -> None:
         o = self.opts
+        if not o.diagnose:
+            return self._verify(result, candidates)
         if o.baseline_in_place:
             self.warn("--baseline-in-place ran the command in the original repository.")
             if not self._baseline_in_place().passed:
@@ -700,6 +1020,7 @@ class Analyzer:
         causes = ddmin(candidates, lambda s: self.experiment(s, "reduce").passed)
         if o.refine:
             causes = self._refine(causes)
+            causes = self._directory_only(causes)
 
         confirmed = True
         for i in range(o.verify_runs):
@@ -708,16 +1029,18 @@ class Analyzer:
             rest = [x for x in causes if x != c]
             confirmed &= not self.experiment(rest, f"verify: without {c.key}", use_cache=False).passed
 
-        if o.check_alternatives:
-            others = [c for c in candidates
-                      if not any(x.is_path and c.is_path and (x.path == c.path or x.path.startswith(c.path + "/"))
-                                 or x == c for x in causes)]
-            if others:
-                result.alternative = self.experiment(others, "alternatives: other candidates without the required set").passed
+        replaceable: set = set()
+        try:
+            self._alternatives(result, candidates, causes, replaceable)
+        except BudgetExceeded:  # the verdict above is complete; only the OR check is missing
+            result.alternative = None
+            replaceable.clear()
+            self.warn("Alternative sources were not checked: the experiment budget ran out.")
 
         result.status = BROKEN
         result.confirmed = confirmed
-        result.causes = [{"kind": c.kind, "path": c.path, "recommendation": recommend(c.kind, c.path)} for c in causes]
+        result.causes = [self._cause(c, c in replaceable) for c in causes]
+        self._absolute_path_check(result, causes)
         result.minimality = ("1-minimal: removing any single item makes the command fail. It is one sufficient set, "
                              "not necessarily the smallest possible one.")
         if confirmed:
@@ -726,9 +1049,95 @@ class Analyzer:
             word = ("NOT confirmed: repeated runs disagreed, so the test may be flaky or order-dependent; "
                     "treat the list as a hypothesis.")
         result.message = (f"A fresh checkout fails. Restoring {len(causes)} local item(s) makes it pass. {word}")
-        if result.alternative:
+        if replaceable:
+            result.message += (f" There is more than one way to make it pass: {len(replaceable)} item(s) marked "
+                               "replaceable could be swapped for other local items. Fixing the listed set is enough.")
+        elif result.alternative:
             result.message += (" The remaining candidates also make it pass without this set: the dependency can be "
                                "satisfied in more than one way (OR), so fixing only these items may not be the whole story.")
+
+
+def _empty_tree(path: Path) -> bool:
+    """A real directory holding no file and no link, at any depth."""
+    if not os.path.isdir(path) or is_link(path):
+        return False
+    for dirpath, dirnames, filenames in os.walk(path):
+        if filenames or any(is_link(os.path.join(dirpath, d)) for d in dirnames):
+            return False
+    return True
+
+
+def _programs(command) -> list[str]:
+    """Programs a command starts first: the first word of each shell segment."""
+    if not command:
+        return []
+    if not isinstance(command, str):
+        return [str(list(command)[0])] if list(command) else []
+    names = []
+    for segment in re.split(r"&&|\|\||[;|&\n]", command):
+        words = segment.strip().split()
+        while words and "=" in words[0] and not words[0].startswith(("'", '"')):
+            words.pop(0)  # VAR=value prefix
+        if words:
+            name = words[0].strip("\"'")
+            if name and name not in names:
+                names.append(name)
+    return names
+
+
+def shadowed_programs(commands) -> dict:
+    """Programs found more than once on PATH, first match first. A java,
+    python or node earlier on PATH than the one a developer expects is a
+    common cause of failures that do not depend on the repository."""
+    exts = [""]
+    if os.name == "nt":
+        exts = [e.lower() for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e] + [""]
+    out = {}
+    for cmd in commands:
+        for name in _programs(cmd):
+            if os.sep in name or (os.altsep and os.altsep in name):
+                continue
+            seen, matches = set(), []
+            for d in os.environ.get("PATH", "").split(os.pathsep):
+                for ext in exts:
+                    cand = os.path.join(d.strip('"'), name + ext) if d else ""
+                    if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+                        real = os.path.normcase(os.path.realpath(cand))
+                        if real not in seen:
+                            seen.add(real)
+                            matches.append(cand)
+                        break
+            if len(matches) > 1:
+                out[name] = matches
+    return out
+
+
+def mixed_installations(commands) -> list[str]:
+    """Programs of one command that come from different installations although
+    the first one's directory has the other too (javac from JDK 21, java
+    from a Java 8 earlier on PATH)."""
+    names = [n for cmd in commands for n in _programs(cmd)]
+    where = {n: shutil.which(n) for n in names}
+    notes = []
+    for a in names:
+        for b in names:
+            pa, pb = where.get(a), where.get(b)
+            if a == b or not pa or not pb or os.path.dirname(pa) == os.path.dirname(pb):
+                continue
+            sibling = shutil.which(b, path=os.path.dirname(pa))
+            if sibling and os.path.normcase(os.path.realpath(sibling)) != os.path.normcase(os.path.realpath(pb)):
+                notes.append(f"`{a}` comes from {os.path.dirname(pa)} but `{b}` from {os.path.dirname(pb)}, "
+                             f"although {os.path.dirname(pa)} has its own `{b}`")
+    return notes
+
+
+def _overlap(a: Candidate, b: Candidate) -> bool:
+    """Same item, or one path contains the other."""
+    if a == b:
+        return True
+    if not (a.is_path and b.is_path):
+        return False
+    return a.path == b.path or a.path.startswith(b.path + "/") or b.path.startswith(a.path + "/")
 
 
 def analyze(repo: str | os.PathLike, options: Options) -> Result:

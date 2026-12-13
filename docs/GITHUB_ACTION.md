@@ -1,6 +1,6 @@
 # GitHub Action
 
-The action runs `cloneparity check` on a runner, writes the Markdown report to
+The action runs `cloneparity check` (or `verify`) on a runner, writes the Markdown report to
 the job summary and uploads the JSON, Markdown and HTML reports as an artifact.
 It needs Python 3.9+ on the runner (GitHub-hosted runners have it) and
 installs nothing.
@@ -23,19 +23,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: make generate          # leaves ignored files behind
-      - uses: DamsLeMaso/CloneParity@v1
+      - uses: DamsLeMaso/CloneParity@main
         with:
           setup: pip install -e .
           command: python -m pytest -q
 ```
 
-Pin a release tag (or a commit SHA) rather than `main`.
+No release tag exists yet: use `@main` for now, or better a commit SHA.
+Once a release is published, pin its tag.
 
 ## Inputs
 
 | Input | Default | Meaning |
 |---|---|---|
 | `command` | (required) | Command to check, run by the shell from the root of each checkout. |
+| `mode` | `check` | `check`: find the exact local items a fresh checkout is missing. `verify`: fast gate, only says whether a fresh checkout passes (one or two runs). |
 | `setup` | | Command run before it in every checkout, e.g. `npm ci`. |
 | `working-directory` | `.` | Repository to analyze. |
 | `args` | | Extra CLI options, split on spaces, e.g. `--timeout 300 --env API_URL`. |
@@ -56,7 +58,7 @@ Example: report only, then act on the result.
 
 ```yaml
       - id: parity
-        uses: DamsLeMaso/CloneParity@v1
+        uses: DamsLeMaso/CloneParity@main
         with:
           command: npm test
           fail-on: never

@@ -35,6 +35,41 @@ the working tree (use `--baseline-in-place`), and report fields changed.
 - MCP server (`cloneparity mcp`) for Codex, Claude Code and other clients
 - Composite GitHub Action with job summary, outputs and report artifact
 - Documentation: CLI, MCP, GitHub Action, validation on real repositories
+- `cloneparity verify`: fast yes/no gate (one or two runs) for agents and CI;
+  `mode: verify` in the GitHub Action
+- Fix categories (`copy`, `commit`, `install`, `build`, `mkdir`, `env`) and a
+  fix plan: `.worktreeinclude` lines, setup commands, git commands;
+  `--write-worktreeinclude` appends the verified, ignored, non-secret items
+- Empty directories are candidates; when a required ignored folder only holds
+  stale output, the empty folder alone is tried and reported as `mkdir`
+- Files ignored only because Git matches case-insensitively (Windows, macOS)
+  are flagged: the same clone behaves differently on Linux
+- When even the baseline fails, programs shadowed on `PATH` and tools from
+  mixed installations (`javac` and `java` of different JDKs) are reported
+- Warnings for required files that contain the checkout's absolute path, for
+  environment variables pointing into the repository, and for leaked `GIT_*`
+  variables
+- OR dependencies: each required item is tested for replacement by other
+  local items (`replaceable`)
+- Windows: the process tree is held in a job object, so detached grandchildren
+  are killed on timeout, Ctrl+C and MCP cancellation
+- MCP server: `cloneparity_verify`, compact summaries by default, invalid
+  arguments reported as tool errors, cancellation, EOF handling
+- Agent Skill (`skills/cloneparity`) and AGENTS.md snippet
+- Benchmarks: `benchmarks/run.py` (ten scenarios with real Python, Node.js,
+  Rust, .NET and Java toolchains) and `benchmarks/cases.py` (bugs from public
+  repositories replayed at the commit before their fix)
+- Robustness: a verified `broken` result is kept when the budget runs out
+  during the alternatives check; a report or `.worktreeinclude` that cannot
+  be written exits 4, not 1; an already-ignored `SIGHUP` (`nohup`) stays
+  ignored and signal handlers are restored; on Windows, Ctrl+C or Ctrl+Break
+  no longer waits for the running command to end (0.3 s instead of 57 s with
+  a 60 s command); non-regular files (FIFOs) are not opened by the
+  absolute-path scan; a failing `git check-ignore` is not read as a
+  case-insensitive match; CloneParity's own git calls keep configuration
+  passed through `GIT_CONFIG_COUNT` (e.g. `safe.directory`) while the
+  user's command still gets none of it; the content-hash memo now works on
+  Windows
 
 ## 0.1.0 - 2026-12-13
 
