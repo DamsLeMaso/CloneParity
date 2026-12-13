@@ -13,7 +13,7 @@ set in this shell. A fresh clone, a CI runner or a new agent worktree has none
 of them. CloneParity runs the command in fresh checkouts of `HEAD` (never in
 the repository itself) and finds the minimal set of local items it needs.
 
-Requires Python 3.9+ and git. No other dependency.
+Requires Python 3.10+ and git. No other dependency.
 
 ## 0. Find the command first
 

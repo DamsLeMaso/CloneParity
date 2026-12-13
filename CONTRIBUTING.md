@@ -5,7 +5,7 @@ contribution; see the issue templates.
 
 ## Development setup
 
-You need Python 3.9 or later and Git. There are no dependencies.
+You need Python 3.10 or later and Git. There are no dependencies.
 
 ```bash
 git clone https://github.com/DamsLeMaso/CloneParity
@@ -21,7 +21,7 @@ junctions skip themselves where these are not available.
 
 ## Guidelines
 
-- Keep the runtime dependency-free and compatible with Python 3.9 (every module
+- Keep the runtime dependency-free and compatible with Python 3.10 (every module
   starts with `from __future__ import annotations`).
 - Never write to the analyzed repository. Any new code path that copies or
   deletes files goes through `workspace.py`, which refuses links and paths
@@ -30,7 +30,7 @@ junctions skip themselves where these are not available.
   experiments, and suggestions are labelled as hints.
 - Add a test that fails without your change. Behaviour that depends on the
   operating system needs a test on that system; CI runs Linux, macOS and
-  Windows with Python 3.9 and 3.13.
+  Windows with Python 3.10 and 3.14.
 - Update `CHANGELOG.md` and the documentation in `docs/` when behaviour or
   options change.
 

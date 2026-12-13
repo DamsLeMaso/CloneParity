@@ -26,7 +26,7 @@ inputs:
     required: false
     default: ""
   python:
-    description: Python interpreter to use (3.9 or later). Defaults to python3, or python on Windows.
+    description: Python interpreter to use (3.10 or later). Defaults to python3, or python on Windows.
     required: false
     default: ""
   fail-on:

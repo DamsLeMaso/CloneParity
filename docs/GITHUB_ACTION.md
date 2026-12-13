@@ -2,7 +2,7 @@
 
 The action runs `cloneparity check` (or `verify`) on a runner, writes the Markdown report to
 the job summary and uploads the JSON, Markdown and HTML reports as an artifact.
-It needs Python 3.9+ on the runner (GitHub-hosted runners have it) and
+It needs Python 3.10+ on the runner (GitHub-hosted runners have it) and
 installs nothing.
 
 ## When it helps in CI

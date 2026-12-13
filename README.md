@@ -50,7 +50,7 @@ the Codex app and Conductor read to copy ignored files into new worktrees.
 pip install git+https://github.com/DamsLeMaso/CloneParity
 ```
 
-You need Python 3.9 or later and Git; there are no other dependencies.
+You need Python 3.10 or later and Git; there are no other dependencies.
 Without installing, you can run `python -m cloneparity ...` from a checkout.
 
 ## Usage

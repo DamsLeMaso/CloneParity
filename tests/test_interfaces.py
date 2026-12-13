@@ -164,8 +164,6 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(signal.getsignal(signal.SIGTERM), before)  # handlers restored
 
     @unittest.skipUnless(os.name == "nt", "Windows console events")
-    @unittest.skipIf(sys.version_info < (3, 10), "Python 3.9 on Windows runs the handler only once the "
-                     "command ends (measured in CI: 58 s); documented in docs/CLI.md")
     def test_ctrl_break_stops_a_running_command(self):
         import signal
         import subprocess
