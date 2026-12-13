@@ -1,0 +1,170 @@
+{
+  "status": "broken",
+  "message": "A fresh clone fails. 2 ignored path(s) are required to make it pass; result confirmed.",
+  "repo": "<tmp>/demo-project",
+  "commit": "2453ae80e92db4431d6639e3961b1c7f3266e998",
+  "command": [
+    "python",
+    "run_tests.py"
+  ],
+  "candidates": [
+    "local"
+  ],
+  "skipped_secrets": [],
+  "excluded": [],
+  "causes": [
+    "local/a.txt",
+    "local/b.txt"
+  ],
+  "confirmed": true,
+  "warnings": [],
+  "experiments": [
+    {
+      "id": 1,
+      "label": "baseline (original working tree)",
+      "location": "working tree",
+      "included": [],
+      "passed": true,
+      "returncode": 0,
+      "timed_out": false,
+      "duration": 0.066,
+      "output_tail": "all tests passed"
+    },
+    {
+      "id": 2,
+      "label": "fresh clone, no ignored files",
+      "location": "fresh clone",
+      "included": [],
+      "passed": false,
+      "returncode": 1,
+      "timed_out": false,
+      "duration": 0.053,
+      "output_tail": "FAILED, missing: local/a.txt, local/b.txt"
+    },
+    {
+      "id": 3,
+      "label": "fresh clone + all ignored candidates",
+      "location": "fresh clone",
+      "included": [
+        "local"
+      ],
+      "passed": true,
+      "returncode": 0,
+      "timed_out": false,
+      "duration": 0.052,
+      "output_tail": "all tests passed"
+    },
+    {
+      "id": 4,
+      "label": "refine directory",
+      "location": "fresh clone",
+      "included": [
+        "local/a.txt",
+        "local/b.txt",
+        "local/noise.txt"
+      ],
+      "passed": true,
+      "returncode": 0,
+      "timed_out": false,
+      "duration": 0.056,
+      "output_tail": "all tests passed"
+    },
+    {
+      "id": 5,
+      "label": "refine directory",
+      "location": "fresh clone",
+      "included": [
+        "local/a.txt",
+        "local/b.txt"
+      ],
+      "passed": true,
+      "returncode": 0,
+      "timed_out": false,
+      "duration": 0.057,
+      "output_tail": "all tests passed"
+    },
+    {
+      "id": 6,
+      "label": "refine directory",
+      "location": "fresh clone",
+      "included": [
+        "local/a.txt"
+      ],
+      "passed": false,
+      "returncode": 1,
+      "timed_out": false,
+      "duration": 0.054,
+      "output_tail": "FAILED, missing: local/b.txt"
+    },
+    {
+      "id": 7,
+      "label": "refine directory",
+      "location": "fresh clone",
+      "included": [
+        "local/b.txt"
+      ],
+      "passed": false,
+      "returncode": 1,
+      "timed_out": false,
+      "duration": 0.05,
+      "output_tail": "FAILED, missing: local/a.txt"
+    },
+    {
+      "id": 8,
+      "label": "verify minimal set (run 1)",
+      "location": "fresh clone",
+      "included": [
+        "local/a.txt",
+        "local/b.txt"
+      ],
+      "passed": true,
+      "returncode": 0,
+      "timed_out": false,
+      "duration": 0.056,
+      "output_tail": "all tests passed"
+    },
+    {
+      "id": 9,
+      "label": "verify minimal set (run 2)",
+      "location": "fresh clone",
+      "included": [
+        "local/a.txt",
+        "local/b.txt"
+      ],
+      "passed": true,
+      "returncode": 0,
+      "timed_out": false,
+      "duration": 0.047,
+      "output_tail": "all tests passed"
+    },
+    {
+      "id": 10,
+      "label": "verify necessity of local/a.txt",
+      "location": "fresh clone",
+      "included": [
+        "local/b.txt"
+      ],
+      "passed": false,
+      "returncode": 1,
+      "timed_out": false,
+      "duration": 0.054,
+      "output_tail": "FAILED, missing: local/a.txt"
+    },
+    {
+      "id": 11,
+      "label": "verify necessity of local/b.txt",
+      "location": "fresh clone",
+      "included": [
+        "local/a.txt"
+      ],
+      "passed": false,
+      "returncode": 1,
+      "timed_out": false,
+      "duration": 0.076,
+      "output_tail": "FAILED, missing: local/b.txt"
+    }
+  ],
+  "version": "0.1.0",
+  "tool": "cloneparity",
+  "exit_code": 1
+}

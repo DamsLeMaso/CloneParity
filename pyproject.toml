@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cloneparity"
+version = "0.1.0"
+description = "Your project works. But does a fresh clone? Finds the git-ignored local files your tests silently depend on."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+dependencies = []
+keywords = ["git", "reproducibility", "testing", "delta-debugging", "ci"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Topic :: Software Development :: Testing",
+    "Topic :: Software Development :: Version Control :: Git",
+]
+
+[project.scripts]
+cloneparity = "cloneparity.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/DamsLeMaso/CloneParity"
+
+[tool.setuptools]
+packages = ["cloneparity"]
