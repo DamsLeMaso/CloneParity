@@ -42,17 +42,19 @@ the Codex app and Conductor read to copy ignored files into new worktrees.
 No install, with [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.1.0 cloneparity check -- npm test
+uvx cloneparity check -- npm test
 ```
 
 Or install the command:
 
 ```bash
-pipx install git+https://github.com/DamsLeMaso/CloneParity@v1.1.0
-# or: pip install git+https://github.com/DamsLeMaso/CloneParity@v1.1.0
+pipx install cloneparity
+# or: pip install cloneparity
 ```
 
-You need Python 3.10 or later and Git; there are no other dependencies.
+You need Python 3.10 or later and Git; there are no other dependencies. The package is
+[on PyPI](https://pypi.org/project/cloneparity/), and the MCP server is listed in the
+[MCP Registry](https://registry.modelcontextprotocol.io/) as `io.github.DamsLeMaso/cloneparity`.
 
 ## Usage
 

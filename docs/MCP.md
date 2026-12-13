@@ -18,14 +18,14 @@ with `notifications/progress`.
 
 ## Setup
 
-Install CloneParity (`pipx install git+https://github.com/DamsLeMaso/CloneParity@v1.1.0`)
+Install CloneParity (`pipx install cloneparity`)
 so that `cloneparity` is on your `PATH`, or let [uv](https://docs.astral.sh/uv/)
 fetch it: replace the command `cloneparity mcp` below with
-`uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.1.0 cloneparity mcp`.
+`uvx cloneparity mcp`.
 For example, with Claude Code:
 
 ```bash
-claude mcp add cloneparity -- uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.1.0 cloneparity mcp
+claude mcp add cloneparity -- uvx cloneparity mcp
 ```
 
 The first start downloads it (a few seconds); uv caches it after that.
