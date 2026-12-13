@@ -25,7 +25,10 @@ $ErrorActionPreference = 'Stop'
 
 function Invoke-Checked {
     param([string]$Exe, [string[]]$Arguments)
-    & $Exe @Arguments
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $Exe @Arguments 2>&1 | ForEach-Object { Write-Host $_ } }
+    finally { $ErrorActionPreference = $previous }
     if ($LASTEXITCODE -ne 0) {
         throw "Command failed ($LASTEXITCODE): $Exe $($Arguments -join ' ')"
     }
@@ -33,6 +36,15 @@ function Invoke-Checked {
 
 # $PSScriptRoot is empty in param defaults on Windows PowerShell 5.1.
 if (-not $Path) { $Path = Split-Path -Parent $PSScriptRoot }
+function Test-Native {
+    # Windows PowerShell 5.1 turns native stderr into a terminating error under 'Stop'.
+    param([string]$Exe, [string[]]$Arguments)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $Exe @Arguments *> $null; return ($LASTEXITCODE -eq 0) }
+    finally { $ErrorActionPreference = $previous }
+}
+
 $Path = (Resolve-Path $Path).Path
 if (-not (Test-Path (Join-Path $Path 'cloneparity\__init__.py'))) {
     throw "No CloneParity sources found in $Path"
@@ -45,14 +57,12 @@ foreach ($tool in 'git', 'gh', 'python') {
     }
 }
 
-gh auth status *> $null
-if ($LASTEXITCODE -ne 0) {
+if (-not (Test-Native gh @('auth', 'status'))) {
     throw "GitHub CLI is not authenticated. Run 'gh auth login' first."
 }
 
 $repo = "$Owner/$Name"
-gh repo view $repo *> $null
-if ($LASTEXITCODE -eq 0) {
+if (Test-Native gh @('repo', 'view', $repo)) {
     throw "$repo already exists on GitHub. Nothing was changed."
 }
 
@@ -67,8 +77,7 @@ if (-not (Test-Path (Join-Path $Path '.git'))) {
 }
 
 Invoke-Checked git @('add', '-A')
-git diff --cached --quiet
-if ($LASTEXITCODE -ne 0) {
+if (-not (Test-Native git @('diff', '--cached', '--quiet'))) {
     Invoke-Checked git @('commit', '-m', 'CloneParity 0.1.0')
 }
 
