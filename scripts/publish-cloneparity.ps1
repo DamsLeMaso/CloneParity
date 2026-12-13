@@ -15,7 +15,7 @@
 param(
     [string]$Owner = 'DamsLeMaso',
     [string]$Name = 'CloneParity',
-    [string]$Path = (Split-Path -Parent $PSScriptRoot),
+    [string]$Path = '',
     [string]$Description = 'Your project works. But does a fresh clone? Finds the git-ignored local files your tests silently depend on.',
     [switch]$Private,
     [switch]$SkipTests
@@ -31,6 +31,8 @@ function Invoke-Checked {
     }
 }
 
+# $PSScriptRoot is empty in param defaults on Windows PowerShell 5.1.
+if (-not $Path) { $Path = Split-Path -Parent $PSScriptRoot }
 $Path = (Resolve-Path $Path).Path
 if (-not (Test-Path (Join-Path $Path 'cloneparity\__init__.py'))) {
     throw "No CloneParity sources found in $Path"
