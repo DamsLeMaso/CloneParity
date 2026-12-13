@@ -20,12 +20,52 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: Unit and integration tests
+      - name: Unit, integration, CLI and MCP tests
         run: python -m unittest discover -s tests -v
       - name: End-to-end demo
         run: python examples/demo.py
       - name: Install and run the CLI
+        shell: bash
         run: |
           python -m pip install .
           cloneparity --version
           cloneparity list
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | cloneparity mcp | tee mcp.out
+          grep -q cloneparity_check mcp.out
+
+  action:
+    # Uses this repository as a GitHub Action on a project that needs an ignored fixture.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Create a sample project
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/sample" && cd "$RUNNER_TEMP/sample"
+          git init -q
+          printf 'fixtures/\n' > .gitignore
+          printf 'import os, sys\nsys.exit(0 if os.path.exists("fixtures/data.json") else 1)\n' > check.py
+          git add -A
+          git -c user.name=ci -c user.email=ci@example.invalid commit -qm sample
+          mkdir fixtures && echo '{}' > fixtures/data.json && echo noise > fixtures/noise.txt
+      - id: cp
+        uses: ./
+        with:
+          command: python check.py
+          working-directory: ${{ runner.temp }}/sample
+          fail-on: never
+          artifact-name: cloneparity-${{ matrix.os }}
+      - name: Check the action outputs
+        shell: bash
+        run: |
+          test "${{ steps.cp.outputs.status }}" = broken
+          test "${{ steps.cp.outputs.exit-code }}" = 1
+          grep -q '"path": "fixtures/data.json"' "${{ steps.cp.outputs.report-dir }}/cloneparity.json"

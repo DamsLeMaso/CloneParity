@@ -1,32 +1,58 @@
-"""Thin wrappers around the git command line."""
+"""Thin wrappers around the git command line.
+
+Every command run against the user's repository is read-only:
+GIT_OPTIONAL_LOCKS=0 stops `git status` and friends from refreshing the index.
+"""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+# Repository-local settings that change what a checkout contains or how it
+# behaves. core.symlinks/filemode/ignorecase are left out: git init and git
+# clone probe the filesystem and write them in every new repository.
+CHECKOUT_CONFIG_PREFIXES = (
+    "core.autocrlf", "core.eol",
+    "core.hookspath", "core.attributesfile", "core.excludesfile", "filter.", "lfs.",
+    "include.", "includeif.", "submodule.", "url.",
+)
 
 
 class GitError(RuntimeError):
     pass
 
 
-def git(args: list[str], cwd: str | os.PathLike) -> str:
+def _env() -> dict:
+    env = dict(os.environ)
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env.setdefault("GIT_LFS_SKIP_SMUDGE", "1")
+    return env
+
+
+def git(args: list[str], cwd: str | os.PathLike, check: bool = True) -> str:
     proc = subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        ["git", "-c", "core.quotepath=off", *args], cwd=str(cwd), env=_env(),
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
     )
-    if proc.returncode != 0:
+    if check and proc.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
     return proc.stdout
+
+
+def git_version() -> str:
+    try:
+        return git(["--version"], ".").strip()
+    except (GitError, OSError):
+        return "unknown"
 
 
 def repo_root(path: str | os.PathLike) -> Path:
@@ -34,38 +60,217 @@ def repo_root(path: str | os.PathLike) -> Path:
 
 
 def head_commit(repo: Path) -> str:
-    return git(["rev-parse", "HEAD"], repo).strip()
+    out = git(["rev-parse", "--verify", "--quiet", "HEAD"], repo, check=False).strip()
+    if not out:
+        raise GitError("the repository has no commit yet; commit something first")
+    return out
 
 
-def ignored_paths(repo: Path) -> list[str]:
-    """Ignored files and fully ignored directories (directories end with '/')."""
-    out = git(
-        ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
-        repo,
-    )
-    return sorted(p for p in out.split("\0") if p)
+def _z(out: str) -> list[str]:
+    return [p for p in out.split("\0") if p]
 
 
-def dirty_state(repo: Path) -> list[str]:
-    """Tracked changes and untracked (non-ignored) files that a clone will not have."""
-    out = git(["status", "--porcelain", "-z", "--untracked-files=normal"], repo)
-    return [entry for entry in out.split("\0") if entry]
+def untracked_paths(repo: Path, ignored: bool) -> list[str]:
+    """Untracked (or ignored) paths; fully untracked directories end with '/'."""
+    args = ["ls-files", "--others", "--exclude-standard", "--directory", "--no-empty-directory", "-z"]
+    if ignored:
+        args.insert(2, "--ignored")
+    return sorted(_z(git(args, repo)))
 
 
-def clone(repo: Path, dest: Path) -> None:
-    git(["clone", "--quiet", "--no-hardlinks", str(repo), str(dest)], repo.parent)
+def changed_paths(repo: Path) -> list[tuple[str, str]]:
+    """(status, path) of tracked paths whose working-tree state differs from HEAD."""
+    out = git(["diff", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames",
+               "-z", "HEAD", "--"], repo)
+    items = _z(out)
+    return [(items[i][0], items[i + 1]) for i in range(0, len(items) - 1, 2)]
 
 
-def _make_writable(func, path, _exc):
-    os.chmod(path, stat.S_IWRITE)
-    func(path)
+def gitlinks(repo: Path) -> set[str]:
+    """Paths of submodules (gitlinks) at HEAD."""
+    out = git(["ls-tree", "-r", "-z", "HEAD"], repo)
+    links = set()
+    for entry in _z(out):
+        meta, _, path = entry.partition("\t")
+        if meta.startswith("160000"):
+            links.add(path)
+    return links
 
 
-def remove_tree(path: str | os.PathLike) -> None:
-    """rmtree that also handles read-only git objects on Windows."""
-    if not os.path.exists(path):
+def local_checkout_config(repo: Path) -> list[str]:
+    """Repository-local config keys that a fresh clone will not inherit."""
+    out = git(["config", "--local", "--name-only", "--list"], repo, check=False)
+    keys = sorted({k for k in out.splitlines() if k.lower().startswith(CHECKOUT_CONFIG_PREFIXES)})
+    return keys
+
+
+def is_shallow(repo: Path) -> bool:
+    return git(["rev-parse", "--is-shallow-repository"], repo, check=False).strip() == "true"
+
+
+def is_linked_worktree(repo: Path) -> bool:
+    git_dir = git(["rev-parse", "--absolute-git-dir"], repo, check=False).strip()
+    common = git(["rev-parse", "--git-common-dir"], repo, check=False).strip()
+    if not git_dir or not common:
+        return False
+    common_path = Path(common) if os.path.isabs(common) else (repo / common)
+    return Path(git_dir).resolve() != common_path.resolve()
+
+
+def uses_lfs(repo: Path) -> bool:
+    out = git(["grep", "-I", "-l", "filter=lfs", "HEAD", "--", ".gitattributes", "*/.gitattributes"],
+              repo, check=False)
+    return bool(out.strip())
+
+
+def make_seed(repo: Path, dest: Path) -> None:
+    """Bare copy of the repository's objects, made once per analysis.
+    No hardlinks, so nothing done in a clone can reach the original files."""
+    git(["clone", "--quiet", "--bare", "--no-hardlinks", str(repo), str(dest)], repo.parent)
+
+
+def checkout(seed: Path, dest: Path, commit: str, layout: str) -> None:
+    """Create an independent checkout of ``commit`` at ``dest``.
+
+    layout="clone": a regular clone (`.git` directory) sharing the seed's objects.
+    layout="worktree": a linked worktree of the seed (`.git` is a file).
+    """
+    if layout == "worktree":
+        git(["worktree", "add", "--quiet", "--detach", str(dest), commit], seed)
         return
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(path, onexc=_make_writable)
-    else:  # pragma: no cover - depends on interpreter version
-        shutil.rmtree(path, onerror=_make_writable)
+    git(["clone", "--quiet", "--shared", "--no-checkout", str(seed), str(dest)], seed.parent)
+    git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit], dest)
+
+
+def git_state(dest: Path) -> str:
+    """Fingerprint of the git state a command could change in a checkout:
+    HEAD (commit and branch), refs (including the stash), configuration,
+    shallow boundary, index flags hidden from `git status`, hooks and info files."""
+    h = hashlib.sha256()
+    for args in (["rev-parse", "HEAD"], ["symbolic-ref", "-q", "HEAD"],
+                 ["for-each-ref", "--format=%(refname) %(objectname)"],
+                 ["config", "--list", "-z"]):
+        h.update(git(args, dest, check=False).encode("utf-8", "replace") + b"\0")
+    # skip-worktree (S) and assume-unchanged (lowercase) entries survive `reset --hard`.
+    flags = [e for e in _z(git(["ls-files", "-v", "-z"], dest, check=False))
+             if e[:1] == "S" or e[:1].islower()]
+    h.update("\0".join(flags).encode("utf-8", "replace") + b"\0")
+    shallow = Path(dest, git(["rev-parse", "--git-path", "shallow"], dest, check=False).strip())
+    try:
+        h.update(shallow.read_bytes())
+    except OSError:
+        h.update(b"not shallow")
+    for name in ("hooks", "info"):
+        folder = Path(dest, git(["rev-parse", "--git-path", name], dest, check=False).strip())
+        try:
+            for entry in sorted(os.scandir(folder), key=lambda e: e.name):
+                st = entry.stat(follow_symlinks=False)
+                h.update(f"{name}/{entry.name}|{st.st_size}|{st.st_mtime_ns}\n".encode())
+        except OSError:
+            h.update(f"{name}: missing\n".encode())
+    return h.hexdigest()
+
+
+def _scan_tree(root: Path, writable: bool) -> bool:
+    """True if the tree holds a link, a junction or another reparse point,
+    a directory that cannot be listed, or (when ``writable``) a read-only entry.
+    Uses os.scandir: on Windows, DirEntry.stat needs no extra system call."""
+    stack = [str(root)]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as entries:
+                for entry in entries:
+                    st = entry.stat(follow_symlinks=False)
+                    if entry.is_symlink() or getattr(st, "st_file_attributes", 0) & 0x400:
+                        return True
+                    if writable and not st.st_mode & stat.S_IWUSR:
+                        return True
+                    if stat.S_ISDIR(st.st_mode):
+                        stack.append(entry.path)
+        except OSError:
+            return True
+    return False
+
+
+def reusable_tree(root: Path) -> bool:
+    """A used checkout can be reset in place only if it holds no link, no
+    unreadable directory and no read-only entry: git ignores write bits, so a
+    read-only file would survive `git reset --hard` into the next experiment."""
+    return not _scan_tree(root, writable=True)
+
+
+def reset_checkout(dest: Path, commit: str) -> bool:
+    """Bring a used checkout back to a clean ``commit``. Returns False if it is not clean afterwards."""
+    try:
+        git(["clean", "-ffdxq"], dest)
+        git(["reset", "--hard", "--quiet", commit], dest)
+        return git(["status", "--porcelain", "--ignored", "-z"], dest) == ""
+    except GitError:
+        return False
+
+
+def tracked_changes(dest: Path) -> list[str]:
+    """Tracked files a command modified in a checkout."""
+    out = git(["status", "--porcelain", "-z", "--untracked-files=no"], dest, check=False)
+    return [entry[3:] for entry in _z(out)]
+
+
+def _is_link(path: str | os.PathLike) -> bool:
+    """Symbolic link, or any reparse point such as a Windows junction."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)
+
+
+def _unlink_link(path: str | os.PathLike) -> None:
+    """Remove a link itself, never what it points to (os.rmdir removes a junction)."""
+    try:
+        os.unlink(path)
+    except OSError:
+        os.rmdir(path)
+
+
+def _writable_handler(root: str | os.PathLike):
+    """rmtree error handler: unlink links without following them, and make
+    read-only entries removable. Permissions are changed only inside ``root``."""
+    top = os.path.abspath(root)
+
+    def handler(func, path, _exc):
+        try:
+            if _is_link(path):
+                _unlink_link(path)
+                return
+            # Deleting an entry needs a writable parent, and a directory needs
+            # its search bit (S_IRWXU), not only read and write.
+            parent = os.path.dirname(os.path.abspath(path))
+            if (parent == top or parent.startswith(top + os.sep)) and not _is_link(parent):
+                os.chmod(parent, os.lstat(parent).st_mode | stat.S_IRWXU)
+            os.chmod(path, stat.S_IRWXU if os.path.isdir(path) else stat.S_IWRITE | stat.S_IREAD)
+            func(path)
+        except OSError:
+            pass
+    return handler
+
+
+def remove_tree(path: str | os.PathLike, attempts: int = 5) -> bool:
+    """Remove a directory tree, retrying for files briefly locked (Windows).
+    Returns False if the tree could not be fully removed."""
+    for attempt in range(attempts):
+        if not os.path.lexists(path):
+            return True
+        if _is_link(path) or os.path.isfile(path):
+            try:
+                _unlink_link(path)
+            except OSError:
+                pass
+        else:
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=_writable_handler(path))
+            else:  # pragma: no cover - depends on interpreter version
+                shutil.rmtree(path, onerror=_writable_handler(path))
+        if not os.path.lexists(path):
+            return True
+        time.sleep(0.2 * (attempt + 1))
+    return not os.path.lexists(path)

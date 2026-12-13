@@ -16,7 +16,7 @@ param(
     [string]$Owner = 'DamsLeMaso',
     [string]$Name = 'CloneParity',
     [string]$Path = '',
-    [string]$Description = 'Your project works. But does a fresh clone? Finds the git-ignored local files your tests silently depend on.',
+    [string]$Description = 'Your project works. But does a fresh clone? Finds the minimal, verified set of local files and settings your build or tests silently depend on.',
     [switch]$Private,
     [switch]$SkipTests
 )

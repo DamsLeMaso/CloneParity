@@ -1,0 +1,35 @@
+name: Bug report
+description: CloneParity crashed, gave a wrong result, or changed something it should not have.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please do not paste secrets, tokens or private file contents. For security issues, see SECURITY.md instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you expected and what you got.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: The exact `cloneparity` command line and, ideally, a small repository layout (files, `.gitignore`) that shows the problem.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report excerpt
+      description: The relevant part of the Markdown or JSON report (`--markdown` / `--json`). Review it for sensitive data first.
+      render: markdown
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Output of `cloneparity --version`, `git --version`, `python --version`, and your operating system.
+    validations:
+      required: true

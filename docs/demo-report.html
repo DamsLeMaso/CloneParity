@@ -1,0 +1,43 @@
+<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>
+<meta name='viewport' content='width=device-width,initial-scale=1'>
+<title>CloneParity: Fresh clone is broken</title><style>
+body{font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;max-width:980px;margin:2rem auto;padding:0 1rem;color:#1b1f24}
+h1{font-size:1.5rem}h2{font-size:1.15rem;margin-top:2rem;border-bottom:1px solid #d0d7de;padding-bottom:.3rem}
+code{font:13px ui-monospace,Consolas,monospace;background:#f3f4f6;padding:.1rem .3rem;border-radius:4px}
+table{border-collapse:collapse;width:100%;font-size:14px}th,td{border:1px solid #d0d7de;padding:.35rem .5rem;text-align:left;vertical-align:top}
+th{background:#f6f8fa}.badge{display:inline-block;padding:.15rem .6rem;border-radius:999px;font-weight:600}
+.parity{background:#dafbe1;color:#116329}.broken{background:#ffebe9;color:#a40e26}.inconclusive,.interrupted{background:#fff8c5;color:#7d4e00}
+.baseline_failed{background:#eaeef2;color:#424a53}.pass{color:#116329}.fail{color:#a40e26}
+details pre{white-space:pre-wrap;background:#f6f8fa;padding:.5rem;border-radius:6px;font-size:12px}
+@media (prefers-color-scheme:dark){body{background:#0d1117;color:#e6edf3}code,th,details pre{background:#161b22}th,td{border-color:#30363d}}
+</style></head><body>
+<h1>CloneParity <span class='badge broken'>Fresh clone is broken</span></h1>
+<p>A fresh checkout fails. Restoring 2 local item(s) makes it pass. Verified: the set passes on its own and every item is necessary.</p><table>
+<tr><th>Repository</th><td><code>&lt;tmp&gt;/demo-project</code> at <code>71044bed95c6</code></td></tr>
+<tr><th>Command</th><td><code>python -B run_tests.py</code></td></tr>
+<tr><th>Run</th><td>exit code 1, 13 experiments, 7.5 s; CloneParity 1.0.0, Python 3.13.15, git version 2.55.0.windows.3, Windows-11</td></tr></table>
+<h2>Required local items</h2><table><tr><th>Kind</th><th>Item</th><th>Suggested fix</th></tr>
+<tr><td>ignored</td><td><code>fixtures/users.json</code></td><td>Test data is ignored by a `.gitignore` rule: commit it, e.g. add `!fixtures/users.json` after the matching rule (check with `git check-ignore -v`).</td></tr>
+<tr><td>untracked</td><td><code>testutil.py</code></td><td>Commit it (`git add testutil.py`) if it belongs to the project, or generate it in a setup step.</td></tr>
+</table>
+<p><b>Verification:</b> confirmed. <b>Minimality:</b> 1-minimal: removing any single item makes the command fail. It is one sufficient set, not necessarily the smallest possible one.</p>
+<p><b>Alternative sources:</b> none found.</p>
+<p><i>Suggested fixes are hints based on the item's kind and name, not verified diagnoses.</i></p>
+<h2>Not copied</h2><ul>
+<li>withheld <code>.env</code>: secret file name</li>
+<li>0 excluded cache path(s)</li></ul>
+<h2>Experiments</h2><table><tr><th>#</th><th>Experiment</th><th>Items</th><th>Result</th><th>Exit</th><th>Time (s)</th></tr>
+<tr><td>1</td><td>baseline: checkout + all local state<details><summary>output</summary><pre>all tests passed</pre></details></td><td>3<br><code>ignored:build</code><br><code>ignored:fixtures</code><br><code>untracked:testutil.py</code></td><td class='pass'>pass</td><td>0</td><td>0.09</td></tr>
+<tr><td>2</td><td>fresh checkout, no local state<details><summary>output</summary><pre>FAILED: No module named &#x27;testutil&#x27;</pre></details></td><td>0</td><td class='fail'>fail</td><td>1</td><td>0.07</td></tr>
+<tr><td>3</td><td>reduce<details><summary>output</summary><pre>FAILED: No module named &#x27;testutil&#x27;</pre></details></td><td>2<br><code>ignored:build</code><br><code>ignored:fixtures</code></td><td class='fail'>fail</td><td>1</td><td>0.07</td></tr>
+<tr><td>4</td><td>reduce<details><summary>output</summary><pre>FAILED: missing fixtures\users.json</pre></details></td><td>1<br><code>untracked:testutil.py</code></td><td class='fail'>fail</td><td>1</td><td>0.07</td></tr>
+<tr><td>5</td><td>reduce<details><summary>output</summary><pre>FAILED: No module named &#x27;testutil&#x27;</pre></details></td><td>1<br><code>ignored:build</code></td><td class='fail'>fail</td><td>1</td><td>0.07</td></tr>
+<tr><td>6</td><td>reduce<details><summary>output</summary><pre>FAILED: No module named &#x27;testutil&#x27;</pre></details></td><td>1<br><code>ignored:fixtures</code></td><td class='fail'>fail</td><td>1</td><td>0.07</td></tr>
+<tr><td>7</td><td>reduce<details><summary>output</summary><pre>all tests passed</pre></details></td><td>2<br><code>ignored:fixtures</code><br><code>untracked:testutil.py</code></td><td class='pass'>pass</td><td>0</td><td>0.08</td></tr>
+<tr><td>8</td><td>refine fixtures/<details><summary>output</summary><pre>FAILED: missing fixtures\users.json</pre></details></td><td>3<br><code>ignored:fixtures/cache</code><br><code>ignored:fixtures/orders.json</code><br><code>untracked:testutil.py</code></td><td class='fail'>fail</td><td>1</td><td>0.07</td></tr>
+<tr><td>9</td><td>refine fixtures/<details><summary>output</summary><pre>all tests passed</pre></details></td><td>2<br><code>ignored:fixtures/users.json</code><br><code>untracked:testutil.py</code></td><td class='pass'>pass</td><td>0</td><td>0.08</td></tr>
+<tr><td>10</td><td>verify: required set alone (run 1)<details><summary>output</summary><pre>all tests passed</pre></details></td><td>2<br><code>ignored:fixtures/users.json</code><br><code>untracked:testutil.py</code></td><td class='pass'>pass</td><td>0</td><td>0.08</td></tr>
+<tr><td>11</td><td>verify: required set alone (run 2)<details><summary>output</summary><pre>all tests passed</pre></details></td><td>2<br><code>ignored:fixtures/users.json</code><br><code>untracked:testutil.py</code></td><td class='pass'>pass</td><td>0</td><td>0.08</td></tr>
+<tr><td>12</td><td>verify: without ignored:fixtures/users.json<details><summary>output</summary><pre>FAILED: missing fixtures\users.json</pre></details></td><td>1<br><code>untracked:testutil.py</code></td><td class='fail'>fail</td><td>1</td><td>0.08</td></tr>
+<tr><td>13</td><td>verify: without untracked:testutil.py<details><summary>output</summary><pre>FAILED: No module named &#x27;testutil&#x27;</pre></details></td><td>1<br><code>ignored:fixtures/users.json</code></td><td class='fail'>fail</td><td>1</td><td>0.09</td></tr>
+</table></body></html>

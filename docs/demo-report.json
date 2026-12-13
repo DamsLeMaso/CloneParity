@@ -1,170 +1,277 @@
 {
   "status": "broken",
-  "message": "A fresh clone fails. 2 ignored path(s) are required to make it pass; result confirmed.",
+  "message": "A fresh checkout fails. Restoring 2 local item(s) makes it pass. Verified: the set passes on its own and every item is necessary.",
   "repo": "<tmp>/demo-project",
-  "commit": "2453ae80e92db4431d6639e3961b1c7f3266e998",
+  "commit": "71044bed95c69b707e24153914775cf3071bb47a",
   "command": [
     "python",
+    "-B",
     "run_tests.py"
   ],
+  "setup": null,
   "candidates": [
-    "local"
+    {
+      "kind": "ignored",
+      "path": "build"
+    },
+    {
+      "kind": "ignored",
+      "path": "fixtures"
+    },
+    {
+      "kind": "untracked",
+      "path": "testutil.py"
+    }
   ],
-  "skipped_secrets": [],
-  "excluded": [],
   "causes": [
-    "local/a.txt",
-    "local/b.txt"
+    {
+      "kind": "ignored",
+      "path": "fixtures/users.json",
+      "recommendation": "Test data is ignored by a `.gitignore` rule: commit it, e.g. add `!fixtures/users.json` after the matching rule (check with `git check-ignore -v`)."
+    },
+    {
+      "kind": "untracked",
+      "path": "testutil.py",
+      "recommendation": "Commit it (`git add testutil.py`) if it belongs to the project, or generate it in a setup step."
+    }
   ],
   "confirmed": true,
+  "minimality": "1-minimal: removing any single item makes the command fail. It is one sufficient set, not necessarily the smallest possible one.",
+  "alternative": false,
+  "withheld": {
+    ".env": "secret file name"
+  },
+  "external_links": [],
+  "unreadable": {},
+  "excluded": [],
   "warnings": [],
   "experiments": [
     {
       "id": 1,
-      "label": "baseline (original working tree)",
-      "location": "working tree",
-      "included": [],
+      "label": "baseline: checkout + all local state",
+      "location": "clone checkout",
+      "included": [
+        "ignored:build",
+        "ignored:fixtures",
+        "untracked:testutil.py"
+      ],
       "passed": true,
+      "phase": "command",
       "returncode": 0,
       "timed_out": false,
-      "duration": 0.066,
-      "output_tail": "all tests passed"
+      "duration": 0.085,
+      "output_tail": "all tests passed",
+      "cached": false,
+      "error": ""
     },
     {
       "id": 2,
-      "label": "fresh clone, no ignored files",
-      "location": "fresh clone",
+      "label": "fresh checkout, no local state",
+      "location": "clone checkout",
       "included": [],
       "passed": false,
+      "phase": "command",
       "returncode": 1,
       "timed_out": false,
-      "duration": 0.053,
-      "output_tail": "FAILED, missing: local/a.txt, local/b.txt"
+      "duration": 0.073,
+      "output_tail": "FAILED: No module named 'testutil'",
+      "cached": false,
+      "error": ""
     },
     {
       "id": 3,
-      "label": "fresh clone + all ignored candidates",
-      "location": "fresh clone",
+      "label": "reduce",
+      "location": "clone checkout",
       "included": [
-        "local"
+        "ignored:build",
+        "ignored:fixtures"
       ],
-      "passed": true,
-      "returncode": 0,
+      "passed": false,
+      "phase": "command",
+      "returncode": 1,
       "timed_out": false,
-      "duration": 0.052,
-      "output_tail": "all tests passed"
+      "duration": 0.073,
+      "output_tail": "FAILED: No module named 'testutil'",
+      "cached": false,
+      "error": ""
     },
     {
       "id": 4,
-      "label": "refine directory",
-      "location": "fresh clone",
+      "label": "reduce",
+      "location": "clone checkout",
       "included": [
-        "local/a.txt",
-        "local/b.txt",
-        "local/noise.txt"
+        "untracked:testutil.py"
       ],
-      "passed": true,
-      "returncode": 0,
+      "passed": false,
+      "phase": "command",
+      "returncode": 1,
       "timed_out": false,
-      "duration": 0.056,
-      "output_tail": "all tests passed"
+      "duration": 0.073,
+      "output_tail": "FAILED: missing fixtures\\users.json",
+      "cached": false,
+      "error": ""
     },
     {
       "id": 5,
-      "label": "refine directory",
-      "location": "fresh clone",
+      "label": "reduce",
+      "location": "clone checkout",
       "included": [
-        "local/a.txt",
-        "local/b.txt"
+        "ignored:build"
       ],
-      "passed": true,
-      "returncode": 0,
+      "passed": false,
+      "phase": "command",
+      "returncode": 1,
       "timed_out": false,
-      "duration": 0.057,
-      "output_tail": "all tests passed"
+      "duration": 0.072,
+      "output_tail": "FAILED: No module named 'testutil'",
+      "cached": false,
+      "error": ""
     },
     {
       "id": 6,
-      "label": "refine directory",
-      "location": "fresh clone",
+      "label": "reduce",
+      "location": "clone checkout",
       "included": [
-        "local/a.txt"
+        "ignored:fixtures"
       ],
       "passed": false,
+      "phase": "command",
       "returncode": 1,
       "timed_out": false,
-      "duration": 0.054,
-      "output_tail": "FAILED, missing: local/b.txt"
+      "duration": 0.073,
+      "output_tail": "FAILED: No module named 'testutil'",
+      "cached": false,
+      "error": ""
     },
     {
       "id": 7,
-      "label": "refine directory",
-      "location": "fresh clone",
+      "label": "reduce",
+      "location": "clone checkout",
       "included": [
-        "local/b.txt"
+        "ignored:fixtures",
+        "untracked:testutil.py"
       ],
-      "passed": false,
-      "returncode": 1,
+      "passed": true,
+      "phase": "command",
+      "returncode": 0,
       "timed_out": false,
-      "duration": 0.05,
-      "output_tail": "FAILED, missing: local/a.txt"
+      "duration": 0.077,
+      "output_tail": "all tests passed",
+      "cached": false,
+      "error": ""
     },
     {
       "id": 8,
-      "label": "verify minimal set (run 1)",
-      "location": "fresh clone",
+      "label": "refine fixtures/",
+      "location": "clone checkout",
       "included": [
-        "local/a.txt",
-        "local/b.txt"
+        "ignored:fixtures/cache",
+        "ignored:fixtures/orders.json",
+        "untracked:testutil.py"
       ],
-      "passed": true,
-      "returncode": 0,
+      "passed": false,
+      "phase": "command",
+      "returncode": 1,
       "timed_out": false,
-      "duration": 0.056,
-      "output_tail": "all tests passed"
+      "duration": 0.07,
+      "output_tail": "FAILED: missing fixtures\\users.json",
+      "cached": false,
+      "error": ""
     },
     {
       "id": 9,
-      "label": "verify minimal set (run 2)",
-      "location": "fresh clone",
+      "label": "refine fixtures/",
+      "location": "clone checkout",
       "included": [
-        "local/a.txt",
-        "local/b.txt"
+        "ignored:fixtures/users.json",
+        "untracked:testutil.py"
       ],
       "passed": true,
+      "phase": "command",
       "returncode": 0,
       "timed_out": false,
-      "duration": 0.047,
-      "output_tail": "all tests passed"
+      "duration": 0.076,
+      "output_tail": "all tests passed",
+      "cached": false,
+      "error": ""
     },
     {
       "id": 10,
-      "label": "verify necessity of local/a.txt",
-      "location": "fresh clone",
+      "label": "verify: required set alone (run 1)",
+      "location": "clone checkout",
       "included": [
-        "local/b.txt"
+        "ignored:fixtures/users.json",
+        "untracked:testutil.py"
       ],
-      "passed": false,
-      "returncode": 1,
+      "passed": true,
+      "phase": "command",
+      "returncode": 0,
       "timed_out": false,
-      "duration": 0.054,
-      "output_tail": "FAILED, missing: local/a.txt"
+      "duration": 0.079,
+      "output_tail": "all tests passed",
+      "cached": false,
+      "error": ""
     },
     {
       "id": 11,
-      "label": "verify necessity of local/b.txt",
-      "location": "fresh clone",
+      "label": "verify: required set alone (run 2)",
+      "location": "clone checkout",
       "included": [
-        "local/a.txt"
+        "ignored:fixtures/users.json",
+        "untracked:testutil.py"
+      ],
+      "passed": true,
+      "phase": "command",
+      "returncode": 0,
+      "timed_out": false,
+      "duration": 0.081,
+      "output_tail": "all tests passed",
+      "cached": false,
+      "error": ""
+    },
+    {
+      "id": 12,
+      "label": "verify: without ignored:fixtures/users.json",
+      "location": "clone checkout",
+      "included": [
+        "untracked:testutil.py"
       ],
       "passed": false,
+      "phase": "command",
       "returncode": 1,
       "timed_out": false,
-      "duration": 0.076,
-      "output_tail": "FAILED, missing: local/b.txt"
+      "duration": 0.078,
+      "output_tail": "FAILED: missing fixtures\\users.json",
+      "cached": false,
+      "error": ""
+    },
+    {
+      "id": 13,
+      "label": "verify: without untracked:testutil.py",
+      "location": "clone checkout",
+      "included": [
+        "ignored:fixtures/users.json"
+      ],
+      "passed": false,
+      "phase": "command",
+      "returncode": 1,
+      "timed_out": false,
+      "duration": 0.086,
+      "output_tail": "FAILED: No module named 'testutil'",
+      "cached": false,
+      "error": ""
     }
   ],
-  "version": "0.1.0",
+  "environment": {
+    "python": "3.13.15",
+    "platform": "Windows-11",
+    "git": "git version 2.55.0.windows.3",
+    "layout": "clone",
+    "isolate_env": false,
+    "checkout_reuse": true
+  },
+  "duration": 7.46,
+  "version": "1.0.0",
   "tool": "cloneparity",
   "exit_code": 1
 }

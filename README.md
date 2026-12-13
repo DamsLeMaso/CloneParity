@@ -2,145 +2,173 @@
 
 **Your project works. But does a fresh clone?**
 
-CloneParity finds the git-ignored local files that your build or test suite
-silently depends on: the `config/local.json` you created months ago, a
-generated file nobody remembers, a fixture that never got committed. These
-files make a project pass on your machine and fail for every new contributor
-and CI runner.
+CloneParity finds the local state that your build or test suite silently
+depends on: the fixture that a `.gitignore` rule kept out of the repository,
+a helper file you never `git add`-ed, an uncommitted edit, an environment
+variable set in your shell profile. Such state makes a project pass on your
+machine and fail for every new contributor and CI runner.
 
-It runs your command in fresh clones, restores ignored files in controlled
-combinations, and reduces them with delta debugging to a **minimal, verified
-set of required paths**.
+Running your tests in a fresh clone tells you *that* something is missing.
+CloneParity tells you *what*: it restores your local items in fresh
+checkouts in controlled combinations and reduces them with delta debugging to
+a **small, verified set of required items**, each with a suggested fix.
 
-- Zero runtime dependencies (Python 3.9+ and Git)
-- Works on Linux, macOS and Windows
-- Never copies known secret files unless you allow it
-- JSON and Markdown reports, CI-friendly exit codes
+- Never runs anything in your working tree, and never writes to it
+- Ignored files, untracked files, local modifications and deletions, environment variables
+- Secrets detected by name and by content are never copied, and never appear in reports
+- Markdown, JSON and self-contained HTML reports, CI-friendly exit codes
+- CLI, [GitHub Action](docs/GITHUB_ACTION.md) and [MCP server](docs/MCP.md) for coding agents (Codex, Claude Code, ...)
+- No dependencies: Python 3.9+ and Git, on Linux, macOS and Windows
+
+## A real example
+
+[BloomCore-Engineering-Standards](https://github.com/Delkay-byte/BloomCore-Engineering-Standards)
+committed tests whose fixtures were excluded by its own `.gitignore`. The suite
+passed for the author and failed in any fresh clone, until PR #2 committed
+the three fixtures. With the author's local state recreated at the commit
+before the fix, alongside unrelated ignored files:
+
+```console
+$ cloneparity check -- python -I -B -m unittest discover -s toolkit/tests
+candidates: 6 ignored; 0 withheld as secret, 0 excluded
+[  1] PASS       baseline: checkout + all local state (6 item(s), 0.9s)
+[  2] FAIL       fresh checkout, no local state (0 item(s), 0.7s)
+[  3] FAIL       reduce (3 item(s), 0.7s)
+...
+BROKEN: A fresh checkout fails. Restoring 3 local item(s) makes it pass. Verified: the set passes on its own and every item is necessary.
+  required ignored: toolkit/tests/fixtures/nuclei.jsonl
+    suggestion: Test data is ignored by a `.gitignore` rule: commit it, e.g. add `!toolkit/tests/fixtures/nuclei.jsonl` after the matching rule (check with `git check-ignore -v`).
+  required ignored: toolkit/tests/fixtures/semgrep.json
+    suggestion: ...
+  required ignored: toolkit/tests/fixtures/trivy.json
+    suggestion: ...
+```
+
+These are exactly the three files of the real fix, found in 22 experiments
+(about 20 s on a laptop). Exact steps, timings and a Django-sized benchmark
+are in [docs/VALIDATION.md](docs/VALIDATION.md).
 
 ## Install
 
 ```bash
 pip install git+https://github.com/DamsLeMaso/CloneParity
-# or, from a checkout:
-pip install .
 ```
 
-You can also run it without installing: `python -m cloneparity ...` from the
-repository root.
+Or run it from a checkout without installing: `python -m cloneparity ...`.
 
 ## Usage
 
 ```bash
 cd my-project
 cloneparity check -- python -m pytest -q
-cloneparity check --json report.json --markdown report.md -- npm test
-cloneparity check "make test"          # a single argument runs through the shell
-cloneparity list                       # show candidates, protected secrets, excluded caches
+cloneparity check --setup "npm ci" --html report.html -- npm test
+cloneparity check --isolate-env -- make test   # also look for needed environment variables
+cloneparity list                                # what a fresh clone would not have; runs nothing
 ```
 
-Typical output:
+A single argument after `--` is run by the shell (`cloneparity check -- "make test && make lint"`).
+All options: [docs/CLI.md](docs/CLI.md).
 
-```
-[  1] PASS    baseline (original working tree)
-[  2] FAIL    fresh clone, no ignored files
-[  3] PASS    fresh clone + all ignored candidates
-...
-BROKEN: A fresh clone fails. 2 ignored path(s) are required to make it pass; result confirmed.
-  required: local/a.txt
-  required: local/b.txt
-```
-
-### Exit codes
-
-| Code | Status | Meaning |
-|-----:|--------|---------|
-| 0 | `parity` | A fresh clone passes on its own. |
-| 1 | `broken` | A fresh clone fails; the required ignored paths were isolated. |
-| 2 | `inconclusive` | Ignored files do not explain the failure, secrets were withheld, or the experiment budget ran out. |
-| 3 | `baseline_failed` | The command already fails in your working tree. |
-| 4 | error | Usage or git error. |
-
-### Options
-
-| Option | Default | Purpose |
-|--------|---------|---------|
-| `--repo PATH` | `.` | Repository to analyze. |
-| `--timeout S` | 600 | Seconds allowed per run. |
-| `--max-experiments N` | 200 | Upper bound on runs. |
-| `--verify-runs N` | 2 | Re-runs of the minimal set to check reproducibility. |
-| `--exclude GLOB` | | Skip matching paths (repeatable). |
-| `--no-default-excludes` | | Also consider caches (`__pycache__`, `.pytest_cache`, `.idea`, ...). |
-| `--allow-secrets` | off | Allow copying files that look like secrets. |
-| `--no-refine` | | Keep required directories whole instead of narrowing them down. |
-| `--skip-baseline` | | Do not run the command in your working tree first. |
-| `--keep-workdir`, `--workdir DIR` | temp dir | Keep the clones for inspection. |
-| `--json FILE`, `--markdown FILE` | | Write reports. |
+| Exit code | Status | Meaning |
+|---:|---|---|
+| 0 | `parity` | A fresh checkout passes on its own. |
+| 1 | `broken` | A fresh checkout fails; the required local items were isolated. |
+| 2 | `inconclusive` | Local state does not explain the failure, a needed item was withheld as a secret, or the budget ran out. |
+| 3 | `baseline_failed` | The command fails even with all local state restored. |
+| 4 | error | Usage or Git error. |
+| 130 | `interrupted` | Ctrl+C; the report covers the experiments finished so far. |
 
 ## How it works
 
-1. **Baseline.** Run the command in your working tree. If it fails there,
-   there is nothing to compare.
-2. **Fresh clone.** `git clone` the repository (current `HEAD`) into a temporary
-   directory and run the command. If it passes, the project has parity.
-3. **Candidates.** List ignored paths with
-   `git ls-files --others --ignored --exclude-standard --directory`. Fully
-   ignored directories are one candidate each, which keeps `node_modules` or
-   `.venv` cheap. Caches are excluded and secrets are withheld.
-4. **Upper bound.** Restore every candidate in a fresh clone. If it still fails,
-   the cause is elsewhere (uncommitted changes, environment, absolute paths).
-5. **Reduction.** Run *ddmin* (Zeller's delta debugging) to find a 1-minimal
-   passing subset, then refine required directories into their required
-   children (hierarchical delta debugging).
-6. **Verification.** Re-run the minimal set (`--verify-runs`) and check that
-   removing any single path breaks the clone again. Only then is the result
-   reported as *confirmed*; otherwise it is flagged as possibly flaky.
+1. **Snapshot.** List what a fresh clone of `HEAD` lacks: ignored and untracked
+   paths, modified and deleted tracked files, and, on request, environment
+   variables. A fully ignored directory is one candidate. Caches are excluded
+   and secret-looking files are withheld.
+2. **Baseline.** Run the command in a private checkout with *all* that local
+   state restored. Your working tree is only read.
+3. **Fresh checkout.** Run it with no local state. If it passes: parity.
+4. **Reduction.** *ddmin* (Zeller's delta debugging) finds a passing subset
+   from which no single item can be removed, then required directories are
+   narrowed down to the files inside them that matter.
+5. **Verification.** Run the set alone again (`--verify-runs`) and once
+   without each of its items. The result is *confirmed* only if every run
+   agrees; a flaky command gives an unconfirmed result, never a false cause.
+6. **Alternatives.** One more run with every *other* candidate tells you
+   whether the project could also pass with different files (an OR dependency).
 
-Each experiment uses its own independent clone, and results are cached by the
-set of restored paths.
+The set found is **1-minimal**: every item in it is necessary. It is one
+sufficient set, not necessarily the smallest possible one, and the report
+says so. Suggested fixes are hints derived from the kind and name of each
+item, not verified diagnoses.
 
-## Secret protection
+Each experiment runs in a checkout made from a private bare copy of the
+repository (an independent clone, or a linked worktree with `--layout worktree`).
+A checkout is reset and reused between experiments when it is safe, which on
+Django cut a 24-experiment analysis from 240 s to 42-57 s; results can be cached
+across runs with `--cache-dir`.
 
-Paths whose name matches a known secret pattern (`.env`, `.env.*`, `*.pem`,
-`*.key`, `id_rsa*`, `.npmrc`, `.pypirc`, `credentials.json`, `secrets.*`,
-`*.tfvars`, `.aws/`, `.ssh/`, ...) are never copied into clones, including when
-they sit inside an ignored directory. Templates such as `.env.example` are not
-treated as secrets. The report lists withheld paths by name only, never their
-content. Pass `--allow-secrets` to include them.
+## Safety
 
-Reports include the last lines of each run's output. If your command prints
-sensitive values, review reports before sharing them.
+- **Your repository is not modified.** The baseline runs in a copy; the
+  working tree, index, refs, configuration and hooks of your repository are
+  only read. Checkouts and the cache must live outside the repository. The
+  test suite checks that a repository is byte-for-byte unchanged after an
+  analysis. `--baseline-in-place` is the only opt-in exception. The private
+  copy has no remote, so a `git push` run by your command cannot reach your
+  repository.
+- **Checkout reuse.** A checkout is reset (`git clean -ffdx`, `git reset --hard`)
+  and reused only if the run left no link, junction or read-only entry in it,
+  nothing in a submodule path, and the same HEAD, branch, refs, configuration,
+  hooks, shallow boundary and index flags. Otherwise it is deleted; if the
+  command changed state shared with the private copy (a push, or refs of a
+  linked worktree), that copy is rebuilt. Tools that cache by absolute path
+  outside the repository see the same path in successive experiments; use
+  `--fresh-checkouts` if that matters.
+- **Work directory.** Each analysis creates its own new directory (inside
+  `--workdir` when given) and removes only that directory.
+- **Links.** Symlinks and Windows junctions are recreated only when they
+  point inside the repository (`--allow-external-links` to change this).
+  CloneParity never writes through a link, and a checkout that the command
+  filled with links is deleted rather than reused.
+- **Secrets.** Files such as `.env`, `*.pem`, `id_rsa`, `.npmrc`,
+  `credentials.json`, `*.tfvars` and any file whose content contains a private
+  key, cloud or API token, credentials in a URL or a `password = ...`
+  assignment are never copied, whatever their name. Environment variables
+  appear in reports by name only; the values of variables named like
+  `*TOKEN*`, `*SECRET*` or `*PASSWORD*` and any detected token are redacted
+  from command output. Your home directory is shown as `~`. Use `--allow-secret GLOB` for a fixture that only looks like a secret.
+- **Processes.** Each run has a timeout (`--timeout`); on timeout or Ctrl+C
+  the whole process tree is killed and temporary checkouts are deleted.
+
+**What is not isolated.** CloneParity is not a sandbox. Your command runs as
+you, with your network access, your home directory, your installed tools and
+any absolute path it chooses to use. A command that writes to `~/.cache` or
+to an absolute path in your repository can still do so. Review commands as you
+would before running them yourself, and use a container or a CI runner for
+untrusted code. Reports contain the last lines of each run's output, with
+detected secrets redacted; review a report before sharing it if your command
+prints sensitive data (`--no-output` leaves output out).
 
 ## Limitations
 
-- Clones contain committed `HEAD` only. Uncommitted changes and untracked,
-  non-ignored files are reported as a warning because every clone lacks them.
-- The baseline runs in your real working tree, with whatever side effects your
-  command has. Use `--skip-baseline` to avoid it.
-- Flaky commands can mislead the reduction; verification flags such cases.
-- Dependencies outside the repository (global tools, environment variables,
-  files in your home directory) are out of scope.
-
-## Demo
-
-`python examples/demo.py` builds a repository with three ignored files, of which
-only two are needed, and runs the full analysis. The latest output is in
-[docs/demo-report.md](docs/demo-report.md).
+- Dependencies outside the repository (global tools, files in your home
+  directory, services) are out of scope, except environment variables.
+- Large untracked directories such as `.venv` or `node_modules` are candidates
+  and copied as a whole. Exclude them (`--exclude .venv`) and install
+  dependencies with `--setup` instead when that is how your project builds.
+- Submodule contents are not restored.
+- Each experiment runs your command once (`--repeat` to run it more). The
+  analyses in [docs/VALIDATION.md](docs/VALIDATION.md) took 13 to 24
+  experiments; plan for a multiple of your command's duration.
 
 ## Development
 
 ```bash
 python -m unittest discover -s tests -v
-python examples/demo.py
+python examples/demo.py --out docs   # regenerates docs/demo-report.{md,json,html}
 ```
 
-CI runs the tests and the demo on Linux, macOS and Windows with Python 3.9 and
-3.13.
-
-## Roadmap
-
-- MCP server so coding agents can check clone parity before opening a PR
-- Rust implementation for large repositories
-- Detection of dependencies outside the repository (environment variables, home directory files)
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ## License
 

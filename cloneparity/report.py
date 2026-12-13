@@ -1,83 +1,211 @@
-"""JSON and Markdown reports."""
+"""JSON, Markdown and self-contained HTML reports.
+
+Every report goes through ``to_dict``, which redacts secret-looking values
+and replaces the home directory with ``~``: no other code path writes them.
+"""
 
 from __future__ import annotations
 
+import html
 import json
+import os
 from dataclasses import asdict
+from pathlib import Path
 
-from .engine import BASELINE_FAILED, BROKEN, INCONCLUSIVE, PARITY, Result
+from .engine import BASELINE_FAILED, BROKEN, INCONCLUSIVE, INTERRUPTED, PARITY, Result
+from .secretscan import redact, secret_env_values
 
 TITLES = {
     PARITY: "Parity OK",
     BROKEN: "Fresh clone is broken",
     INCONCLUSIVE: "Inconclusive",
     BASELINE_FAILED: "Baseline fails",
+    INTERRUPTED: "Interrupted",
 }
 
 
-def to_dict(result: Result) -> dict:
+def _home_variants() -> list[str]:
+    home = str(Path.home())
+    variants = {home, home.replace("\\", "/")}
+    return sorted((v for v in variants if len(v) > 3), key=len, reverse=True)
+
+
+def _sanitize(value, secrets, homes, include_output):
+    if isinstance(value, dict):
+        return {k: _sanitize(v, secrets, homes, include_output) for k, v in value.items()
+                if include_output or k != "output_tail"}
+    if isinstance(value, list):
+        return [_sanitize(v, secrets, homes, include_output) for v in value]
+    if isinstance(value, str):
+        text = redact(value, secrets)
+        for home in homes:
+            text = text.replace(home, "~")
+        return text
+    return value
+
+
+def to_dict(result: Result, include_output: bool = True) -> dict:
     data = asdict(result)
     data["tool"] = "cloneparity"
     data["exit_code"] = result.exit_code
-    return data
+    return _sanitize(data, secret_env_values(), _home_variants(), include_output)
 
 
-def to_json(result: Result) -> str:
-    return json.dumps(to_dict(result), indent=2, ensure_ascii=False)
+def to_json(result: Result, include_output: bool = True) -> str:
+    return json.dumps(to_dict(result, include_output), indent=2, ensure_ascii=False)
 
 
 def _cmd(command) -> str:
+    if command is None:
+        return ""
     return command if isinstance(command, str) else " ".join(command)
 
 
-def to_markdown(result: Result) -> str:
+def _verdict(e: dict) -> str:
+    if e["passed"]:
+        return "pass"
+    if e["timed_out"]:
+        return "timeout"
+    if e["error"]:
+        return "error"
+    return "setup failed" if e["phase"] == "setup" else "fail"
+
+
+def _md(text: str) -> str:
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def to_markdown(result: Result, include_output: bool = True) -> str:
+    d = to_dict(result, include_output)
     lines = [
-        f"# CloneParity report: {TITLES[result.status]}",
+        f"# CloneParity: {TITLES[d['status']]}",
         "",
-        f"- **Repository:** `{result.repo}`",
-        f"- **Commit:** `{result.commit}`",
-        f"- **Command:** `{_cmd(result.command)}`",
-        f"- **Status:** `{result.status}` (exit code {result.exit_code})",
-        f"- **Experiments:** {len(result.experiments)}",
-        f"- **CloneParity:** {result.version}",
+        f"- **Repository:** `{d['repo']}` at `{d['commit'][:12]}`",
+        f"- **Command:** `{_cmd(d['command'])}`" + (f" (setup: `{_cmd(d['setup'])}`)" if d["setup"] else ""),
+        f"- **Status:** `{d['status']}` (exit code {d['exit_code']}), "
+        f"{len(d['experiments'])} experiments, {d['duration']:.1f} s",
+        f"- **Environment:** CloneParity {d['version']}, Python {d['environment'].get('python', '?')}, "
+        f"{d['environment'].get('git', 'git ?')}, {d['environment'].get('platform', '?')}, "
+        f"layout `{d['environment'].get('layout', '?')}`",
         "",
-        result.message,
-        "",
-    ]
-    if result.causes:
-        lines += ["## Required ignored paths", ""]
-        lines += [f"- `{c}`" for c in result.causes]
-        lines += [
-            "",
-            f"Verification: **{'confirmed' if result.confirmed else 'not reproducible'}**.",
-            "",
-            "Each of these paths exists only in your working tree. Commit it, generate it in a "
-            "setup step, or document it (for example with a `.example` template).",
-            "",
-        ]
-    if result.warnings:
-        lines += ["## Warnings", ""] + [f"- {w}" for w in result.warnings] + [""]
-    lines += [
-        "## Candidates",
-        "",
-        f"- Tested ignored paths: {len(result.candidates)}",
-        f"- Protected secrets (never copied): {len(result.skipped_secrets)}",
-        f"- Excluded caches: {len(result.excluded)}",
+        d["message"],
         "",
     ]
-    if result.skipped_secrets:
-        lines += [f"  - secret: `{s}`" for s in result.skipped_secrets] + [""]
-    lines += [
-        "## Experiments",
-        "",
-        "| # | Experiment | Files | Result | Exit | Time (s) |",
-        "|---|------------|------:|--------|-----:|---------:|",
-    ]
-    for e in result.experiments:
-        verdict = "pass" if e.passed else ("timeout" if e.timed_out else "fail")
-        code = "" if e.returncode is None else str(e.returncode)
-        lines.append(
-            f"| {e.id} | {e.label} | {len(e.included)} | {verdict} | {code} | {e.duration:.2f} |"
-        )
+    if d["causes"]:
+        lines += ["## Required local items", "",
+                  "| Kind | Item | Suggested fix |", "|------|------|---------------|"]
+        lines += [f"| {c['kind']} | `{_md(c['path'])}` | {_md(c['recommendation'])} |" for c in d["causes"]]
+        lines += ["", f"- **Verification:** {'confirmed' if d['confirmed'] else 'NOT confirmed (flaky?)'}",
+                  f"- **Minimality:** {d['minimality']}"]
+        if d["alternative"] is not None:
+            lines.append("- **Alternative sources:** " + (
+                "yes, the other candidates also make it pass (OR dependency)" if d["alternative"]
+                else "none: the other candidates alone do not make it pass"))
+        lines += ["", "Suggested fixes are hints based on the item's kind and name, not verified diagnoses.", ""]
+    if d["warnings"]:
+        lines += ["## Warnings", ""] + [f"- {w}" for w in d["warnings"]] + [""]
+    kinds: dict[str, int] = {}
+    for c in d["candidates"]:
+        kinds[c["kind"]] = kinds.get(c["kind"], 0) + 1
+    lines += ["## Local state", "",
+              "- Candidates: " + (", ".join(f"{n} {k}" for k, n in sorted(kinds.items())) or "none"),
+              f"- Withheld as secrets (never copied): {len(d['withheld'])}",
+              f"- Links pointing outside the repository (not copied): {len(d['external_links'])}",
+              f"- Unreadable: {len(d['unreadable'])}",
+              f"- Excluded caches: {len(d['excluded'])}", ""]
+    for rel, reason in d["withheld"].items():
+        lines.append(f"  - withheld `{rel}`: {reason}")
+    for rel in d["external_links"]:
+        lines.append(f"  - external link `{rel}`")
+    for rel, err in d["unreadable"].items():
+        lines.append(f"  - unreadable `{rel}`: {err}")
+    lines += ["", "## Experiments", "",
+              "| # | Experiment | Items | Result | Exit | Time (s) |",
+              "|---|------------|------:|--------|-----:|---------:|"]
+    for e in d["experiments"]:
+        code = "" if e["returncode"] is None else str(e["returncode"])
+        dur = "cached" if e["cached"] else f"{e['duration']:.2f}"
+        lines.append(f"| {e['id']} | {_md(e['label'])} | {len(e['included'])} | {_verdict(e)} | {code} | {dur} |")
     lines.append("")
     return "\n".join(lines)
+
+
+_CSS = """
+body{font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;max-width:980px;margin:2rem auto;padding:0 1rem;color:#1b1f24}
+h1{font-size:1.5rem}h2{font-size:1.15rem;margin-top:2rem;border-bottom:1px solid #d0d7de;padding-bottom:.3rem}
+code{font:13px ui-monospace,Consolas,monospace;background:#f3f4f6;padding:.1rem .3rem;border-radius:4px}
+table{border-collapse:collapse;width:100%;font-size:14px}th,td{border:1px solid #d0d7de;padding:.35rem .5rem;text-align:left;vertical-align:top}
+th{background:#f6f8fa}.badge{display:inline-block;padding:.15rem .6rem;border-radius:999px;font-weight:600}
+.parity{background:#dafbe1;color:#116329}.broken{background:#ffebe9;color:#a40e26}.inconclusive,.interrupted{background:#fff8c5;color:#7d4e00}
+.baseline_failed{background:#eaeef2;color:#424a53}.pass{color:#116329}.fail{color:#a40e26}
+details pre{white-space:pre-wrap;background:#f6f8fa;padding:.5rem;border-radius:6px;font-size:12px}
+@media (prefers-color-scheme:dark){body{background:#0d1117;color:#e6edf3}code,th,details pre{background:#161b22}th,td{border-color:#30363d}}
+"""
+
+
+def to_html(result: Result, include_output: bool = True) -> str:
+    d = to_dict(result, include_output)
+    e = html.escape
+    out = ["<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>",
+           "<meta name='viewport' content='width=device-width,initial-scale=1'>",
+           f"<title>CloneParity: {e(TITLES[d['status']])}</title><style>{_CSS}</style></head><body>",
+           f"<h1>CloneParity <span class='badge {e(d['status'])}'>{e(TITLES[d['status']])}</span></h1>",
+           f"<p>{e(d['message'])}</p><table>",
+           f"<tr><th>Repository</th><td><code>{e(d['repo'])}</code> at <code>{e(d['commit'][:12])}</code></td></tr>",
+           f"<tr><th>Command</th><td><code>{e(_cmd(d['command']))}</code></td></tr>"]
+    if d["setup"]:
+        out.append(f"<tr><th>Setup</th><td><code>{e(_cmd(d['setup']))}</code></td></tr>")
+    env = d["environment"]
+    out.append(f"<tr><th>Run</th><td>exit code {d['exit_code']}, {len(d['experiments'])} experiments, "
+               f"{d['duration']:.1f} s; CloneParity {e(d['version'])}, Python {e(env.get('python', '?'))}, "
+               f"{e(env.get('git', '?'))}, {e(env.get('platform', '?'))}</td></tr></table>")
+    if d["causes"]:
+        out.append("<h2>Required local items</h2><table><tr><th>Kind</th><th>Item</th><th>Suggested fix</th></tr>")
+        for c in d["causes"]:
+            out.append(f"<tr><td>{e(c['kind'])}</td><td><code>{e(c['path'])}</code></td><td>{e(c['recommendation'])}</td></tr>")
+        out.append("</table>")
+        out.append(f"<p><b>Verification:</b> {'confirmed' if d['confirmed'] else 'NOT confirmed (flaky?)'}. "
+                   f"<b>Minimality:</b> {e(d['minimality'])}</p>")
+        if d["alternative"] is not None:
+            out.append("<p><b>Alternative sources:</b> " + (
+                "yes, the other candidates also make it pass (OR dependency)." if d["alternative"]
+                else "none found.") + "</p>")
+        out.append("<p><i>Suggested fixes are hints based on the item's kind and name, not verified diagnoses.</i></p>")
+    if d["warnings"]:
+        out.append("<h2>Warnings</h2><ul>" + "".join(f"<li>{e(w)}</li>" for w in d["warnings"]) + "</ul>")
+    out.append("<h2>Not copied</h2><ul>")
+    for rel, reason in d["withheld"].items():
+        out.append(f"<li>withheld <code>{e(rel)}</code>: {e(reason)}</li>")
+    for rel in d["external_links"]:
+        out.append(f"<li>external link <code>{e(rel)}</code></li>")
+    for rel, err in d["unreadable"].items():
+        out.append(f"<li>unreadable <code>{e(rel)}</code>: {e(err)}</li>")
+    out.append(f"<li>{len(d['excluded'])} excluded cache path(s)</li></ul>")
+    out.append("<h2>Experiments</h2><table><tr><th>#</th><th>Experiment</th><th>Items</th>"
+               "<th>Result</th><th>Exit</th><th>Time (s)</th></tr>")
+    for x in d["experiments"]:
+        verdict = _verdict(x)
+        cls = "pass" if x["passed"] else "fail"
+        items = "".join(f"<br><code>{e(i)}</code>" for i in x["included"][:20])
+        if len(x["included"]) > 20:
+            items += f"<br>... {len(x['included']) - 20} more"
+        tail = x.get("output_tail") or ""
+        detail = f"<details><summary>output</summary><pre>{e(tail)}</pre></details>" if tail else ""
+        code = "" if x["returncode"] is None else x["returncode"]
+        dur = "cached" if x["cached"] else f"{x['duration']:.2f}"
+        out.append(f"<tr><td>{x['id']}</td><td>{e(x['label'])}{detail}</td><td>{len(x['included'])}{items}</td>"
+                   f"<td class='{cls}'>{e(verdict)}</td><td>{code}</td><td>{dur}</td></tr>")
+    out.append("</table></body></html>\n")
+    return "\n".join(out)
+
+
+def write_reports(result: Result, json_path=None, markdown_path=None, html_path=None,
+                  include_output: bool = True) -> None:
+    for path, render in ((json_path, lambda: to_json(result, include_output) + "\n"),
+                         (markdown_path, lambda: to_markdown(result, include_output)),
+                         (html_path, lambda: to_html(result, include_output))):
+        if path:
+            target = Path(path)
+            if target.parent and not target.parent.exists():
+                os.makedirs(target.parent, exist_ok=True)
+            target.write_text(render(), encoding="utf-8")

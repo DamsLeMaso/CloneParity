@@ -1,0 +1,112 @@
+name: CloneParity
+description: Check that a command works from a fresh checkout, and find the exact local files and settings it secretly depends on.
+author: DamsLeMaso
+branding:
+  icon: copy
+  color: blue
+
+inputs:
+  command:
+    description: Command to check, run by the shell from the root of a fresh checkout (for example "npm test").
+    required: true
+  setup:
+    description: Optional command run before `command` in every fresh checkout (for example "npm ci").
+    required: false
+    default: ""
+  working-directory:
+    description: Repository to analyze.
+    required: false
+    default: "."
+  args:
+    description: Extra CloneParity options, split on spaces (for example "--timeout 300 --env API_URL").
+    required: false
+    default: ""
+  python:
+    description: Python interpreter to use (3.9 or later). Defaults to python3, or python on Windows.
+    required: false
+    default: ""
+  fail-on:
+    description: "Which outcomes fail the step: broken (default; broken and baseline failures), inconclusive (also inconclusive results) or never."
+    required: false
+    default: broken
+  upload-report:
+    description: Upload the JSON, Markdown and HTML reports as a workflow artifact.
+    required: false
+    default: "true"
+  artifact-name:
+    description: Name of the uploaded artifact.
+    required: false
+    default: cloneparity-report
+
+outputs:
+  status:
+    description: parity, broken, inconclusive, baseline_failed, interrupted or error.
+    value: ${{ steps.run.outputs.status }}
+  exit-code:
+    description: CloneParity exit code (0 parity, 1 broken, 2 inconclusive, 3 baseline failed, 4 usage or git error).
+    value: ${{ steps.run.outputs.exit-code }}
+  report-dir:
+    description: Directory holding cloneparity.json, cloneparity.md and cloneparity.html.
+    value: ${{ steps.run.outputs.report-dir }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CP_COMMAND: ${{ inputs.command }}
+        CP_SETUP: ${{ inputs.setup }}
+        CP_ARGS: ${{ inputs.args }}
+        CP_PYTHON: ${{ inputs.python }}
+        CP_FAIL_ON: ${{ inputs.fail-on }}
+        CP_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -u
+        py="$CP_PYTHON"
+        if [ -z "$py" ]; then
+          if [ "$RUNNER_OS" = "Windows" ]; then py=python; else py=python3; fi
+        fi
+        out="$RUNNER_TEMP/cloneparity-report"
+        mkdir -p "$out"
+        opts=(check --json "$out/cloneparity.json" --markdown "$out/cloneparity.md" --html "$out/cloneparity.html")
+        if [ -n "$CP_SETUP" ]; then opts+=(--setup "$CP_SETUP"); fi
+        # Word splitting of the extra options is intended.
+        # shellcheck disable=SC2206
+        extra=($CP_ARGS)
+        set +e
+        PYTHONPATH="$CP_ACTION_PATH" "$py" -m cloneparity "${opts[@]}" ${extra[@]+"${extra[@]}"} -- "$CP_COMMAND"
+        code=$?
+        set -e
+        case $code in
+          0) status=parity ;; 1) status=broken ;; 2) status=inconclusive ;;
+          3) status=baseline_failed ;; 130) status=interrupted ;; *) status=error ;;
+        esac
+        echo "status=$status" >> "$GITHUB_OUTPUT"
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        echo "report-dir=$out" >> "$GITHUB_OUTPUT"
+        if [ -f "$out/cloneparity.md" ]; then cat "$out/cloneparity.md" >> "$GITHUB_STEP_SUMMARY"; fi
+        fail=0
+        case "$CP_FAIL_ON:$code" in
+          never:*) fail=0 ;;
+          *:0) fail=0 ;;
+          inconclusive:*) fail=1 ;;
+          *:2) fail=0; echo "::warning title=CloneParity::Inconclusive result (see the job summary)" ;;
+          *) fail=1 ;;
+        esac
+        if [ "$fail" = 1 ]; then
+          echo "::error title=CloneParity::$status (exit code $code), see the job summary"
+          echo "fail=1" >> "$GITHUB_OUTPUT"
+        fi
+
+    - if: always() && inputs.upload-report == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.run.outputs.report-dir }}
+        if-no-files-found: ignore
+
+    - if: always() && steps.run.outputs.fail == '1'
+      shell: bash
+      run: exit 1

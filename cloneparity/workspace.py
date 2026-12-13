@@ -1,0 +1,199 @@
+"""Safe transfer of working-tree state into a disposable checkout.
+
+Rules enforced here:
+- only paths inside the repository are read, only paths inside the
+  checkout are written;
+- a path is never written through a symlink or junction;
+- symlinks are recreated only when they are relative and stay inside the
+  repository; other links and Windows junctions are reported, not copied;
+- secret-looking files are withheld (see secretscan);
+- unreadable or locked files are reported, not fatal.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
+from pathlib import Path, PurePosixPath
+from typing import Sequence
+
+from .gitutil import remove_tree
+from .secretscan import SecretGuard
+
+_REPARSE_POINT = 0x400
+
+
+def is_junction(path: str | os.PathLike) -> bool:
+    if hasattr(os.path, "isjunction"):
+        return os.path.isjunction(path)
+    if os.name != "nt":  # pragma: no cover
+        return False
+    try:  # pragma: no cover - Python < 3.12 on Windows
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return bool(getattr(st, "st_file_attributes", 0) & _REPARSE_POINT) and not os.path.islink(path)
+
+
+def is_link(path: str | os.PathLike) -> bool:
+    return os.path.islink(path) or is_junction(path)
+
+
+def matches(path: str, patterns: Sequence[str]) -> bool:
+    clean = path.rstrip("/")
+    parts = clean.split("/")
+    for pattern in patterns:
+        pattern = pattern.rstrip("/")
+        if fnmatchcase(clean, pattern) or any(fnmatchcase(part, pattern) for part in parts):
+            return True
+    return False
+
+
+def safe_rel(rel: str) -> str:
+    """Validate a repository-relative POSIX path; raise ValueError otherwise."""
+    p = PurePosixPath(rel)
+    if (not rel or p.is_absolute() or ".." in p.parts or rel.startswith(("/", "\\"))
+            or ":" in p.parts[0] or "\\" in rel):
+        raise ValueError(f"unsafe path: {rel!r}")
+    return p.as_posix()
+
+
+def _within(path: Path, root: Path) -> bool:
+    try:
+        common = os.path.commonpath([os.path.normcase(str(path)), os.path.normcase(str(root))])
+    except ValueError:
+        return False
+    return common == os.path.normcase(str(root))
+
+
+@dataclass
+class TransferLog:
+    withheld: dict = field(default_factory=dict)        # rel -> reason
+    external_links: set = field(default_factory=set)
+    unreadable: dict = field(default_factory=dict)      # rel -> error
+    unsafe: set = field(default_factory=set)
+
+    def merge(self, other: "TransferLog") -> None:
+        self.withheld.update(other.withheld)
+        self.external_links |= other.external_links
+        self.unreadable.update(other.unreadable)
+        self.unsafe |= other.unsafe
+
+
+class Transfer:
+    def __init__(self, repo: Path, guard: SecretGuard, excludes: Sequence[str],
+                 allow_external_links: bool = False):
+        self.repo = repo.resolve()
+        self.guard = guard
+        self.excludes = list(excludes)
+        self.allow_external_links = allow_external_links
+
+    # ------------------------------------------------------------ helpers
+    def _dest(self, root: Path, rel: str, log: TransferLog) -> Path | None:
+        """Destination for ``rel`` under ``root``, or None if writing there
+        would go through a link or outside ``root``."""
+        try:
+            rel = safe_rel(rel)
+        except ValueError:
+            log.unsafe.add(rel)
+            return None
+        dest = root.joinpath(*rel.split("/"))
+        current = root
+        for part in rel.split("/")[:-1]:
+            current = current / part
+            if is_link(current) or (current.exists() and not current.is_dir()):
+                log.unsafe.add(rel)
+                return None
+        if not _within(Path(os.path.abspath(dest)), root):
+            log.unsafe.add(rel)
+            return None
+        return dest
+
+    def _clear(self, dest: Path) -> None:
+        if is_link(dest) or dest.is_file():
+            os.unlink(dest)
+        elif dest.is_dir():
+            remove_tree(dest)
+
+    def link_status(self, src: Path) -> str:
+        """'internal' for a relative link that stays inside the repository,
+        'external' for any other link or junction, '' for a regular entry."""
+        if is_junction(src):
+            return "external"
+        if not os.path.islink(src):
+            return ""
+        target = os.readlink(src)
+        if os.path.isabs(target) or target.startswith(("\\", "/")):
+            return "external"
+        resolved = Path(os.path.abspath(os.path.join(os.path.dirname(src), target)))
+        return "internal" if _within(resolved, self.repo) else "external"
+
+    # ---------------------------------------------------------- operations
+    def copy(self, rel: str, root: Path, log: TransferLog) -> None:
+        """Copy working-tree path ``rel`` (file, link or directory) into ``root``."""
+        dest = self._dest(root, rel, log)
+        if dest is None:
+            return
+        src = self.repo.joinpath(*rel.split("/"))
+        if not os.path.lexists(src):
+            return
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        self._copy_entry(src, dest, rel, log)
+
+    def delete(self, rel: str, root: Path, log: TransferLog) -> None:
+        dest = self._dest(root, rel, log)
+        if dest is not None and os.path.lexists(dest):
+            self._clear(dest)
+
+    def _copy_entry(self, src: Path, dest: Path, rel: str, log: TransferLog) -> None:
+        if matches(rel, self.excludes):
+            return
+        link = self.link_status(src)
+        if link:
+            if link == "external" and not (self.allow_external_links and os.path.islink(src)):
+                log.external_links.add(rel)
+                return
+            if os.path.lexists(dest):
+                self._clear(dest)
+            try:
+                os.symlink(os.readlink(src), dest, target_is_directory=os.path.isdir(src))
+            except OSError as exc:
+                log.unreadable[rel] = f"cannot recreate link: {exc.strerror or exc}"
+            return
+        try:
+            mode = os.lstat(src).st_mode
+        except OSError as exc:
+            log.unreadable[rel] = exc.strerror or str(exc)
+            return
+        if stat.S_ISDIR(mode):
+            reason = self.guard.reason(rel)
+            if reason:
+                log.withheld[rel] = reason
+                return
+            if os.path.lexists(dest) and not dest.is_dir():
+                self._clear(dest)
+            dest.mkdir(exist_ok=True)
+            try:
+                names = sorted(os.listdir(src))
+            except OSError as exc:
+                log.unreadable[rel] = exc.strerror or str(exc)
+                return
+            for name in names:
+                self._copy_entry(src / name, dest / name, f"{rel}/{name}", log)
+            return
+        if not stat.S_ISREG(mode):
+            log.unreadable[rel] = "special file (fifo, socket or device)"
+            return
+        reason = self.guard.reason(rel, src)
+        if reason:
+            log.withheld[rel] = reason
+            return
+        if os.path.lexists(dest):
+            self._clear(dest)  # never write through a link present in the checkout
+        try:
+            shutil.copy2(src, dest, follow_symlinks=False)
+        except OSError as exc:
+            log.unreadable[rel] = exc.strerror or str(exc)

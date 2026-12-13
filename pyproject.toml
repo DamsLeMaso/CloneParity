@@ -1,19 +1,29 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "cloneparity"
-version = "0.1.0"
-description = "Your project works. But does a fresh clone? Finds the git-ignored local files your tests silently depend on."
+version = "1.0.0"
+description = "Your project works. But does a fresh clone? Finds the minimal, verified set of local files and settings your build or tests silently depend on."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.9"
 dependencies = []
-keywords = ["git", "reproducibility", "testing", "delta-debugging", "ci"]
+keywords = ["git", "reproducibility", "testing", "delta-debugging", "ci", "mcp", "gitignore"]
 classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Operating System :: OS Independent",
     "Topic :: Software Development :: Testing",
     "Topic :: Software Development :: Version Control :: Git",
@@ -24,6 +34,9 @@ cloneparity = "cloneparity.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/DamsLeMaso/CloneParity"
+Documentation = "https://github.com/DamsLeMaso/CloneParity#readme"
+Issues = "https://github.com/DamsLeMaso/CloneParity/issues"
+Changelog = "https://github.com/DamsLeMaso/CloneParity/blob/main/CHANGELOG.md"
 
 [tool.setuptools]
 packages = ["cloneparity"]

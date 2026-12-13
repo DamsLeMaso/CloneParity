@@ -1,41 +1,49 @@
-# CloneParity report: Fresh clone is broken
+# CloneParity: Fresh clone is broken
 
-- **Repository:** `<tmp>/demo-project`
-- **Commit:** `2453ae80e92db4431d6639e3961b1c7f3266e998`
-- **Command:** `python run_tests.py`
-- **Status:** `broken` (exit code 1)
-- **Experiments:** 11
-- **CloneParity:** 0.1.0
+- **Repository:** `<tmp>/demo-project` at `71044bed95c6`
+- **Command:** `python -B run_tests.py`
+- **Status:** `broken` (exit code 1), 13 experiments, 7.5 s
+- **Environment:** CloneParity 1.0.0, Python 3.13.15, git version 2.55.0.windows.3, Windows-11, layout `clone`
 
-A fresh clone fails. 2 ignored path(s) are required to make it pass; result confirmed.
+A fresh checkout fails. Restoring 2 local item(s) makes it pass. Verified: the set passes on its own and every item is necessary.
 
-## Required ignored paths
+## Required local items
 
-- `local/a.txt`
-- `local/b.txt`
+| Kind | Item | Suggested fix |
+|------|------|---------------|
+| ignored | `fixtures/users.json` | Test data is ignored by a `.gitignore` rule: commit it, e.g. add `!fixtures/users.json` after the matching rule (check with `git check-ignore -v`). |
+| untracked | `testutil.py` | Commit it (`git add testutil.py`) if it belongs to the project, or generate it in a setup step. |
 
-Verification: **confirmed**.
+- **Verification:** confirmed
+- **Minimality:** 1-minimal: removing any single item makes the command fail. It is one sufficient set, not necessarily the smallest possible one.
+- **Alternative sources:** none: the other candidates alone do not make it pass
 
-Each of these paths exists only in your working tree. Commit it, generate it in a setup step, or document it (for example with a `.example` template).
+Suggested fixes are hints based on the item's kind and name, not verified diagnoses.
 
-## Candidates
+## Local state
 
-- Tested ignored paths: 1
-- Protected secrets (never copied): 0
+- Candidates: 2 ignored, 1 untracked
+- Withheld as secrets (never copied): 1
+- Links pointing outside the repository (not copied): 0
+- Unreadable: 0
 - Excluded caches: 0
+
+  - withheld `.env`: secret file name
 
 ## Experiments
 
-| # | Experiment | Files | Result | Exit | Time (s) |
+| # | Experiment | Items | Result | Exit | Time (s) |
 |---|------------|------:|--------|-----:|---------:|
-| 1 | baseline (original working tree) | 0 | pass | 0 | 0.07 |
-| 2 | fresh clone, no ignored files | 0 | fail | 1 | 0.05 |
-| 3 | fresh clone + all ignored candidates | 1 | pass | 0 | 0.05 |
-| 4 | refine directory | 3 | pass | 0 | 0.06 |
-| 5 | refine directory | 2 | pass | 0 | 0.06 |
-| 6 | refine directory | 1 | fail | 1 | 0.05 |
-| 7 | refine directory | 1 | fail | 1 | 0.05 |
-| 8 | verify minimal set (run 1) | 2 | pass | 0 | 0.06 |
-| 9 | verify minimal set (run 2) | 2 | pass | 0 | 0.05 |
-| 10 | verify necessity of local/a.txt | 1 | fail | 1 | 0.05 |
-| 11 | verify necessity of local/b.txt | 1 | fail | 1 | 0.08 |
+| 1 | baseline: checkout + all local state | 3 | pass | 0 | 0.09 |
+| 2 | fresh checkout, no local state | 0 | fail | 1 | 0.07 |
+| 3 | reduce | 2 | fail | 1 | 0.07 |
+| 4 | reduce | 1 | fail | 1 | 0.07 |
+| 5 | reduce | 1 | fail | 1 | 0.07 |
+| 6 | reduce | 1 | fail | 1 | 0.07 |
+| 7 | reduce | 2 | pass | 0 | 0.08 |
+| 8 | refine fixtures/ | 3 | fail | 1 | 0.07 |
+| 9 | refine fixtures/ | 2 | pass | 0 | 0.08 |
+| 10 | verify: required set alone (run 1) | 2 | pass | 0 | 0.08 |
+| 11 | verify: required set alone (run 2) | 2 | pass | 0 | 0.08 |
+| 12 | verify: without ignored:fixtures/users.json | 1 | fail | 1 | 0.08 |
+| 13 | verify: without untracked:testutil.py | 1 | fail | 1 | 0.09 |
