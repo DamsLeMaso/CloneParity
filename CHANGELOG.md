@@ -65,6 +65,9 @@ the working tree (use `--baseline-in-place`), and report fields changed.
   first macOS and Windows CI run
 - Release workflow: PyPI trusted publishing and MCP Registry publication
   (`server.json`) from a published GitHub release, with no stored token
+- Known limit: on Windows with Python 3.9, Ctrl+Break is handled only once
+  the running command ends (exit code 130 is kept); CI covers Windows with
+  Python 3.10 as well
 - Robustness: a verified `broken` result is kept when the budget runs out
   during the alternatives check; a report or `.worktreeinclude` that cannot
   be written exits 4, not 1; an already-ignored `SIGHUP` (`nohup`) stays

@@ -72,6 +72,11 @@ It runs from the root of each checkout with `CLONEPARITY=1` set.
 | 4 | usage, Git or output error (a report or `.worktreeinclude` that cannot be written) |
 | 130 | `interrupted` |
 
+Ctrl+C, Ctrl+Break, `SIGTERM` and `SIGHUP` stop the running command and end
+with 130. Known limit: on Windows with Python 3.9, Ctrl+Break is only handled
+once the running command ends (seen in CI: 58 s for a 60 s command); the exit
+code is still 130. Python 3.10 and later handle it at once.
+
 ## JSON report
 
 Top-level fields: `tool`, `version`, `status`, `exit_code`, `message`,
