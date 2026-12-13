@@ -8,9 +8,9 @@ environment variables the command depends on, confirms them by rerunning it,
 and suggests a fix. It also finds the leftovers that make a command fail
 locally when a fresh clone passes.
 
-![cloneparity check on the demo project: progress log, then the two required files and their fixes](docs/demo.svg)
+![cloneparity check on the demo project: progress log, then the two required files and their fixes](https://raw.githubusercontent.com/DamsLeMaso/CloneParity/main/docs/demo.svg)
 
-A real run on [examples/demo.py](examples/demo.py)'s project
+A real run on [examples/demo.py](https://github.com/DamsLeMaso/CloneParity/blob/main/examples/demo.py)'s project
 (`python examples/demo_svg.py` regenerates the image). The other local items,
 `fixtures/orders.json`, `fixtures/cache/` and `build/out.log`, were tested and
 left out; `.env` was withheld as a secret and never copied.
@@ -31,10 +31,10 @@ lacks a file. It is also easy for an agent, or you, to conclude "tests pass"
 after running them in a working tree full of uncommitted state.
 
 CloneParity answers that question with one command and a report an agent can
-read. It ships with an [MCP server](docs/MCP.md), an
-[Agent Skill](skills/cloneparity/SKILL.md) and an
-[AGENTS.md snippet](docs/AGENTS.md). It also writes the
-[`.worktreeinclude`](docs/AGENTS.md#worktreeinclude) lines that Claude Code,
+read. It ships with an [MCP server](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/MCP.md), an
+[Agent Skill](https://github.com/DamsLeMaso/CloneParity/blob/main/skills/cloneparity/SKILL.md) and an
+[AGENTS.md snippet](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/AGENTS.md). It also writes the
+[`.worktreeinclude`](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/AGENTS.md#worktreeinclude) lines that Claude Code,
 the Codex app and Conductor read to copy ignored files into new worktrees.
 
 ## Install
@@ -66,7 +66,7 @@ cloneparity list                                    # what a fresh clone lacks; 
 ```
 
 A single argument after `--` is run by the shell (`cloneparity check -- "make test && make lint"`).
-Reports: `--markdown`, `--json`, `--html`. All options: [docs/CLI.md](docs/CLI.md).
+Reports: `--markdown`, `--json`, `--html`. All options: [docs/CLI.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/CLI.md).
 
 | Exit code | Status | Meaning |
 |---:|---|---|
@@ -142,14 +142,14 @@ It also warns about things that would still break after copying:
   provided, and nothing else. The 7 scripted cases also add decoys (an
   untracked note, an untracked folder, an uncommitted README edit) that
   CloneParity must test and leave out. Four more cases are scripted in
-  [benchmarks/cases.py](benchmarks/cases.py) but have not been run yet.
+  [benchmarks/cases.py](https://github.com/DamsLeMaso/CloneParity/blob/main/benchmarks/cases.py) but have not been run yet.
   Commit SHAs and reproduction steps are in
-  [docs/VALIDATION.md](docs/VALIDATION.md).
-- **Multi-language benchmark.** [benchmarks/run.py](benchmarks/run.py)
+  [docs/VALIDATION.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/VALIDATION.md).
+- **Multi-language benchmark.** [benchmarks/run.py](https://github.com/DamsLeMaso/CloneParity/blob/main/benchmarks/run.py)
   builds ten scenarios with real toolchains: Python, Node.js, Rust
   (`include_str!`), .NET and Java. Each scenario has one known hidden
   dependency, and the run checks that exactly that one is reported. It passed
-  10/10 on Windows; see [docs/VALIDATION.md](docs/VALIDATION.md).
+  10/10 on Windows; see [docs/VALIDATION.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/VALIDATION.md).
 - **Django-sized repository**, timings, and the test suite: same page.
 
 ## For coding agents
@@ -158,12 +158,12 @@ It also warns about things that would still break after copying:
   `cloneparity_list`, with compact summaries by default. Tested end to end
   with Codex CLI, which called `verify` then `check` and reported the missing
   file and its fix. Codex, Claude Code and OpenCode configs are in
-  [docs/MCP.md](docs/MCP.md).
-- **Skill**: copy [skills/cloneparity](skills/cloneparity) to
+  [docs/MCP.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/MCP.md).
+- **Skill**: copy [skills/cloneparity](https://github.com/DamsLeMaso/CloneParity/tree/main/skills/cloneparity) to
   `~/.codex/skills/` or `~/.claude/skills/`.
 - **Rule of thumb for agents**: run `verify` before claiming that tests pass
   in a worktree, and `check` when a fresh checkout fails and the cause is
-  unclear. See [docs/AGENTS.md](docs/AGENTS.md).
+  unclear. See [docs/AGENTS.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/AGENTS.md).
 
 ## GitHub Action
 
@@ -174,7 +174,7 @@ It also warns about things that would still break after copying:
     command: python -m pytest -q
 ```
 
-See [docs/GITHUB_ACTION.md](docs/GITHUB_ACTION.md).
+See [docs/GITHUB_ACTION.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/GITHUB_ACTION.md).
 
 ## How it works
 
@@ -284,13 +284,13 @@ prints sensitive data (`--no-output` leaves output out).
   breaking items are spread across all of these parts, it gives up: remove
   the suspect with `--exclude` and run again.
 - Each experiment runs your command once (`--repeat` to run it more). The
-  analyses in [docs/VALIDATION.md](docs/VALIDATION.md) took 5 to 24
+  analyses in [docs/VALIDATION.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/VALIDATION.md) took 5 to 24
   experiments; plan for a multiple of your command's duration. `verify`
   needs one or two runs.
 - Tested on Windows 11 (full suite with Python 3.13; earlier versions also
   with 3.11, 3.12 and 3.14), Linux (WSL2 Ubuntu, Python 3.14), and in GitHub
   Actions on Ubuntu, macOS and Windows with Python 3.10 and 3.14. Details:
-  [docs/VALIDATION.md](docs/VALIDATION.md).
+  [docs/VALIDATION.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/VALIDATION.md).
 
 ## Development
 
@@ -300,8 +300,8 @@ python benchmarks/run.py --markdown bench.md   # multi-language benchmark (skips
 python examples/demo.py --out docs             # regenerates docs/demo-report.{md,json,html}
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](https://github.com/DamsLeMaso/CloneParity/blob/main/CONTRIBUTING.md) and [SECURITY.md](https://github.com/DamsLeMaso/CloneParity/blob/main/SECURITY.md).
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](https://github.com/DamsLeMaso/CloneParity/blob/main/LICENSE).
