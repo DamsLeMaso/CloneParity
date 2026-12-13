@@ -440,6 +440,25 @@ class DiagnosisTests(unittest.TestCase):
         self.assertIn("CP_TEST_HOME", result.environment["env_pointing_into_repo"])
         self.assertTrue(any("absolute path" in w for w in result.warnings))
 
+    def test_absolute_path_through_a_link_to_the_repo(self):
+        # Seen in CI: the temporary folder is reached through a link
+        # (/var -> /private/var on macOS, an 8.3 short name on Windows), and a
+        # file holds the path in that form rather than the resolved one.
+        repo = self.make("local/\n")
+        link = Path(repo.tmp) / "via-link"
+        if os.name == "nt":
+            made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(repo.path)], capture_output=True)
+            if made.returncode:
+                self.skipTest("junctions not available")
+        elif can_symlink(repo.tmp):
+            os.symlink(str(repo.path), str(link))
+        else:
+            self.skipTest("symlinks not permitted")
+        repo.write({"local/settings.cfg": f"root = {link}\n"})
+        result = analyze(link, Options(command=requires("local/settings.cfg")))
+        self.assertEqual(result.status, engine.BROKEN)
+        self.assertEqual(result.absolute_paths, ["local/settings.cfg"])
+
     def test_empty_ignored_directory(self):
         # Seen in a real project: a script writes into an ignored `.tmp/`
         # folder that only exists, empty, on the developer's machine.

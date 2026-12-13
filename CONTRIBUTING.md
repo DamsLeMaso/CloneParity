@@ -15,7 +15,8 @@ python examples/demo.py
 ```
 
 The tests create temporary Git repositories and run real analyses; the full
-suite takes about a minute. Tests that need symbolic links or Windows
+suite takes under a minute on Linux and 5 to 10 minutes on Windows, where
+process start-up and file creation are slower. Tests that need symbolic links or Windows
 junctions skip themselves where these are not available.
 
 ## Guidelines
@@ -32,6 +33,18 @@ junctions skip themselves where these are not available.
   Windows with Python 3.9 and 3.13.
 - Update `CHANGELOG.md` and the documentation in `docs/` when behaviour or
   options change.
+
+## Releasing
+
+1. Set the version in `cloneparity/__init__.py`, `pyproject.toml` and
+   `server.json` (a test checks that they agree), and date the
+   `CHANGELOG.md` entry.
+2. Publish a GitHub release tagged `vX.Y.Z`. The `Release` workflow builds
+   the package, uploads it to PyPI through trusted publishing (no token:
+   PyPI must list this repository, workflow `release.yml` and environment
+   `pypi` as a trusted publisher), then publishes `server.json` to the MCP
+   Registry with GitHub OIDC. The registry checks the
+   `<!-- mcp-name: ... -->` line at the top of `README.md`.
 
 ## Pull requests
 

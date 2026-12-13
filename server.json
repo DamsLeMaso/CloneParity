@@ -1,0 +1,25 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.DamsLeMaso/cloneparity",
+  "title": "CloneParity",
+  "description": "Checks that builds and tests pass from a fresh clone; finds the uncommitted files they depend on.",
+  "repository": {
+    "url": "https://github.com/DamsLeMaso/CloneParity",
+    "source": "github"
+  },
+  "version": "1.0.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "cloneparity",
+      "version": "1.0.0",
+      "runtimeHint": "uvx",
+      "packageArguments": [
+        {"type": "positional", "value": "mcp"}
+      ],
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

@@ -204,3 +204,18 @@ def requires_shell(path: str) -> str:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PackagingTests(unittest.TestCase):
+    """The MCP Registry entry must stay in step with the package."""
+
+    def test_server_json_matches_the_package(self):
+        from cloneparity import __version__
+        root = Path(__file__).resolve().parents[1]
+        server = json.loads((root / "server.json").read_text(encoding="utf-8"))
+        self.assertEqual(server["version"], __version__)
+        self.assertEqual([p["version"] for p in server["packages"]], [__version__])
+        self.assertLessEqual(len(server["description"]), 100)  # registry limit
+        self.assertIn(f"<!-- mcp-name: {server['name']} -->", (root / "README.md").read_text(encoding="utf-8"))
+        pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn(f'version = "{__version__}"', pyproject)

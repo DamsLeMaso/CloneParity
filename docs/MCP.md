@@ -141,5 +141,5 @@ printf '%s\n' \
 | Client | Version | Result |
 |---|---|---|
 | Codex CLI (`codex exec`) | 0.169.0-alpha | 2026-12-13, current server: asked in plain language, the model called `cloneparity_verify` (`broken`) then `cloneparity_check` (`broken`, confirmed, `config.local.json`, fix `copy`) and quoted the suggested `.worktreeinclude` line `/config.local.json`; 29,649 tokens for the whole session |
-| OpenCode | 2.4.1 | server connected and tools listed (`opencode mcp list`); no model call made |
-| Claude Code | | not tested in this release (expired login on the test machine) |
+| OpenCode | 2.4.1 | server connected and tools listed (`opencode mcp list`); a model-driven run was attempted on 2026-12-13 and stopped at the provider, whose API key had expired |
+| Claude Code | 2.1.325 | not tested in this release: a `claude -p` run on 2026-12-13 stopped at login (expired session) before any tool call |

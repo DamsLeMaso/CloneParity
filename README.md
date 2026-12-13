@@ -1,5 +1,7 @@
 # CloneParity
 
+<!-- mcp-name: io.github.DamsLeMaso/cloneparity -->
+
 **Your tests pass locally but fail in CI, in a fresh clone or in an AI agent's
 worktree? CloneParity names the exact local file, folder or environment
 variable responsible, proves it, and prints the fix.**
@@ -97,19 +99,23 @@ It also warns about things that would still break after copying:
 
 ## Evidence
 
-- **Real bugs, replayed at the commit before their fix.** The cases come from
-  public repositories, at the parent of a "forgot to commit a file" fix:
-  - [BloomCore](https://github.com/Delkay-byte/BloomCore-Engineering-Standards):
-    3 ignored fixtures, all found, unrelated files left out;
-  - [pqcscan](https://github.com/kosa8ai/pqcscan/pull/2): a fixture under a
-    nested `.gitignore`;
-  - [KISS](https://github.com/ThinkersJournal/KISS/pull/810): an ignored
-    `Cargo.lock` that broke `--locked`.
+- **8 real bugs, replayed at the commit before their fix.** Each comes from
+  a public repository, at the parent of a "forgot to commit a file" fix, in
+  Python, Rust, C#, TypeScript and JavaScript. Some examples:
+  - [ferrite](https://github.com/FerriteFW/ferrite/pull/601): `include_bytes!`
+    of a `.bin` file caught by a `*.bin` rule;
+  - [aider](https://github.com/Aider-AI/aider/commit/0d4b6b6885efde93635644a37613643050e9fcfc):
+    three new modules never added;
+  - [gpx-utility-analyzer](https://github.com/jchable/gpx-utility-analyzer/pull/9):
+    a source folder `Data/` hidden by the rule `api/data/` only because
+    Windows matches ignore rules case-insensitively (flagged as such);
+  - [swarmcraft](https://github.com/mafk21/swarmcraft/pull/6): an empty
+    ignored `.tmp/` folder (fix: `mkdir`, not a copy of the stale file).
 
-  In each of these runs CloneParity reported exactly the file that the fix
-  provided, and nothing else. Four more cases (Rust, Python, C#, TypeScript)
-  are scripted in [benchmarks/cases.py](benchmarks/cases.py) but have not
-  been run yet. Details, commit SHAs and reproduction steps are in
+  All 8 passed: CloneParity reported the file or folder that the fix
+  provided, and nothing else. Four more cases are scripted in
+  [benchmarks/cases.py](benchmarks/cases.py) but have not been run yet.
+  Commit SHAs and reproduction steps are in
   [docs/VALIDATION.md](docs/VALIDATION.md).
 - **Multi-language benchmark.** [benchmarks/run.py](benchmarks/run.py)
   builds ten scenarios with real toolchains: Python, Node.js, Rust
@@ -233,9 +239,9 @@ prints sensitive data (`--no-output` leaves output out).
   analyses in [docs/VALIDATION.md](docs/VALIDATION.md) took 5 to 24
   experiments; plan for a multiple of your command's duration. `verify`
   needs one or two runs.
-- Validated on Windows. The test suite is written for Linux and macOS too,
-  but a run on those systems is not yet recorded: see
-  [docs/VALIDATION.md](docs/VALIDATION.md).
+- Validated on Windows (Python 3.11 to 3.14) and Linux (WSL2 Ubuntu, Python
+  3.14; GitHub Actions Ubuntu). macOS has one recorded CI run, with one
+  failure since fixed: see [docs/VALIDATION.md](docs/VALIDATION.md).
 
 ## Development
 

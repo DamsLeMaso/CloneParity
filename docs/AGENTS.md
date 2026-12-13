@@ -27,13 +27,30 @@ reports (commit the file, add the setup step, or add the printed line to
 Agent Skills format (`name` and `description` frontmatter). Copy the
 `skills/cloneparity` folder to:
 
-- Codex: `~/.codex/skills/cloneparity/`
+- Codex: `.agents/skills/cloneparity/` in a repository (tested), or the
+  user skills folder of your Codex version
 - Claude Code: `~/.claude/skills/cloneparity/`, or `.claude/skills/cloneparity/` in a repository
 - other agents: their skills folder, if they support the format
 
 The skill tells the agent when to use `verify` and `check`, how to read the
-exit codes and how to choose a fix. Its loading by each agent has not been
-tested by a model run in this release.
+exit codes and how to choose a fix.
+
+Tested with Codex CLI 0.169.0-alpha on Windows, 2026-12-13, in a project
+holding the skill under `.agents/skills/cloneparity/` and asked, in plain
+language, whether a fresh clone would pass:
+
+- Codex found and loaded the skill on its own in both runs.
+- First run: Codex reproduced the check by hand with `git clone` instead of
+  running CloneParity. The skill now starts with "Find the command first" and
+  says not to replace it with a manual clone.
+- Second run: Codex looked for the `cloneparity` command, did not find it
+  from its sandboxed shell (whose output was empty on that machine), and
+  reported the check as unverified rather than claiming it passed.
+
+So the skill's discovery and its "do not claim an unverified result" rule
+were observed; a run in which Codex executes `cloneparity` through the skill
+has not been recorded. Claude Code and OpenCode loading of the skill has not
+been tested.
 
 ## 3. MCP
 

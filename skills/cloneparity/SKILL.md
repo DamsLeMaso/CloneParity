@@ -15,12 +15,21 @@ the repository itself) and finds the minimal set of local items it needs.
 
 Requires Python 3.9+ and git. No other dependency.
 
-```sh
-pip install git+https://github.com/DamsLeMaso/CloneParity   # provides the `cloneparity` command
-```
+## 0. Find the command first
 
-If it is not installed, `python -m cloneparity` works from a checkout of the
-CloneParity repository with `PYTHONPATH` set to it.
+Use the first of these that works, and use it in place of `cloneparity` below:
+
+1. `cloneparity --version`
+2. `python -m cloneparity --version` (installed as a package, or `PYTHONPATH`
+   pointing to a CloneParity checkout)
+3. `uvx --from git+https://github.com/DamsLeMaso/CloneParity cloneparity --version`
+   (needs network once)
+
+If none works, ask the user to install it
+(`pip install git+https://github.com/DamsLeMaso/CloneParity`). Do not
+replace it with a hand-made `git clone` test: that checks one clone, not
+which local items are required, and misses worktree, environment and
+case-sensitivity differences.
 
 ## 1. Fast gate before saying "it works"
 

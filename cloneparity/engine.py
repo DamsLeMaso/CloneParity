@@ -212,11 +212,28 @@ def _cmd_key(command: Command | None):
     return ["shell", command] if isinstance(command, str) else ["argv", list(command)]
 
 
+def _given_root(given: str | os.PathLike, root: Path) -> str:
+    """The repository root spelled the way the user reached it: the given
+    path made absolute, but with its links and short names kept."""
+    path = os.path.abspath(given)
+    while True:
+        try:
+            if os.path.samefile(path, root):
+                return path
+        except OSError:
+            pass
+        parent = os.path.dirname(path)
+        if parent == path:
+            return str(root)
+        path = parent
+
+
 class Analyzer:
     def __init__(self, repo: str | os.PathLike, options: Options):
         if options.layout not in ("clone", "worktree"):
             raise UsageError("layout must be 'clone' or 'worktree'")
         self.repo = repo_root(repo)
+        self.given_root = _given_root(repo, self.repo)
         self.opts = options
         self.patterns = list(options.excludes) + (list(DEFAULT_EXCLUDES) if options.use_default_excludes else [])
         self.guard = SecretGuard(allow=options.allow_secrets, scan_content=options.scan_content,
@@ -299,8 +316,12 @@ class Analyzer:
         return [by_key[k] for k in best.included]
 
     def _repo_spellings(self) -> list[bytes]:
-        root = str(self.repo)
-        forms = {root, root.replace("\\", "/"), root.replace("\\", "\\\\")}
+        # The resolved root and the root as the user reached it: they differ
+        # through a symlink (/var -> /private/var on macOS) or a Windows 8.3
+        # short name (C:\Users\RUNNER~1), and files hold either form.
+        forms: set[str] = set()
+        for root in {str(self.repo), self.given_root}:
+            forms |= {root, root.replace("\\", "/"), root.replace("\\", "\\\\")}
         return sorted({f.lower().encode("utf-8") for f in forms if len(f) > 3}, key=len, reverse=True)
 
     def _env_leaks(self) -> list[str]:

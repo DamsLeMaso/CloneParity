@@ -111,16 +111,35 @@ checked one by one through the GitHub API; the SHAs are in the script.
 python benchmarks/cases.py --workdir C:\tmp\cases --markdown cases.md   # --only NAME to run one
 ```
 
-| Case | Language | Missing in a fresh clone | Status on this machine |
+Result on 2026-12-13 (Windows 11, Python 3.13.15): **the 7 scripted cases
+pass**, and BloomCore (section 1, run by hand) makes 8 real bugs. Each run clones the repository, so the times include the
+project's own build (Cargo, npm, dotnet) from a cold cache.
+
+| Case | Language | Missing in a fresh clone | Required items found (fix) | Experiments | Time |
+|---|---|---|---|---|---|
+| [BloomCore #2](https://github.com/Delkay-byte/BloomCore-Engineering-Standards) | Python | 3 fixtures matched by `*.json` / `*.jsonl` rules | exactly the 3 files (section 1) | 22 | see section 1 |
+| [ferrite #601](https://github.com/FerriteFW/ferrite/pull/601) | Rust | `include_bytes!` of a `.bin` file caught by `*.bin` | `tools/aprs-symbols/aprs-symbols.bin` (copy) | 5 | 27.9 s |
+| [aider 0d4b6b6](https://github.com/Aider-AI/aider/commit/0d4b6b6885efde93635644a37613643050e9fcfc) | Python | three new modules never added | the 3 modules (commit) | 13 | 111.6 s |
+| [gpx-utility-analyzer #9](https://github.com/jchable/gpx-utility-analyzer/pull/9) | C# | source folder `Data/` hidden by the rule `api/data/` (case-insensitive matching) | `ui/api/Data/AppDbContext.cs` (commit), flagged `case_insensitive_ignore` with the rule `ui/.gitignore:4:api/data/` | 6 | 23.1 s |
+| [siyuan-assetfeed #1](https://github.com/assetfeed/siyuan-assetfeed/pull/1) | TypeScript | `src/index.css` hidden by an unanchored `index.css` rule | `src/index.css` (copy) | 5 | 122.0 s |
+| [pqcscan #2](https://github.com/kosa8ai/pqcscan/pull/2) | Python | a fixture under a nested `.gitignore` | `tests/fixtures/ignored/should_not_scan.py` (commit) | 6 | 7.8 s |
+| [KISS #810](https://github.com/ThinkersJournal/KISS/pull/810) | Rust | ignored `conformance/Cargo.lock`, needed by `cargo --locked` | `conformance/Cargo.lock` (copy) | 5 | 6.3 s |
+| [swarmcraft #6](https://github.com/mafk21/swarmcraft/pull/6) | JavaScript | ignored `.tmp/` folder, which a script writes into before importing from it | `.tmp` (mkdir): the empty folder alone, not the stale file inside | 6 | 100.2 s |
+
+Four more cases were found through the GitHub API on 2026-12-13 and added
+to the script, but **have not been run yet**. Each one was checked only by
+reading the code at the parent commit:
+
+| Case | Language | Missing in a fresh clone | Status |
 |---|---|---|---|
-| [BloomCore #2](https://github.com/Delkay-byte/BloomCore-Engineering-Standards) | Python | 3 fixtures matched by `*.json` / `*.jsonl` rules | **pass**: exactly the 3 files, 22 experiments (section 1) |
-| [pqcscan #2](https://github.com/kosa8ai/pqcscan/pull/2) | Python | a fixture under a nested `.gitignore` | **pass**: exactly `tests/fixtures/ignored/should_not_scan.py`, 5 experiments, 5.1 s |
-| [KISS #810](https://github.com/ThinkersJournal/KISS/pull/810) | Rust | ignored `conformance/Cargo.lock`, needed by `cargo --locked` | **pass**: exactly that file, 5 experiments, 4.3 s |
-| [swarmcraft #6](https://github.com/mafk21/swarmcraft/pull/6) | JavaScript | ignored `.tmp/` folder, which a script writes into before importing from it | partial. Before the empty-folder probe, the stale file inside was reported (`.tmp/data-test.mjs`, 5 experiments, 38.3 s). The fix needs only the folder, so CloneParity now tries the empty folder alone and reports `mkdir`. That behaviour is covered by a unit test, but this case has not been re-run since. |
-| [ferrite #601](https://github.com/FerriteFW/ferrite/pull/601) | Rust | `include_bytes!` of a `.bin` file caught by `*.bin` | scripted, not run yet |
-| [aider 0d4b6b6](https://github.com/Aider-AI/aider/commit/0d4b6b6885efde93635644a37613643050e9fcfc) | Python | three new modules never added | scripted, not run yet |
-| [gpx-utility-analyzer #9](https://github.com/jchable/gpx-utility-analyzer/pull/9) | C# | source folder `Data/` hidden by the rule `api/data/` (case-insensitive matching) | scripted, not run yet; the case-insensitive flag is covered by a unit test |
-| [siyuan-assetfeed #1](https://github.com/assetfeed/siyuan-assetfeed/pull/1) | TypeScript | `src/index.css` hidden by an unanchored `index.css` rule | scripted, not run yet |
+| [HerrGeneral #23](https://github.com/C0deve/HerrGeneral/pull/23) | C# | source folder `Log/` hidden by the Visual Studio rule `[Ll]og/` | scripted, not run |
+| [proxymock 6e22ddd](https://github.com/puneetsharma997/proxymock/commit/6e22dddf926fd97987bfd53e4526187807d26afd) | TypeScript | source folder `src/api/logs/` hidden by an unanchored `logs` rule | scripted, not run |
+| [personal-portfolio 9d37144](https://github.com/Konstantin-S06/personal-portfolio/commit/9d371445b4de897b7f10eb5663f59149dc144d0f) | TypeScript | `src/lib/` hidden by `lib/` from a Python `.gitignore` template | scripted, not run |
+| [trs398-platform 2205c25](https://github.com/kir0000/trs398-platform/commit/2205c2594a80d7fd3221eb013e8d5a991ac1b310) | Python | a test's reference SQL under `tests/data/`, hidden by `data/` | scripted, not run |
+
+For gpx the fix commit added the whole folder; CloneParity names the one
+file inside it that the build needs, and the script counts a found path
+inside the expected folder as a match.
 
 Cases that were examined and not kept:
 
@@ -163,8 +182,10 @@ Result on 2026-12-13 (Windows 11, Python 3.13.15, real toolchains: Node 24, Carg
 
 ## 5. Test suite
 
-`python -m unittest discover -s tests` (57 tests, 5 to 10 minutes) passes on
-this machine (Windows 11) with Python 3.11.15, 3.12.13, 3.13.15 and 3.14.7.
+`python -m unittest discover -s tests` (59 tests, 5 to 10 minutes) passes on
+this machine (Windows 11) with Python 3.13.15 (59 tests, 378 s, 2026-12-13);
+the previous 57-test version also passed with Python 3.11.15, 3.12.13 and
+3.14.7. Under WSL2 Ubuntu the suite takes under 40 s.
 The suite covers, among others:
 
 - the original repository is byte-for-byte unchanged after an analysis;
@@ -183,6 +204,8 @@ The suite covers, among others:
 - budget exhausted during the alternatives check (verdict kept), a report
   that cannot be written (exit 4), Ctrl+Break on Windows during a 60 s
   command (exit 130 in under 20 s; 0.3 s measured, 57 s before the fix);
+- a repository reached through a link or a short name, whose files hold the
+  path in that form;
 - CLI exit codes, Markdown/JSON/HTML reports (HTML escaping), MCP protocol
   (cancellation, EOF, invalid arguments as `isError`, progress).
 
@@ -190,20 +213,12 @@ The suite covers, among others:
 
 | Platform | Status |
 |---|---|
-| Windows 11, Python 3.11-3.14 | Demonstrated: the test suite, the benchmark, the real cases and the MCP client test on this page all ran there. |
-| Python 3.9 and 3.10 | Not run (no interpreter on this machine). The sources parse with the 3.9 grammar (`ast.parse(..., feature_version=(3, 9))`), and no later standard-library API is used, as far as a search shows. |
-| Linux, macOS | **Not demonstrated.** The code has POSIX paths: process groups with `killpg`, `start_new_session`, exec-bit checks and symlinks without admin rights. The test suite has POSIX-specific assertions. None of it has run on those systems yet. |
+| Windows 11, Python 3.11-3.14 | Demonstrated on this machine: the test suite, the benchmark, the real cases and the MCP client test on this page. |
+| Linux: WSL2 Ubuntu 26.04, Python 3.14.4 | Demonstrated: 59 tests pass (2 Windows-only tests skipped) in 38 s; the benchmark passes 5 of 5 Python scenarios (Node, Rust, .NET and Java skipped: those toolchains are not installed in WSL); the pqcscan real case passes (6 experiments, 1.3 s). The other real cases were not run on Linux (missing toolchains). |
+| GitHub Actions: Ubuntu, macOS, Windows | First run on 2026-12-13, commit `a14e192`. The Action job passed on the three systems. Tests passed on Ubuntu with Python 3.13. On macOS and Windows, with Python 3.9 and 3.13, one test failed, the same one on both: the runners reach their temporary folder through a link (`/var` -> `/private/var` on macOS) or an 8.3 short name (Windows), and the check for files holding the repository's absolute path compared only the resolved form. Fixed, with a regression test, in the next commit. Python 3.9 did not start on Ubuntu, because setup-python has no 3.9 build for Ubuntu 26.04; CI now runs 3.9 on `ubuntu-24.04`. |
+| Python 3.9 | Run in CI on macOS and Windows (all tests but the one above). Not run on this machine. The sources parse with the 3.9 grammar (`ast.parse(..., feature_version=(3, 9))`). |
+| Python 3.10 | Not run. |
 
-The GitHub Actions matrix (Linux, macOS, Windows × Python 3.9 and 3.13, plus
-the Action itself on the three systems) is defined in
-`.github/workflows/ci.yml`. Its first run on 2026-12-13 did not start,
-because of a billing lock on the GitHub account. No Linux or macOS result
-exists yet. Free alternatives were considered:
-
-- WSL or Docker on this machine: neither is installed, and installing them
-  needs the owner's approval;
-- another hosted CI (GitLab CI, CircleCI...): needs an account created by
-  the owner.
-
-Until one of these runs, treat Linux and macOS support as expected but
-unverified.
+The matrix is defined in `.github/workflows/ci.yml`. Results of later runs
+are on the repository's Actions page; this page records only runs that were
+checked by hand.

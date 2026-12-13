@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 - unreleased
+## 1.0.0 - 2026-12-13
 
 Rewritten engine. Breaking changes from 0.1.0: the baseline no longer runs in
 the working tree (use `--baseline-in-place`), and report fields changed.
@@ -59,6 +59,12 @@ the working tree (use `--baseline-in-place`), and report fields changed.
 - Benchmarks: `benchmarks/run.py` (ten scenarios with real Python, Node.js,
   Rust, .NET and Java toolchains) and `benchmarks/cases.py` (bugs from public
   repositories replayed at the commit before their fix)
+- The absolute-path check also matches the repository path as the user
+  reached it (through a symlink such as `/var` -> `/private/var` on macOS,
+  or a Windows 8.3 short name), not only the resolved path. Found by the
+  first macOS and Windows CI run
+- Release workflow: PyPI trusted publishing and MCP Registry publication
+  (`server.json`) from a published GitHub release, with no stored token
 - Robustness: a verified `broken` result is kept when the budget runs out
   during the alternatives check; a report or `.worktreeinclude` that cannot
   be written exits 4, not 1; an already-ignored `SIGHUP` (`nohup`) stays

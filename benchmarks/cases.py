@@ -111,6 +111,50 @@ CASES = [
         "setup": "npm ci --ignore-scripts --no-audit --no-fund", "command": "node scripts/data-test.mjs",
         "exclude": ["node_modules"], "timeout": 300, "expect": [".tmp"],
     },
+    {
+        "name": "herrgeneral", "lang": "C#", "repo": "https://github.com/C0deve/HerrGeneral",
+        "parent": "569fe94edf945b7f4824dec9dcc18018bb794a06", "fix": "c31fb76310867a77a8f5d8e4c9fa153b0da69e24",
+        "link": "https://github.com/C0deve/HerrGeneral/pull/23",
+        "story": "The Visual Studio template rule `[Ll]og/`, meant for build logs, hides the source folder "
+                 "`src/HerrGeneral.Testing/Log/`.",
+        "needs": ["dotnet"], "files": {"src/HerrGeneral.Testing/Log/TestOutputLoggerProvider.cs": FROM_FIX},
+        "command": "dotnet build src/HerrGeneral.Testing/HerrGeneral.Testing.csproj --nologo",
+        "exclude": ["bin", "obj"], "timeout": 300, "expect": ["src/HerrGeneral.Testing/Log"],
+    },
+    {
+        "name": "proxymock", "lang": "TypeScript", "repo": "https://github.com/puneetsharma997/proxymock",
+        "parent": "37511cf3760ca924d83d758a0aeb44cc86295b3d", "fix": "6e22dddf926fd97987bfd53e4526187807d26afd",
+        "link": "https://github.com/puneetsharma997/proxymock/commit/6e22dddf926fd97987bfd53e4526187807d26afd",
+        "story": "The Vite template rule `logs` (unanchored) also hides the source folder `src/api/logs/`.",
+        "needs": ["npm"],
+        "files": {f"frontend/src/api/logs/{n}": FROM_FIX for n in ("index.ts", "useLog.ts", "useLogStream.ts", "useLogs.ts")},
+        "setup": "npm --prefix frontend ci --ignore-scripts --no-audit --no-fund",
+        "command": "npm --prefix frontend run build",
+        "exclude": ["node_modules", "dist"], "timeout": 300, "expect": ["frontend/src/api/logs"],
+    },
+    {
+        "name": "personal-portfolio", "lang": "TypeScript", "repo": "https://github.com/Konstantin-S06/personal-portfolio",
+        "parent": "01de1af22db1835381312341879cdb9b6015468a", "fix": "9d371445b4de897b7f10eb5663f59149dc144d0f",
+        "link": "https://github.com/Konstantin-S06/personal-portfolio/commit/9d371445b4de897b7f10eb5663f59149dc144d0f",
+        "story": "A Python `.gitignore` template in a Vite project: `lib/`, meant for Python packaging, hides `src/lib/`.",
+        "needs": ["npm"],
+        "files": {f"src/lib/{n}": FROM_FIX for n in ("navigator.ts", "progress.ts", "projects.ts", "quad.ts",
+                                                     "signContent.ts", "stops.ts", "timeline.ts", "useMode.ts")},
+        "setup": "npm ci --ignore-scripts --no-audit --no-fund", "command": "npm run build",
+        "exclude": ["node_modules", "dist"], "timeout": 300, "expect": ["src/lib"],
+    },
+    {
+        "name": "trs398-platform", "lang": "Python", "repo": "https://github.com/kir0000/trs398-platform",
+        "parent": "53aae98e738f82bd6bfa29b2d4b3a8bf4f6a1c45", "fix": "2205c2594a80d7fd3221eb013e8d5a991ac1b310",
+        "link": "https://github.com/kir0000/trs398-platform/commit/2205c2594a80d7fd3221eb013e8d5a991ac1b310",
+        "story": "`data/`, meant for the app's local database folder, also hides `tests/data/`: a migration "
+                 "test's reference SQL only existed on the author's machine.",
+        "needs": ["uv"], "files": {"tests/data/001_baseline_v2_0_1.sql": FROM_FIX},
+        "command": ["uv", "run", "--no-project", "--python", "3.12", "--with-requirements", "requirements.txt",
+                    "--with", "pytest", "--with", "httpx", "python", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                    "tests/test_migrations.py"],
+        "timeout": 600, "expect": ["tests/data/001_baseline_v2_0_1.sql"],
+    },
 ]
 
 
@@ -165,6 +209,15 @@ def venv_python(repo: Path, workdir: Path) -> str:
     return str(py)
 
 
+def _same_items(found: list[str], expected: list[str]) -> bool:
+    """Every expected item is found, at its path or below it (a folder holding a single required
+    file may be reported as that file), and nothing outside the expected items is reported."""
+    def under(path: str, top: str) -> bool:
+        return path == top or path.startswith(top.rstrip("/") + "/")
+    return (all(any(under(f, e) for f in found) for e in expected)
+            and all(any(under(f, e) for e in expected) for f in found))
+
+
 def run(case: dict, workdir: Path) -> dict:
     row = {"name": case["name"], "lang": case["lang"], "link": case["link"], "story": case["story"]}
     missing = [t for t in case["needs"] + (["uv"] if case.get("venv") else []) if not shutil.which(t)]
@@ -194,7 +247,7 @@ def run(case: dict, workdir: Path) -> dict:
             else:
                 path.unlink(missing_ok=True)
     found = [c["path"] for c in result.causes]
-    ok = result.status == "broken" and result.confirmed and sorted(found) == sorted(case["expect"])
+    ok = result.status == "broken" and result.confirmed and _same_items(found, case["expect"])
     return {**row, "outcome": "pass" if ok else "fail", "status": result.status, "confirmed": result.confirmed,
             "expected": case["expect"], "found": found, "fixes": result.fixes,
             "causes": result.causes, "warnings": result.warnings,

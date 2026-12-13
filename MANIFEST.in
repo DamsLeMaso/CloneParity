@@ -4,4 +4,4 @@ recursive-include examples *.py
 recursive-include benchmarks *.py
 recursive-include skills *.md
 recursive-include docs *.md
-include action.yml
+include action.yml server.json
