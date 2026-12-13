@@ -795,6 +795,8 @@ class Analyzer:
             if unit is None:
                 return result
             done.add(unit)
+            if self._nested_checkout(unit) is not None:
+                continue  # a nested repository or worktree is one unit: its files are not the fix
             children = self._children(unit)
             if children is None:
                 continue
@@ -969,7 +971,25 @@ class Analyzer:
                           f"{len(culprits)} local item(s) make it fail. {word}")
         return True
 
+    def _nested_checkout(self, c: Candidate) -> str | None:
+        """"worktree" or "repository" when ``c`` is a nested Git checkout (a
+        folder with its own `.git`), else None."""
+        if not c.is_path or c.kind == "mkdir":
+            return None
+        dot_git = self.repo.joinpath(*c.path.split("/"), ".git")
+        if os.path.isfile(dot_git):
+            return "worktree"
+        return "repository" if os.path.isdir(dot_git) else None
+
     def _breaking_cause(self, c: Candidate) -> dict:
+        nested = self._nested_checkout(c)
+        if nested:
+            how = ("remove it with `git worktree remove` once its work is merged, or create agent worktrees outside "
+                   "the repository" if nested == "worktree" else "move it out of the repository")
+            return {"kind": c.kind, "path": c.path, "effect": "breaks", "fix": nested,
+                    "recommendation": (f"A nested Git {nested} inside this checkout. Tools that walk the tree (test "
+                                       "discovery, scanners, linters) pick up its files. Make the tool skip the "
+                                       f"folder, or {how}. Do not delete files inside it.")}
         fix = {"ignored": "clean", "untracked": "clean", "modified": "restore", "deleted": "restore"}.get(c.kind, "unset")
         rec = {
             "clean": (f"Present in your tree, absent from a fresh clone, and it makes the command fail: often stale "

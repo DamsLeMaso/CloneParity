@@ -200,6 +200,11 @@ class Transfer:
         if not stat.S_ISREG(mode):
             log.unreadable[rel] = "special file (fifo, socket or device)"
             return
+        if src.name == ".git" and _is_gitdir_pointer(src):
+            # A nested worktree's pointer to the original repository's git data: copied, a
+            # git command run in that folder would change the original repository.
+            log.external_links.add(rel)
+            return
         reason = self.guard.reason(rel, src)
         if reason:
             log.withheld[rel] = reason
@@ -210,6 +215,14 @@ class Transfer:
             shutil.copy2(src, dest, follow_symlinks=False)
         except OSError as exc:
             log.unreadable[rel] = exc.strerror or str(exc)
+
+
+def _is_gitdir_pointer(path: Path) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return f.read(8) == b"gitdir: "
+    except OSError:
+        return False
 
 
 def change_time_ns(path, st: os.stat_result):

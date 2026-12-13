@@ -133,19 +133,29 @@ def _tail(path: Path, lines: int) -> str:
 
 def _wait(proc: subprocess.Popen, timeout: float | None, cancel) -> int:
     """proc.wait(timeout), raising KeyboardInterrupt when ``cancel`` (an
-    object with is_set(), e.g. threading.Event) becomes set. Waits in short
-    steps even without ``cancel``: on Windows a long wait is not interrupted
-    by Ctrl+C, and the command, in its own process group, does not get it."""
+    object with is_set(), e.g. threading.Event) becomes set.
+
+    Polls rather than calling proc.wait() in short steps. On Windows a long
+    wait is not interrupted by Ctrl+C, and the command, in its own process
+    group, does not get it. Python 3.10's Popen.wait(timeout) has its own
+    problem: an interruption handled as a step ends waits again for the child
+    with the time left, which is negative by then, and Windows reads that as
+    a wait of about 49 days, so Ctrl+C took effect only when the command ended."""
     deadline = None if timeout is None else time.monotonic() + timeout
+    delay = 0.0005
     while True:
+        code = proc.poll()
+        if code is not None:
+            return code
         if cancel is not None and cancel.is_set():
             raise KeyboardInterrupt
-        step = 0.25 if deadline is None else max(0.0, min(0.25, deadline - time.monotonic()))
-        try:
-            return proc.wait(timeout=step)
-        except subprocess.TimeoutExpired:
-            if deadline is not None and time.monotonic() >= deadline:
-                raise
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            delay = min(delay, left)
+        time.sleep(delay)
+        delay = min(delay * 2, 0.05)
 
 
 def run_command(command: Command, cwd: Path, env: dict, timeout: float | None,

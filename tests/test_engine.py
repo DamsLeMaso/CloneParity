@@ -419,6 +419,21 @@ class DiagnosisTests(unittest.TestCase):
         self.assertEqual((r.causes[0]["kind"], r.causes[0]["fix"]), ("modified", "restore"))
         self.assertEqual(r.fixes, {"cleanup": ["git restore -- conf.txt"]})
 
+    def test_nested_agent_worktree_breaks_a_tree_walk(self):
+        # google/elephant-goldfish-model#683, tekmora/praetor#1234: a tool that walks the checkout
+        # picks up a Claude Code worktree under the ignored .claude/ folder.
+        repo = self.make(".claude/\n", tracked={"agents/x.md": "x"}, local={"notes.txt": "n"})
+        git(repo.path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "worktree", "add", "-q",
+            ".claude/worktrees/feature", "-b", "feature")
+        cmd = py("import os, sys; sys.exit(any('.claude' in r for r, d, f in os.walk('.') if f and '.git' not in r))")
+        r = analyze(repo.path, Options(command=cmd))
+        self.assertEqual((r.status, r.confirmed), (engine.BASELINE_FAILED, True), r.message)
+        self.assertEqual(paths(r), [".claude/worktrees/feature"])  # the worktree as a unit, not a file in it
+        self.assertEqual(r.causes[0]["fix"], "worktree")
+        self.assertTrue(r.fixes["cleanup"][0].startswith("git worktree remove -- .claude/worktrees/feature"))
+        # Its `.git` file points into the original repository: never copied into a checkout.
+        self.assertIn(".claude/worktrees/feature/.git", r.external_links)
+
     def test_budget_spent_on_alternatives_keeps_the_verdict(self):
         repo = self.make("*.local\n", local={f"{c}.local": c for c in "abcd"})
         cmd = requires("b.local")

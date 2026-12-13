@@ -109,6 +109,10 @@ def fix_plan(causes: list[dict], is_dir) -> dict:
             plan["cleanup"].append(f"git clean -fd{'X' if kind == 'ignored' else ''} -- {_arg(path)}   # -n to preview")
         elif fix == "restore":
             plan["cleanup"].append(f"git restore -- {_arg(path)}")
+        elif fix == "worktree":
+            plan["cleanup"].append(f"git worktree remove -- {_arg(path)}   # once merged; or skip it in the tool")
+        elif fix == "repository":
+            plan["cleanup"].append(f"# nested repository {path}: skip it in the tool, or move it out")
         elif fix == "unset":
             plan["cleanup"].append(f"unset {path}")
         elif fix == "env":

@@ -229,7 +229,10 @@ by content, and the cache also covers the toolchain on `PATH`.
   recreated. Absolute symlinks and Windows junctions are reported, not
   copied; `--allow-external-links` recreates symlinks, never junctions.
   CloneParity never writes through a link, and a checkout that the command
-  filled with links is deleted rather than reused.
+  filled with links is deleted rather than reused. The `.git` file of a
+  worktree nested in the repository (for example under `.claude/worktrees/`)
+  points back to your repository's Git data, so it is treated the same way:
+  reported, not copied.
 - **Secrets.** Secret-looking files are withheld, not copied:
   - by name: `.env`, `*.pem`, `id_rsa`, `.npmrc`, `credentials.json`,
     `*.tfvars` and similar (`*.example`, `*.sample`, `*.template` are allowed);

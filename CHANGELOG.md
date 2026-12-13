@@ -7,8 +7,21 @@
   items that break it (leftover or stale files, local edits, variables).
   They are reported as causes with `"effect": "breaks"` and a cleanup hint
   (`git clean`, `git restore`, `unset`); the status stays `baseline_failed`
-  (exit code 3). Asked for in google/elephant-goldfish-model#683 and
-  tekmora/praetor#1234.
+  (exit code 3). The kind of failure reported in
+  google/elephant-goldfish-model#683 and tekmora/praetor#1234, where nested
+  Claude Code worktrees under `.claude/worktrees/` break a test or a scan
+  that passes in a clean checkout.
+- Nested Git worktrees and repositories (for example `.claude/worktrees/x`)
+  are kept as one unit: the analysis no longer narrows them down to a file
+  inside them, and the hint is `git worktree remove` or skipping the folder,
+  never deleting files in it.
+- Fixed: the `.git` file of a nested worktree was copied into checkouts, so a
+  `git` command run in that folder could change the original repository. It
+  is now reported as a link pointing outside the repository and not copied.
+- Fixed: on Windows with Python 3.10, Ctrl+C or Ctrl+Break could take
+  effect only when the running command ended. `Popen.wait(timeout)` waited
+  again with a negative time left after an interruption, which Windows read
+  as a wait of about 49 days; the command is now polled.
 - A `baseline_failed` now costs one more run (the fresh checkout), also when
   the command fails everywhere.
 - `PATH` and mixed-installation warnings are shown only when no local cause
