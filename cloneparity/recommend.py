@@ -77,10 +77,16 @@ def recommend(kind: str, path: str) -> str:
 
 
 def _pattern(path: str, is_dir: bool) -> str:
-    """Anchored gitignore-style pattern, as `.worktreeinclude` expects."""
+    """Gitignore-style pattern for `.worktreeinclude`, without a leading `/`.
+
+    A path with an inner `/` is anchored to the root anyway. A leading `/` is
+    left out because some tools read the lines as relative paths and skip
+    absolute-looking ones (Orca); a root-level name then also matches deeper
+    ignored entries of the same name in gitignore-syntax tools.
+    """
     special = "*?[]!#\\"
     escaped = "".join("\\" + ch if ch in special else ch for ch in path)
-    return "/" + escaped + ("/" if is_dir else "")
+    return escaped + ("/" if is_dir else "")
 
 
 def _arg(path: str) -> str:

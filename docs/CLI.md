@@ -42,7 +42,7 @@ It runs from the root of each checkout with `CLONEPARITY=1` set.
 | Option | Default | Meaning |
 |---|---|---|
 | `--setup CMD` | | Shell command run in each checkout before the command, e.g. `npm ci`. Its failure is reported separately. |
-| `--timeout S` | 600 | Seconds per run; the whole process tree is killed on timeout. |
+| `--timeout S` | 600 | Seconds per run; the command's process tree is killed on timeout. |
 | `--max-experiments N` | 200 | Budget. When exhausted the result is `inconclusive`. |
 | `--verify-runs N` | 2 | Extra runs of the final set alone, to detect flaky results. |
 | `--repeat N` | 1 | Run the command N times per experiment; it passes only if every run passes. For flaky suites. |
@@ -78,7 +78,7 @@ with 130.
 ## JSON report
 
 Top-level fields: `tool`, `version`, `status`, `exit_code`, `message`,
-`confirmed`, `minimality`, `repo`, `commit`, `command`, `setup`, `environment`, `causes`
+`confirmed`, `minimality`, `repo` (absolute path), `fixes`, `absolute_paths`, `commit`, `command`, `setup`, `environment`, `causes`
 (each with `kind`, `path` and `recommendation`), `alternative`, `candidates`,
 `withheld`, `excluded`, `external_links`, `unreadable`, `warnings`,
 `experiments` and `duration`. Paths are relative to the repository, with `/`

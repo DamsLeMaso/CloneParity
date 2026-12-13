@@ -417,7 +417,7 @@ class DiagnosisTests(unittest.TestCase):
         self.assertFalse(by_path["b.local"].get("replaceable"))
         other = next(p for p in by_path if p != "b.local")
         self.assertTrue(by_path[other]["replaceable"])
-        self.assertEqual(sorted(result.fixes["worktreeinclude"]), sorted(f"/{p}" for p in by_path))
+        self.assertEqual(sorted(result.fixes["worktreeinclude"]), sorted(by_path))
         self.assertTrue(all(c["fix"] == "copy" for c in result.causes))
 
     def test_git_variables_do_not_leak_into_experiments(self):

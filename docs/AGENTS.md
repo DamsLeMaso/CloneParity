@@ -62,7 +62,7 @@ been tested.
 
 Claude Code, the Codex app, Conductor and similar tools copy the git-ignored
 files listed in `.worktreeinclude` into each new worktree. Writing that list by
-hand means guessing. `check` prints the exact anchored patterns:
+hand means guessing. `check` prints the exact patterns:
 
 ```sh
 cloneparity check --write-worktreeinclude -- npm test
@@ -84,7 +84,7 @@ cloneparity verify --setup "./scripts/worktree-setup.sh" -- npm test
 ## 5. Things an agent should not do with the report
 
 - Copy or commit a secret because it was reported as needed. Secret-looking
-  files are never copied into experiments; ask the user.
+  files are withheld from experiments; ask the user.
 - Edit `.gitignore` or commit generated output without review: the report
   proves an item is needed, not which fix is right.
 - Treat `inconclusive` as a pass. It means flaky or out of budget.

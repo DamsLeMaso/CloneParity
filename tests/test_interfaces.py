@@ -37,7 +37,7 @@ class InterfaceTests(unittest.TestCase):
             code = main(argv)
         self.assertEqual(code, 1)
         self.assertIn("ignored local/a.txt [fix: copy]", stdout.getvalue())
-        self.assertIn(".worktreeinclude: /local/a.txt", stdout.getvalue())
+        self.assertIn(".worktreeinclude: local/a.txt", stdout.getvalue())
         data = json.loads((out / "r.json").read_text(encoding="utf-8"))
         self.assertEqual([c["path"] for c in data["causes"]], ["local/a.txt", "local/b.txt"])
         self.assertTrue(data["confirmed"])
@@ -191,8 +191,45 @@ class InterfaceTests(unittest.TestCase):
             self.assertEqual(code, 1)
         lines = target.read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[:2], ["# mine", "/local/a.txt"])
-        self.assertEqual(lines.count("/local/a.txt"), 1)
-        self.assertEqual(lines.count("/local/b.txt"), 1)
+        self.assertEqual(lines.count("/local/a.txt"), 1)  # an anchored line already covers local/a.txt
+        self.assertNotIn("local/a.txt", lines)
+        self.assertEqual(lines.count("local/b.txt"), 1)  # no leading `/`: Orca skips such lines
+
+    def test_cli_unconfirmed_result_does_not_write_worktreeinclude(self):
+        from unittest import mock
+        from cloneparity.engine import Analyzer
+        analyze = Analyzer.analyze
+
+        def unconfirmed(analyzer):
+            result = analyze(analyzer)
+            result.confirmed = False  # as when repeated runs disagree
+            return result
+
+        with mock.patch.object(Analyzer, "analyze", unconfirmed), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            code = main(["check", "--repo", str(self.repo.path), "--quiet", "--no-output",
+                         "--write-worktreeinclude", "--", requires_shell("local/a.txt")])
+        self.assertEqual(code, 1)
+        self.assertFalse((self.repo.path / ".worktreeinclude").exists())
+        self.assertIn("not confirmed", err.getvalue())
+
+    def test_cli_refuses_a_temporary_directory_inside_the_repository(self):
+        from unittest import mock
+        inside = self.repo.path / "local" / "tmp"
+        inside.mkdir(parents=True)
+        with mock.patch.object(tempfile, "tempdir", str(inside)), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            code = main(["verify", "--repo", str(self.repo.path), "--quiet", "--", requires_shell("local/a.txt")])
+        self.assertEqual(code, 4)
+        self.assertIn("outside the repository", err.getvalue())
+        self.assertEqual(list(inside.iterdir()), [])
+
+    def test_cli_usage_error_exits_4(self):
+        for argv in (["check", "--no-such-option", "--", "true"], ["check", "--timeout", "abc", "--", "true"], []):
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(main(argv), 4, argv)  # 2 would read as "inconclusive"
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["--help"]), 0)
 
 
 def requires_shell(path: str) -> str:

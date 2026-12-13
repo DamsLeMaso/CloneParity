@@ -18,8 +18,17 @@ with `notifications/progress`.
 
 ## Setup
 
-Install CloneParity first (`pip install git+https://github.com/DamsLeMaso/CloneParity`)
-so that `cloneparity` is on your `PATH`.
+Install CloneParity (`pipx install git+https://github.com/DamsLeMaso/CloneParity@v1.0.0`)
+so that `cloneparity` is on your `PATH`, or let [uv](https://docs.astral.sh/uv/)
+fetch it: replace the command `cloneparity mcp` below with
+`uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.0.0 cloneparity mcp`.
+For example, with Claude Code:
+
+```bash
+claude mcp add cloneparity -- uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.0.0 cloneparity mcp
+```
+
+The first start downloads it (a few seconds); uv caches it after that.
 
 **Codex**
 
@@ -113,12 +122,12 @@ A failing analysis is a normal result (`status: broken`), not a tool error.
 Usage errors (missing `repo`, an argument of the wrong type, not a Git
 repository) are returned with `isError: true` so the agent can correct its
 call. Both run tools are annotated as running arbitrary commands
-(`destructiveHint: true`): the repository is never modified, but the command
-itself runs with the user's rights.
+(`destructiveHint: true`): CloneParity does not modify the repository, but the
+command itself runs with the user's rights and can.
 
 ## What the agent should know
 
-- The tool never modifies the repository; it works in temporary checkouts.
+- The tool does not modify the repository; it works in temporary checkouts.
   It does run the given command, as the user, with network access: the
   [isolation limits](../README.md#safety) apply.
 - An analysis can take several minutes. Raise the client's tool timeout if

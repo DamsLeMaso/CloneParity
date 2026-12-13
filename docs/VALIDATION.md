@@ -46,9 +46,9 @@ Result (exit code 1, `broken`, verified):
 | `toolkit/tests/fixtures/semgrep.json` | yes |
 | `toolkit/tests/fixtures/trivy.json` | yes |
 
-The three unrelated ignored files were correctly left out. 22 experiments:
-baseline, fresh checkout, 15 reduction/refinement runs, 2 repeat runs of the
-set alone, 3 necessity runs (one per item) and 1 alternatives run.
+The three unrelated ignored files were correctly left out. 22 experiments in
+all: baseline, fresh checkout, reduction and refinement runs, 2 repeat runs
+of the set alone, 3 necessity runs (one per item) and the alternatives check.
 The original working tree was identical before and after (hash of every file,
 and `git status --porcelain` empty).
 
@@ -104,27 +104,41 @@ was never committed" fix. The script clones the repository and checks out the
 commit before the fix (P). It then recreates the author's local state by taking
 the missing file from the fix commit (F), and runs `cloneparity check` with
 the project's own build or test command. A case passes when the required set
-equals the file or folder that the fix provided. The cases were found and
-checked one by one through the GitHub API; the SHAs are in the script.
+equals the file or folder that the fix provided, and the result is confirmed.
+The cases were found and checked one by one through the GitHub API; the SHAs
+are in the script.
+
+Decoys keep the test honest: without them, the missing file is often the only
+local item, and finding it is trivial. Before each run the script adds an
+untracked note (`cp-decoy-notes.md`), an untracked folder with a file
+(`cp-decoy-scratch/output.txt`) and an uncommitted edit to the README. All
+three are candidates CloneParity must test and leave out. The script removes
+them afterwards; `git status` of every clone was empty after the runs below.
 
 ```powershell
 python benchmarks/cases.py --workdir C:\tmp\cases --markdown cases.md   # --only NAME to run one
 ```
 
-Result on 2026-12-13 (Windows 11, Python 3.13.15): **the 7 scripted cases
-pass**, and BloomCore (section 1, run by hand) makes 8 real bugs. Each run clones the repository, so the times include the
-project's own build (Cargo, npm, dotnet) from a cold cache.
+Result on 2026-12-13 (Windows 11, Python 3.13.15, with decoys): **the 7
+scripted cases pass**: each reports exactly the expected items, confirmed,
+and none of the decoys. BloomCore (section 1, run by hand, no decoys) makes 8
+real bugs. The 7 cases ran at the same time (one process each, on a 32-core
+machine, 453 s wall time), so the times include the projects' own builds
+(Cargo, npm, dotnet, pytest) competing for the machine; they are not
+single-run timings. Under that load the aider case once came out
+unconfirmed (one repeat run disagreed) with the right 3 modules; run alone
+it passed, confirmed (row below).
 
 | Case | Language | Missing in a fresh clone | Required items found (fix) | Experiments | Time |
 |---|---|---|---|---|---|
 | [BloomCore #2](https://github.com/Delkay-byte/BloomCore-Engineering-Standards) | Python | 3 fixtures matched by `*.json` / `*.jsonl` rules | exactly the 3 files (section 1) | 22 | see section 1 |
-| [ferrite #601](https://github.com/FerriteFW/ferrite/pull/601) | Rust | `include_bytes!` of a `.bin` file caught by `*.bin` | `tools/aprs-symbols/aprs-symbols.bin` (copy) | 5 | 27.9 s |
-| [aider 0d4b6b6](https://github.com/Aider-AI/aider/commit/0d4b6b6885efde93635644a37613643050e9fcfc) | Python | three new modules never added | the 3 modules (commit) | 13 | 111.6 s |
-| [gpx-utility-analyzer #9](https://github.com/jchable/gpx-utility-analyzer/pull/9) | C# | source folder `Data/` hidden by the rule `api/data/` (case-insensitive matching) | `ui/api/Data/AppDbContext.cs` (commit), flagged `case_insensitive_ignore` with the rule `ui/.gitignore:4:api/data/` | 6 | 23.1 s |
-| [siyuan-assetfeed #1](https://github.com/assetfeed/siyuan-assetfeed/pull/1) | TypeScript | `src/index.css` hidden by an unanchored `index.css` rule | `src/index.css` (copy) | 5 | 122.0 s |
-| [pqcscan #2](https://github.com/kosa8ai/pqcscan/pull/2) | Python | a fixture under a nested `.gitignore` | `tests/fixtures/ignored/should_not_scan.py` (commit) | 6 | 7.8 s |
-| [KISS #810](https://github.com/ThinkersJournal/KISS/pull/810) | Rust | ignored `conformance/Cargo.lock`, needed by `cargo --locked` | `conformance/Cargo.lock` (copy) | 5 | 6.3 s |
-| [swarmcraft #6](https://github.com/mafk21/swarmcraft/pull/6) | JavaScript | ignored `.tmp/` folder, which a script writes into before importing from it | `.tmp` (mkdir): the empty folder alone, not the stale file inside | 6 | 100.2 s |
+| [ferrite #601](https://github.com/FerriteFW/ferrite/pull/601) | Rust | `include_bytes!` of a `.bin` file caught by `*.bin` | `tools/aprs-symbols/aprs-symbols.bin` (copy) | 8 | 52.1 s |
+| [aider 0d4b6b6](https://github.com/Aider-AI/aider/commit/0d4b6b6885efde93635644a37613643050e9fcfc) | Python | three new modules never added | the 3 modules (commit) | 29 | 193.3 s (alone) |
+| [gpx-utility-analyzer #9](https://github.com/jchable/gpx-utility-analyzer/pull/9) | C# | source folder `Data/` hidden by the rule `api/data/` (case-insensitive matching) | `ui/api/Data/AppDbContext.cs` (commit), flagged `case_insensitive_ignore` with the rule `ui/.gitignore:4:api/data/` | 9 | 47.4 s |
+| [siyuan-assetfeed #1](https://github.com/assetfeed/siyuan-assetfeed/pull/1) | TypeScript | `src/index.css` hidden by an unanchored `index.css` rule | `src/index.css` (copy) | 8 | 125.2 s |
+| [pqcscan #2](https://github.com/kosa8ai/pqcscan/pull/2) | Python | a fixture under a nested `.gitignore` | `tests/fixtures/ignored/should_not_scan.py` (commit) | 9 | 13.7 s |
+| [KISS #810](https://github.com/ThinkersJournal/KISS/pull/810) | Rust | ignored `conformance/Cargo.lock`, needed by `cargo --locked` | `conformance/Cargo.lock` (copy) | 8 | 10.6 s |
+| [swarmcraft #6](https://github.com/mafk21/swarmcraft/pull/6) | JavaScript | ignored `.tmp/` folder, which a script writes into before importing from it | `.tmp` (mkdir): the empty folder alone, not the stale file inside | 9 | 139.3 s |
 
 Four more cases were found through the GitHub API on 2026-12-13 and added
 to the script, but **have not been run yet**. Each one was checked only by

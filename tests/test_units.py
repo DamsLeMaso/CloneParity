@@ -115,7 +115,7 @@ class RecommendTests(unittest.TestCase):
                   {"kind": "ignored", "path": "odd[1]#.txt"}, {"kind": "untracked", "path": "my file.py"},
                   {"kind": "env", "path": "API_URL"}]
         plan = fix_plan(causes, lambda p: p == "data")
-        self.assertEqual(plan["worktreeinclude"], ["/config/local.toml", "/data/", "/odd\\[1\\]\\#.txt"])
+        self.assertEqual(plan["worktreeinclude"], ["config/local.toml", "data/", "odd\\[1\\]\\#.txt"])
         self.assertEqual(len(plan["setup"]), 1)  # deduplicated
         self.assertEqual(plan["commit"], ['git add -- "my file.py"'])
         self.assertEqual(plan["env"], ["API_URL"])

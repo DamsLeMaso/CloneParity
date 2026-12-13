@@ -154,7 +154,7 @@ def write_worktreeinclude(repo: Path, patterns: list[str]) -> list[str]:
         existing = target.read_text(encoding="utf-8")
     except FileNotFoundError:
         existing = ""
-    have = {line.strip() for line in existing.splitlines()}
+    have = {line.strip().lstrip("/") for line in existing.splitlines()}  # `/x` already covers `x`
     new = [p for p in patterns if p not in have]
     if new:
         prefix = "" if not existing or existing.endswith("\n") else "\n"
@@ -169,7 +169,10 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(errors="replace")  # never die on a character the console cannot show
         except (AttributeError, ValueError):
             pass
-    args = _parser().parse_args(argv)
+    try:
+        args = _parser().parse_args(argv)
+    except SystemExit as exc:  # argparse exits 2, which here would mean "inconclusive"
+        return 0 if exc.code in (0, None) else 4
     if args.action == "mcp":
         from .mcp import serve
         return serve()
@@ -232,6 +235,9 @@ def _run(args) -> int:
     try:
         write_reports(result, args.json, args.markdown, args.html, include_output=not args.no_output)
         if getattr(args, "write_worktreeinclude", False) and result.fixes.get("worktreeinclude"):
+            if not result.confirmed:
+                print("cloneparity: .worktreeinclude not written: the result is not confirmed", file=sys.stderr)
+                return result.exit_code
             added = write_worktreeinclude(Path(result.repo), result.fixes["worktreeinclude"])
             print(f"{len(added)} pattern(s) added to {Path(result.repo) / '.worktreeinclude'}")
     except (OSError, UnicodeError) as exc:

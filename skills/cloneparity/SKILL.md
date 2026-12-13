@@ -22,11 +22,11 @@ Use the first of these that works, and use it in place of `cloneparity` below:
 1. `cloneparity --version`
 2. `python -m cloneparity --version` (installed as a package, or `PYTHONPATH`
    pointing to a CloneParity checkout)
-3. `uvx --from git+https://github.com/DamsLeMaso/CloneParity cloneparity --version`
+3. `uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.0.0 cloneparity --version`
    (needs network once)
 
 If none works, ask the user to install it
-(`pip install git+https://github.com/DamsLeMaso/CloneParity`). Do not
+(`pipx install git+https://github.com/DamsLeMaso/CloneParity@v1.0.0`). Do not
 replace it with a hand-made `git clone` test: that checks one clone, not
 which local items are required, and misses worktree, environment and
 case-sensitivity differences.
@@ -88,8 +88,8 @@ location even after copying.
 
 - Never edit the user's `.gitignore`, commit, or copy secrets on the strength
   of the report alone: it proves the item is needed, not which fix is right.
-- Secret-looking files (`.env`, keys, tokens) are never copied into
-  experiments; they are listed as withheld. A result that needs one stays
+- Secret-looking files (`.env`, keys, tokens) are withheld from
+  experiments (detection is heuristic); they are listed as withheld. A result that needs one stays
   `baseline_failed` unless the user allows it (`--allow-secret GLOB`).
 - Each experiment runs the command once: a check costs several runs. Use
   `verify` for routine gates and `check` when something is broken.

@@ -42,7 +42,7 @@ Once a release is published, pin its tag.
 | `working-directory` | `.` | Repository to analyze. |
 | `args` | | Extra CLI options, split on spaces, e.g. `--timeout 300 --env API_URL`. |
 | `python` | `python3` (`python` on Windows) | Interpreter to use. |
-| `fail-on` | `broken` | `broken`: fail on broken or baseline failure. `inconclusive`: also on inconclusive results. `never`: report only. |
+| `fail-on` | `broken` | `broken`: fail on broken, baseline failure, error or interruption. `inconclusive`: also on inconclusive results. `never`: report only. |
 | `upload-report` | `true` | Upload the reports as an artifact. |
 | `artifact-name` | `cloneparity-report` | Artifact name. |
 

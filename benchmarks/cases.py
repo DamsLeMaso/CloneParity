@@ -8,6 +8,11 @@ folder), runs `cloneparity check` with the project's own command and compares
 the reported causes with the file the fix actually added. The fresh clone at
 P fails for the same reason the project's CI or users saw.
 
+Every case also gets decoys: local state the command does not need (an
+untracked file, an untracked folder, and an uncommitted edit to the README).
+A case passes only if CloneParity reports the expected items and none of the
+decoys.
+
     python benchmarks/cases.py --workdir DIR [--only NAME] [--markdown FILE] [--json FILE]
 
 DIR holds one clone per case (reused when present, created with
@@ -175,6 +180,33 @@ def prepare(case: dict, workdir: Path) -> Path:
     return repo
 
 
+DECOY_FILES = {
+    "cp-decoy-notes.md": "Local notes. Nothing in the build reads this file.\n",
+    "cp-decoy-scratch/output.txt": "scratch output from an earlier session\n",
+}
+DECOY_EDIT = "\n<!-- local edit, not committed -->\n"
+
+
+def add_decoys(repo: Path) -> tuple[list[Path], dict[Path, bytes]]:
+    """Unneeded local state: untracked files and an uncommitted README edit.
+    Returns the paths created and the original bytes of the edited files."""
+    created, edited = [], {}
+    for rel, text in DECOY_FILES.items():
+        dest = repo / rel
+        if not dest.parent.exists():
+            dest.parent.mkdir(parents=True)
+            created.append(dest.parent)
+        dest.write_text(text, encoding="utf-8")
+        created.append(dest)
+    for name in ("README.md", "README.rst", "README", "readme.md"):
+        readme = repo / name
+        if readme.is_file():
+            edited[readme] = readme.read_bytes()
+            readme.write_bytes(edited[readme] + DECOY_EDIT.encode("utf-8"))
+            break
+    return created, edited
+
+
 def restore_local_state(case: dict, repo: Path) -> list[Path]:
     created = []
     for rel, spec in case.get("files", {}).items():
@@ -233,6 +265,8 @@ def run(case: dict, workdir: Path) -> dict:
         # Shared, outside the repository: dependencies compile once, not per experiment.
         os.environ["CARGO_TARGET_DIR"] = str(workdir / "_cargo-target")
     created = restore_local_state(case, repo)
+    decoys, edited = add_decoys(repo)
+    created = decoys[:1] + created + decoys[1:]  # removed in reverse order: files before folders
     try:
         start = time.monotonic()
         result = analyze(repo, Options(command=command, setup=case.get("setup"), excludes=case.get("exclude", []),
@@ -241,6 +275,8 @@ def run(case: dict, workdir: Path) -> dict:
     finally:
         os.environ.clear()
         os.environ.update(env_backup)
+        for path, data in edited.items():
+            path.write_bytes(data)
         for path in reversed(created):
             if path.is_dir():
                 shutil.rmtree(path, ignore_errors=True)
@@ -248,7 +284,9 @@ def run(case: dict, workdir: Path) -> dict:
                 path.unlink(missing_ok=True)
     found = [c["path"] for c in result.causes]
     ok = result.status == "broken" and result.confirmed and _same_items(found, case["expect"])
+    decoys = sorted(DECOY_FILES) + [p.name for p in edited]
     return {**row, "outcome": "pass" if ok else "fail", "status": result.status, "confirmed": result.confirmed,
+            "decoys": decoys,
             "expected": case["expect"], "found": found, "fixes": result.fixes,
             "causes": result.causes, "warnings": result.warnings,
             "experiments": len(result.experiments), "seconds": round(elapsed, 1), "message": result.message}

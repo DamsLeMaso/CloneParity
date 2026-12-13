@@ -7,9 +7,11 @@ the working tree (use `--baseline-in-place`), and report fields changed.
 
 - Candidates beyond ignored files: untracked files, modified and deleted
   tracked files, environment variables (`--env`, `--isolate-env`)
-- The original repository is never written to: every experiment, including the
-  baseline, runs in a checkout of a private bare copy; checkouts and cache
-  must be outside the repository
+- CloneParity does not write to the original repository (except the opt-in
+  `--baseline-in-place`, `--write-worktreeinclude` and report paths you
+  choose): every experiment, including the baseline, runs in a checkout of a
+  private bare copy; checkouts, cache and temporary directory must be outside
+  the repository
 - Linked-worktree layout (`--layout worktree`) and analysis started from a
   linked worktree
 - Checkouts are reset and reused between experiments when safe
@@ -27,9 +29,11 @@ the working tree (use `--baseline-in-place`), and report fields changed.
 - Secret detection by content as well as by name, `--allow-secret GLOB`,
   redaction of tokens and secret environment values in reports, home
   directory shown as `~`
-- Symlinks and Windows junctions: recreated only inside the repository, never
-  written through, and removed without following them
-- Timeouts and Ctrl+C kill the whole process tree; `--setup` command;
+- Links: only relative symlinks inside the repository are recreated;
+  absolute symlinks and junctions are reported, never written through, and
+  removed without following them
+- Timeouts and Ctrl+C kill the command's process tree (POSIX session,
+  Windows job object); `--setup` command;
   `--repeat` for flaky suites
 - Self-contained HTML report
 - MCP server (`cloneparity mcp`) for Codex, Claude Code and other clients
@@ -65,6 +69,12 @@ the working tree (use `--baseline-in-place`), and report fields changed.
   first macOS and Windows CI run
 - Release workflow: PyPI trusted publishing and MCP Registry publication
   (`server.json`) from a published GitHub release, with no stored token
+- Usage errors exit 4, not argparse's 2 (which means `inconclusive`);
+  `--write-worktreeinclude` writes nothing when the result is not confirmed;
+  a temporary directory inside the repository is refused
+- `.worktreeinclude` lines no longer start with `/`: Orca skips such lines as
+  absolute paths. Paths with an inner `/` stay anchored; an existing `/x` line
+  counts as `x`
 - Requires Python 3.10 or later. Python 3.9 (end of life since October
   2025) is dropped: on Windows it handled Ctrl+Break only once the running
   command ended (seen in CI)

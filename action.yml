@@ -10,7 +10,7 @@ inputs:
     description: Command to check, run by the shell from the root of a fresh checkout (for example "npm test").
     required: true
   mode:
-    description: "check (default: find the exact local items a fresh clone is missing) or verify (fast gate: only say whether a fresh checkout passes, two runs at most)."
+    description: "check (default: find the exact local items a fresh clone is missing) or verify (fast gate: only say whether a fresh checkout passes, in one or two runs by default)."
     required: false
     default: check
   setup:

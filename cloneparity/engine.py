@@ -818,6 +818,10 @@ class Analyzer:
             parent = Path(o.workdir).resolve()
             parent.mkdir(parents=True, exist_ok=True)
         self.workroot = Path(tempfile.mkdtemp(prefix="cp-", dir=parent))
+        if _within(self.workroot.resolve(), self.repo):  # TMPDIR set inside the repository
+            self.workroot.rmdir()
+            raise UsageError(f"the temporary directory must be outside the repository ({self.workroot}); "
+                             "set --workdir")
         if o.keep_workdir:
             result.environment["workdir"] = str(self.workroot)
         self._make_seed()

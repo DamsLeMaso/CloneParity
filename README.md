@@ -7,13 +7,13 @@ worktree? CloneParity names the exact local file, folder or environment
 variable responsible, proves it, and prints the fix.**
 
 ```console
-$ cloneparity check -- python -m unittest
+$ cloneparity check -- python -m unittest      # illustrative; examples/demo.py runs a reproducible case
 BROKEN (confirmed): A fresh checkout fails. Restoring 1 local item(s) makes it pass.
 Verified: the set passes on its own and every item is necessary.
 required:
   ignored config.local.json [fix: copy]
 suggested fixes (hints, not verified):
-  .worktreeinclude: /config.local.json
+  .worktreeinclude: config.local.json
 output of experiment 2 (fresh checkout, no local state), last lines:
   | FileNotFoundError: [Errno 2] No such file or directory: 'config.local.json'
 9 experiment(s), 8.8 s, exit code 1
@@ -46,12 +46,20 @@ the Codex app and Conductor read to copy ignored files into new worktrees.
 
 ## Install
 
+No install, with [uv](https://docs.astral.sh/uv/):
+
 ```bash
-pip install git+https://github.com/DamsLeMaso/CloneParity
+uvx --from git+https://github.com/DamsLeMaso/CloneParity@v1.0.0 cloneparity check -- npm test
+```
+
+Or install the command:
+
+```bash
+pipx install git+https://github.com/DamsLeMaso/CloneParity@v1.0.0
+# or: pip install git+https://github.com/DamsLeMaso/CloneParity@v1.0.0
 ```
 
 You need Python 3.10 or later and Git; there are no other dependencies.
-Without installing, you can run `python -m cloneparity ...` from a checkout.
 
 ## Usage
 
@@ -71,9 +79,9 @@ Reports: `--markdown`, `--json`, `--html`. All options: [docs/CLI.md](docs/CLI.m
 |---:|---|---|
 | 0 | `parity` | A fresh checkout passes on its own. |
 | 1 | `broken` | A fresh checkout fails; with `check`, the required local items were isolated. |
-| 2 | `inconclusive` | Local state does not explain the failure, a needed item was withheld as a secret, or the budget ran out. |
-| 3 | `baseline_failed` | The command fails even with all local state restored. |
-| 4 | error | Usage or Git error. |
+| 2 | `inconclusive` | Local state does not explain the failure, or the budget ran out. |
+| 3 | `baseline_failed` | The command fails even with all local state restored (including when it needs a file withheld as a secret; the report says so). |
+| 4 | error | Usage, Git or output error. |
 | 130 | `interrupted` | Ctrl+C; the report covers the experiments finished so far. |
 
 ## What it finds
@@ -113,7 +121,9 @@ It also warns about things that would still break after copying:
     ignored `.tmp/` folder (fix: `mkdir`, not a copy of the stale file).
 
   All 8 passed: CloneParity reported the file or folder that the fix
-  provided, and nothing else. Four more cases are scripted in
+  provided, and nothing else. The 7 scripted cases also add decoys (an
+  untracked note, an untracked folder, an uncommitted README edit) that
+  CloneParity must test and leave out. Four more cases are scripted in
   [benchmarks/cases.py](benchmarks/cases.py) but have not been run yet.
   Commit SHAs and reproduction steps are in
   [docs/VALIDATION.md](docs/VALIDATION.md).
@@ -140,7 +150,7 @@ It also warns about things that would still break after copying:
 ## GitHub Action
 
 ```yaml
-- uses: DamsLeMaso/CloneParity@main
+- uses: DamsLeMaso/CloneParity@v1.0.0
   with:
     mode: verify            # or check
     command: python -m pytest -q
@@ -153,7 +163,9 @@ See [docs/GITHUB_ACTION.md](docs/GITHUB_ACTION.md).
 1. **Snapshot.** List what a fresh clone of `HEAD` lacks: ignored and untracked
    paths (empty folders included), modified and deleted tracked files, and, on
    request, environment variables. A fully ignored directory is one candidate.
-   Caches are excluded, and secret-looking files are withheld.
+   Common tool caches and editor folders (`__pycache__`, `.pytest_cache`,
+   `.mypy_cache`, `.tox`, `.idea`, `.vscode`...) are excluded, and
+   secret-looking files are withheld.
 2. **Baseline.** Run the command in a private checkout with *all* that local
    state restored. Your working tree is only read.
 3. **Fresh checkout.** Run it with no local state. If it passes: parity.
@@ -183,13 +195,15 @@ by content, and the cache also covers the toolchain on `PATH`.
 
 ## Safety
 
-- **Your repository is not modified.** The baseline runs in a copy; the
-  working tree, index, refs, configuration and hooks of your repository are
-  only read. Checkouts and the cache must live outside the repository. The
-  test suite checks that a repository is byte-for-byte unchanged after an
-  analysis. `--baseline-in-place` and `--write-worktreeinclude` are the only
-  opt-in exceptions. The private copy has no remote, so a `git push` run by
-  your command cannot reach your repository.
+- **CloneParity does not modify your repository.** The baseline runs in a
+  copy; the working tree, index, refs, configuration and hooks of your
+  repository are only read. Checkouts, the cache and the temporary directory
+  must live outside the repository. The test suite checks that a repository
+  is byte-for-byte unchanged after an analysis. The exceptions are opt-in:
+  `--baseline-in-place`, `--write-worktreeinclude` (only for a confirmed
+  result), and report files (`--json`...) at a path you choose. The private
+  copy has no remote, so a `git push` run by your command cannot reach your
+  repository. Your command itself is not confined: see below.
 - **Checkout reuse.** A checkout is reset (`git clean -ffdx`, `git reset --hard`)
   and reused only if the run left no link, junction or read-only entry in it,
   nothing in a submodule path, and the same HEAD, branch, refs, configuration,
@@ -198,23 +212,31 @@ by content, and the cache also covers the toolchain on `PATH`.
   linked worktree), that copy is rebuilt. Tools that cache by absolute path
   outside the repository see the same path in successive experiments; use
   `--fresh-checkouts` if that matters.
-- **Links.** Symlinks and Windows junctions are recreated only when they
-  point inside the repository (`--allow-external-links` to change this).
+- **Links.** Only relative symlinks that stay inside the repository are
+  recreated. Absolute symlinks and Windows junctions are reported, not
+  copied; `--allow-external-links` recreates symlinks, never junctions.
   CloneParity never writes through a link, and a checkout that the command
   filled with links is deleted rather than reused.
-- **Secrets.** Some files are never copied, whatever their name:
-  - files such as `.env`, `*.pem`, `id_rsa`, `.npmrc`, `credentials.json` and
-    `*.tfvars`;
-  - any file whose content contains a private key, a cloud or API token,
-    credentials in a URL, or a `password = ...` assignment.
+- **Secrets.** Secret-looking files are withheld, not copied:
+  - by name: `.env`, `*.pem`, `id_rsa`, `.npmrc`, `credentials.json`,
+    `*.tfvars` and similar (`*.example`, `*.sample`, `*.template` are allowed);
+  - by content: a private key, a cloud or API token, credentials in a URL, or
+    a `password = ...` assignment with a value of 12 characters or more.
+
+  Content detection is a heuristic: it reads the first 512 KiB of text files,
+  skips binary files and the contents of dependency folders (`node_modules`,
+  `.venv`...), and misses short or unusual passwords. `--allow-secret`,
+  `--allow-secrets` and `--no-content-scan` turn it down or off.
 
   Environment variables appear in reports by name only. The values of
   variables named like `*TOKEN*`, `*SECRET*` or `*PASSWORD*`, and any detected
   token, are redacted from command output. Your home directory is shown as
   `~`. Use `--allow-secret GLOB` for a fixture that only looks like a secret.
 - **Processes.** Each run has a timeout (`--timeout`). On timeout, Ctrl+C or
-  an MCP cancellation, the whole process tree is killed. On Windows this
-  includes processes that detached from their parent, through a job object.
+  an MCP cancellation, the command's process tree is killed: on POSIX its
+  session, on Windows its job object, which also holds processes that
+  detached from their parent. A process that deliberately leaves the session
+  (`setsid`) or breaks away from the job is not tracked.
   Temporary checkouts are then deleted.
 
 **What is not isolated.** CloneParity is not a sandbox. Your command runs as
@@ -239,9 +261,10 @@ prints sensitive data (`--no-output` leaves output out).
   analyses in [docs/VALIDATION.md](docs/VALIDATION.md) took 5 to 24
   experiments; plan for a multiple of your command's duration. `verify`
   needs one or two runs.
-- Validated on Windows (Python 3.11 to 3.14) and Linux (WSL2 Ubuntu, Python
-  3.14; GitHub Actions Ubuntu). macOS has one recorded CI run, with one
-  failure since fixed: see [docs/VALIDATION.md](docs/VALIDATION.md).
+- Tested on Windows 11 (full suite with Python 3.13; earlier versions also
+  with 3.11, 3.12 and 3.14), Linux (WSL2 Ubuntu, Python 3.14), and in GitHub
+  Actions on Ubuntu, macOS and Windows with Python 3.10 and 3.14. Details:
+  [docs/VALIDATION.md](docs/VALIDATION.md).
 
 ## Development
 
