@@ -53,6 +53,8 @@
 - A file named `-n` got the advice `git add -n`, a dry run; every suggested
   command now puts `--` before the path. Names starting with `-` or `@` are
   quoted, since PowerShell splits `-a.txt` and reads `@a` as splatting.
+- CLI progress on stderr printed the repository's absolute path; the home
+  directory is now shown as `~` there too, as in MCP progress.
 - MCP server: a deeply nested JSON message stopped it, and `SIGTERM` did not
   stop running analyses (the handler was installed after the server
   started). Error and progress messages now hide secrets and the home
