@@ -320,7 +320,7 @@ Result on 2026-12-13 (Windows 11, Python 3.13.15, real toolchains: Node 24, Carg
 
 ## 5. Test suite
 
-`python -m unittest discover -s tests` (69 tests, 5 to 10 minutes) passes on
+`python -m unittest discover -s tests` (77 tests, 5 to 10 minutes) passes on
 this machine (Windows 11) with Python 3.13.15 (68 tests, 403 s, 2026-12-13,
 for 1.1.0 before the last report test was added; 59 tests, 378 s, at 1.0.0);
 the previous 57-test version also passed with Python 3.11.15, 3.12.13 and
@@ -347,6 +347,14 @@ The suite covers, among others:
   path in that form;
 - CLI exit codes, Markdown/JSON/HTML reports (HTML escaping), MCP protocol
   (cancellation, EOF, invalid arguments as `isError`, progress).
+
+On 2026-12-14 (77 tests, 450 s, Python 3.13) the MCP server was also started
+by three agent clients, each with an isolated configuration and no model
+request: Claude Code 2.1.325 (`claude mcp list`: connected; `claude plugin
+validate .`: passed, one warning for the missing plugin icon), Codex
+(`codex mcp get`) and OpenCode (`opencode mcp list`: connected). A scripted
+stdio client ran `verify` and `check` end to end on a synthetic repository.
+Cursor was not tested.
 
 ## 6. Platforms: what is and is not demonstrated
 
