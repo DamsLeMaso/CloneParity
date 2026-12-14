@@ -106,12 +106,13 @@ def _pattern(path: str, is_dir: bool) -> str:
 def _arg(path: str) -> str:
     """Quote a path for a shell command line when it needs it.
 
-    Double quotes when nothing in the name is expanded inside them (they also
-    work in cmd.exe); otherwise POSIX single quotes, so a file named
-    `$(...)` or with a backquote is never run by bash or PowerShell."""
+    Double quotes when nothing in the name is expanded inside them: bash,
+    PowerShell and cmd.exe read them the same way, apostrophes included.
+    Otherwise POSIX single quotes, so a file named `$(...)` or with a
+    backquote is never run by bash (in PowerShell or cmd, quote it by hand)."""
     if path and all(ch.isalnum() or ch in "._-/+@=:," for ch in path):
         return path
-    if not any(ch in path for ch in '$`"\\!\'\n\r'):
+    if not any(ch in path for ch in '$`"\\!\n\r'):
         return '"' + path + '"'
     return "'" + path.replace("'", "'\\''") + "'"
 

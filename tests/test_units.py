@@ -68,11 +68,14 @@ class SecretTests(unittest.TestCase):
         self.assertEqual(redact(pem), "[REDACTED]\nafter")
         self.assertNotIn("MIIEvQ", redact("-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG\nAAAA"))
         self.assertNotIn("hunter2hunter2xx", redact("DB_PASSWORD=hunter2hunter2xx"))
+        # A header quoted in prose is not followed by key lines: the words after it stay.
+        self.assertEqual(redact("-----BEGIN PRIVATE KEY----- parsing ok"), "[REDACTED] parsing ok")
 
     def test_secret_env_names(self):
         from cloneparity.secretscan import secret_env_values
-        env = {"OPENAI_KEY": "abcdefgh", "SENTRY_DSN": "https://k@x.invalid/1", "KEYBOARD": "azerty12"}
-        self.assertEqual(secret_env_values(env), ["abcdefgh", "https://k@x.invalid/1"])
+        env = {"OPENAI_KEY": "abcdefgh", "SENTRY_DSN": "https://k@x.invalid/1", "KEYBOARD": "azerty12",
+               "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring", "SSH_KEY_PATH": "id_ed25519"}
+        self.assertEqual(secret_env_values(env), ["abcdefgh", "https://k@x.invalid/1", "id_ed25519"])
 
 
 class PathTests(unittest.TestCase):
@@ -103,6 +106,8 @@ class ReportTests(unittest.TestCase):
     def test_home_replacement_stops_at_a_name_boundary(self):
         from cloneparity.report import _sanitize
         self.assertEqual(_sanitize("/home/a/x /home/ab/x", set(), ["/home/a"], True), "~/x /home/ab/x")
+        # The end of a sentence is not a longer name.
+        self.assertEqual(_sanitize("in /home/a. Not /home/a.b", set(), ["/home/a"], True), "in ~. Not /home/a.b")
         if os.name == "nt":
             self.assertEqual(_sanitize("c:\\users\\bob\\x", set(), ["C:\\Users\\Bob"], True), "~\\x")
 
@@ -168,6 +173,9 @@ class RecommendTests(unittest.TestCase):
         self.assertEqual(plan["worktreeinclude"], ["config/local.toml", "data/", "odd\\[1\\]\\#.txt"])
         self.assertEqual(len(plan["setup"]), 1)  # deduplicated
         self.assertEqual(plan["commit"], ['git add -- "my file.py"'])
+        # An apostrophe alone keeps double quotes, which bash, PowerShell and cmd all read the same way.
+        self.assertEqual(fix_plan([{"kind": "untracked", "path": "Bob's notes.md"}], lambda p: False)["commit"],
+                         ['git add -- "Bob\'s notes.md"'])
         odd = fix_plan([{"kind": "untracked", "path": "$(id).txt", "fix": "clean"},
                         {"kind": "untracked", "path": "it's `x`.py"},
                         {"kind": "ignored", "path": "a\n.env.json"}], lambda p: False)
@@ -213,6 +221,21 @@ class McpTests(unittest.TestCase):
         text = json.loads(out.getvalue())["result"]["content"][0]["text"]
         self.assertIn("cp-no-such-repo", text)
         self.assertNotIn(str(Path.home()), text)
+
+    def test_internal_errors_hide_the_home_directory(self):
+        import io
+        import json
+        import threading
+        from unittest import mock
+        from cloneparity.mcp import Server
+        out = io.StringIO()
+        failure = RuntimeError(f"cannot read {Path.home() / 'x'}")
+        with mock.patch("cloneparity.mcp.call_tool", side_effect=failure), \
+                mock.patch("traceback.print_exc"):
+            Server(out)._call(1, "cloneparity_list", {"arguments": {}}, threading.Event())
+        message = json.loads(out.getvalue())["error"]["message"]
+        self.assertIn("cannot read", message)
+        self.assertNotIn(str(Path.home()), message)
 
     def test_mcp_mode_installs_the_stop_signals(self):
         import signal

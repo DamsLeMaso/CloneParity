@@ -255,7 +255,7 @@ class Server:
                               "isError": True})
         except Exception as exc:  # keep the server alive
             traceback.print_exc(file=sys.stderr)
-            self._reply(mid, error={"code": -32603, "message": f"internal error: {exc}"})
+            self._reply(mid, error={"code": -32603, "message": f"internal error: {clean_text(str(exc))}"})
         finally:
             self._active.pop(json.dumps(mid), None)
 
@@ -290,7 +290,8 @@ def serve(stdin=None, stdout=None) -> int:
             except Exception as exc:  # keep the server alive
                 traceback.print_exc(file=sys.stderr)
                 mid = message.get("id") if isinstance(message, dict) else None
-                server.send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": f"internal error: {exc}"}})
+                server.send({"jsonrpc": "2.0", "id": mid,
+                             "error": {"code": -32603, "message": f"internal error: {clean_text(str(exc))}"}})
     except KeyboardInterrupt:
         pass
     finally:

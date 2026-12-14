@@ -41,8 +41,9 @@ def _sanitize(value, secrets, homes, include_output):
     if isinstance(value, str):
         text = redact(value, secrets)
         for home in homes:
-            # Not inside a longer name (`/home/a` in `/home/ab`); any case on Windows.
-            text = re.sub(re.escape(home) + r"(?![\w.-])", "~", text,
+            # Not inside a longer name (`/home/a` in `/home/ab` or `/home/a.b`),
+            # but at the end of a sentence; any case on Windows.
+            text = re.sub(re.escape(home) + r"(?![\w-]|\.[\w-])", "~", text,
                           flags=re.IGNORECASE if os.name == "nt" else 0)
         return text
     return value

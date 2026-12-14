@@ -39,9 +39,9 @@ MAX_SCAN_BYTES = 512 * 1024
 # (rule name, regex). When a regex has a group named "v", only that group is
 # the secret value (used for redaction); otherwise the whole match is.
 _RULES = [
-    # The whole block, or up to the end of a cut output, so redaction hides the key itself.
+    # The whole block, or the key lines that follow a cut header, so redaction hides the key itself.
     ("private-key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
-                    r"(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|[A-Za-z0-9+/=\s]*)"),
+                    r"(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:\r?\n[A-Za-z0-9+/=]+)*)"),
     ("aws-access-key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     ("github-token", r"\bgh[pousr]_[A-Za-z0-9]{36,}\b"),
     ("github-pat", r"\bgithub_pat_[A-Za-z0-9_]{22,}\b"),
@@ -68,7 +68,7 @@ _BYTES_RULES = [(name, re.compile(rx.encode())) for name, rx in _RULES]
 
 # Environment variable names whose values must never appear in a report.
 SECRET_ENV_HINTS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY",
-                    "ACCESS_KEY", "PRIVATE_KEY", "CREDENTIAL", "AUTH", "_KEY", "DSN")
+                    "ACCESS_KEY", "PRIVATE_KEY", "CREDENTIAL", "AUTH", "DSN")
 
 
 def _name(path: str) -> str:
@@ -143,7 +143,9 @@ def secret_env_values(environ: dict | None = None) -> list[str]:
     values = []
     for name, value in env.items():
         upper = name.upper()
-        if any(h in upper for h in SECRET_ENV_HINTS) and len(value) >= 6:
+        # `_KEY` as a whole part of the name (`OPENAI_KEY`, `SSH_KEY_PATH`), not `_KEYRING`.
+        keyed = upper.endswith("_KEY") or "_KEY_" in upper
+        if (keyed or any(h in upper for h in SECRET_ENV_HINTS)) and len(value) >= 6:
             values.append(value)
     return values
 

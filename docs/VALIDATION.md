@@ -320,8 +320,10 @@ Result on 2026-12-13 (Windows 11, Python 3.13.15, real toolchains: Node 24, Carg
 
 ## 5. Test suite
 
-`python -m unittest discover -s tests` (77 tests, 5 to 10 minutes) passes on
-this machine (Windows 11) with Python 3.13.15 (68 tests, 403 s, 2026-12-13,
+`python -m unittest discover -s tests` (87 tests, 5 to 10 minutes) passes on
+this machine (Windows 11) with Python 3.13.15 (87 tests, 453 s, 2026-12-14, after the review fixes;
+86 tests, 394 s, commit `65e3222`;
+77 tests, 450 s, earlier the same day; 68 tests, 403 s, 2026-12-13,
 for 1.1.0 before the last report test was added; 59 tests, 378 s, at 1.0.0);
 the previous 57-test version also passed with Python 3.11.15, 3.12.13 and
 3.14.7. Under WSL2 Ubuntu the suite takes under 40 s.
@@ -361,7 +363,7 @@ Cursor was not tested.
 | Platform | Status |
 |---|---|
 | Windows 11, Python 3.11-3.14 | Demonstrated on this machine: the test suite, the benchmark, the real cases and the MCP client test on this page. |
-| Linux: WSL2 Ubuntu 26.04, Python 3.14.4 | Demonstrated: 59 tests pass (2 Windows-only tests skipped) in 38 s; the benchmark passes 5 of 5 Python scenarios (Node, Rust, .NET and Java skipped: those toolchains are not installed in WSL); the pqcscan real case passes (6 experiments, 1.3 s). The other real cases were not run on Linux (missing toolchains). |
+| Linux: WSL2 Ubuntu 26.04, Python 3.14.4 | Demonstrated: at commit `65e3222`, 86 tests pass (4 Windows-only tests skipped) in 45 s, 43 MB peak memory (59 tests in 38 s at 1.0.0); the benchmark passes 5 of 5 Python scenarios (Node, Rust, .NET and Java skipped: those toolchains are not installed in WSL); the pqcscan real case passes (6 experiments, 1.3 s). The other real cases were not run on Linux (missing toolchains). |
 | GitHub Actions: Ubuntu, macOS, Windows | First run on 2026-12-13, commit `416bc71`. The Action job passed on the three systems. Tests passed on Ubuntu with Python 3.13. On macOS and Windows, with Python 3.9 and 3.13, one test failed, the same one on both: the runners reach their temporary folder through a link (`/var` -> `/private/var` on macOS) or an 8.3 short name (Windows), and the check for files holding the repository's absolute path compared only the resolved form. Fixed, with a regression test, in the next commit. Python 3.9 did not start on Ubuntu, because setup-python has no 3.9 build for Ubuntu 26.04; CI now runs 3.9 on `ubuntu-24.04`. Second run, commit `ec6d378`: 8 of 9 jobs passed (Action on the three systems; tests on Ubuntu 3.13 and 24.04 with 3.9, macOS 3.9 and 3.13, Windows 3.13). Windows with Python 3.9 failed one test: Ctrl+Break was handled only after the 60 s command ended (exit code 130, but after 58 s). Rather than skip that test, Python 3.9 (end of life since October 2025) was dropped: CloneParity now requires 3.10, and CI runs 3.10 and 3.14 on the three systems. Commits `08094ed` and `ea5813f`: all 9 jobs passed, no test skipped. The same failure then came back on Windows with Python 3.10 (commits `e83faa9` and `a2fd2ef`), so 3.9 was not the cause. Reproduced locally with Python 3.10.20 (4 failures in 6 runs): when the interruption was handled as a 0.25 s `Popen.wait(timeout)` step ended, Python 3.10 waited again for the child with the time left, which was negative, and Windows read it as a wait of about 49 days. CloneParity now polls the process instead; after the fix, 10 of 10 local runs took 5.4 to 5.5 s. Commit `f9abbb5` (run 49167141655): all 9 jobs passed, including Windows with Python 3.10. macOS is tested only in GitHub Actions, not on a physical Mac. On 2026-12-13 the history was rewritten to replace a personal email address in commit metadata; the runs above still showed it, so each commit was run again on its own branch: `416bc71` failed again in the same way (macOS and Windows, and Python 3.9 on Ubuntu; run 49172505216), `cd38d50` and `96258ee` failed again on Python 3.9 on Ubuntu, `a1a975e`, `08094ed` and `ea5813f` passed again, and `ec6d378` and `a2fd2ef`, which had each failed one Windows job, passed all 9 jobs (runs 49172503525 and 49172504501): that failure was intermittent, which matches the cause found later. |
 | Python 3.10 | Full suite in CI on Ubuntu, macOS and Windows (run 49159648790). |
 
