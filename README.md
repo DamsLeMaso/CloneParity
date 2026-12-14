@@ -76,8 +76,8 @@ cloneparity list                                    # what a fresh clone lacks; 
 
 A single argument after `--` is run by the shell (`cloneparity check -- "make test && make lint"`).
 Reports: `--markdown`, `--json`, `--html`. All options: [docs/CLI.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/CLI.md).
-Walkthroughs: [tests pass locally but fail in CI](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/guides/tests-pass-locally-fail-in-ci.md),
-[a new worktree is missing .env and local config](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/guides/worktree-missing-files.md).
+Walkthroughs: [tests pass locally but fail in CI](https://damslemaso.github.io/CloneParity/guides/tests-pass-locally-fail-in-ci.html),
+[a new worktree is missing .env and local config](https://damslemaso.github.io/CloneParity/guides/worktree-missing-files.html).
 
 | Exit code | Status | Meaning |
 |---:|---|---|
@@ -177,6 +177,10 @@ It also warns about things that would still break after copying:
   with Codex CLI, which called `verify` then `check` and reported the missing
   file and its fix. Codex, Claude Code, OpenCode and Cursor configs are in
   [docs/MCP.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/MCP.md).
+  The server is also listed on
+  [Glama](https://glama.ai/mcp/servers/DamsLeMaso/CloneParity), where you can
+  browse its tools and quality score, or try it with Glama's
+  [MCP Inspector](https://glama.ai/mcp/inspector).
 - **Skill**: copy [skills/cloneparity](https://github.com/DamsLeMaso/CloneParity/tree/main/skills/cloneparity) to
   `~/.codex/skills/` or `~/.claude/skills/`.
 - **Rule of thumb for agents**: run `verify` before claiming that tests pass
