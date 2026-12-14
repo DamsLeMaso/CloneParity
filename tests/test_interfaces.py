@@ -33,8 +33,8 @@ class InterfaceTests(unittest.TestCase):
         argv = ["check", "--repo", str(self.repo.path), "--json", str(out / "r.json"),
                 "--markdown", str(out / "r.md"), "--html", str(out / "r.html"), "--quiet", "--",
                 *requires("local/a.txt", "local/b.txt"), "<script>x</script>"]
-        stdout = io.StringIO()
-        with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
             code = main(argv)
         self.assertEqual(code, 1)
         self.assertIn("ignored local/a.txt [fix: copy]", stdout.getvalue())
@@ -44,6 +44,11 @@ class InterfaceTests(unittest.TestCase):
         self.assertTrue(data["confirmed"])
         self.assertEqual(data["exit_code"], 1)
         home = str(Path.home())
+        from cloneparity.cli import _progress
+        with redirect_stderr(io.StringIO()) as progress:
+            _progress(f"CloneParity: {Path.home() / 'repo'} @ abc")
+        self.assertNotIn(home, progress.getvalue() + stderr.getvalue())
+        self.assertIn("~", progress.getvalue())
         for name in ("r.json", "r.md", "r.html"):
             text = (out / name).read_text(encoding="utf-8")
             self.assertNotIn(home, text, name)

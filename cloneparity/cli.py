@@ -12,7 +12,7 @@ from pathlib import Path
 from . import __version__
 from .engine import Analyzer, Options, UsageError, drop_tool_env_from_path, stderr_logger
 from .gitutil import GitError
-from .report import to_text, write_reports
+from .report import clean_text, to_text, write_reports
 
 EPILOG = """\
 examples:
@@ -146,8 +146,13 @@ def options_from(args, command="") -> Options:
         siblings=getattr(args, "sibling", []) or [],
         cache_dir=getattr(args, "cache_dir", None),
         diagnose=getattr(args, "action", "check") != "verify",
-        log=None if getattr(args, "quiet", True) else stderr_logger,
+        log=None if getattr(args, "quiet", True) else _progress,
     )
+
+
+def _progress(message: str) -> None:
+    # Same redaction as MCP progress: the home directory as ~, secret values hidden.
+    stderr_logger(clean_text(message))
 
 
 def _seconds(text: str) -> float:
