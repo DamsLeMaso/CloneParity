@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.0 - 2026-12-14
+
 - `--sibling NAME[=PATH]` (MCP: `siblings`): each checkout gets a clean clone
   of a neighbouring repository's `HEAD` at `../NAME`, reset before every
   experiment (including what `git status` does not show: empty directories,

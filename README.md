@@ -186,7 +186,7 @@ It also warns about things that would still break after copying:
 ## GitHub Action
 
 ```yaml
-- uses: DamsLeMaso/CloneParity@v1.1.0
+- uses: DamsLeMaso/CloneParity@v1.2.0
   with:
     mode: verify            # or check
     command: python -m pytest -q
