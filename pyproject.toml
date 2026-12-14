@@ -35,7 +35,7 @@ cloneparity = "cloneparity.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/DamsLeMaso/CloneParity"
-Documentation = "https://damslemaso.github.io/CloneParity/"
+Documentation = "https://github.com/DamsLeMaso/CloneParity/tree/main/docs"
 Source = "https://github.com/DamsLeMaso/CloneParity"
 Issues = "https://github.com/DamsLeMaso/CloneParity/issues"
 Changelog = "https://github.com/DamsLeMaso/CloneParity/blob/main/CHANGELOG.md"

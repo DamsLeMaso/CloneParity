@@ -152,7 +152,10 @@ minimal set of local items the command needs, verified, with fixes
 | `exclude`, `env`, `isolate_env` | | | As above. |
 
 `structuredContent` always carries the verdict, causes with their fix
-category, the fix plan and warnings; `format: "json"` adds every experiment.
+category, the fix plan and warnings. `experiments` is the number of
+experiments with `format: "summary"` or `"markdown"`, and the list of
+experiments with `format: "json"`. The result is not size-limited: with
+`format: "json"` and a long analysis it can be large.
 
 A failing analysis is a normal result (`status: broken`), not a tool error.
 Usage errors (missing `repo`, an argument of the wrong type, not a Git

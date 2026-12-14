@@ -29,8 +29,8 @@ jobs:
           command: python -m pytest -q
 ```
 
-No release tag exists yet: use `@main` for now, or better a commit SHA.
-Once a release is published, pin its tag.
+`@main` follows the latest changes. To pin a version, use a release tag
+(`@v1.1.0`) or, better, a commit SHA.
 
 ## Inputs
 
@@ -71,8 +71,10 @@ Example: report only, then act on the result.
 - A shallow checkout (the `actions/checkout` default) is enough: only `HEAD`
   is checked out in experiments. CloneParity prints a warning about it, which
   can be ignored.
-- The analysis runs the command many times. Set `--timeout` and
-  `--max-experiments` through `args` to bound the job's duration.
+- The analysis runs the command many times. Set `--timeout` through `args`
+  to bound the job's duration, and with `mode: check` also
+  `--max-experiments` (`verify` runs the command at most twice and rejects
+  that option).
 - Reports never contain secret file contents; detected tokens and values of
   secret-named environment variables are redacted. Review your command's
   output before making artifacts public.

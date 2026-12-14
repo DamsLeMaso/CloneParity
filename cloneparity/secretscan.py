@@ -39,7 +39,9 @@ MAX_SCAN_BYTES = 512 * 1024
 # (rule name, regex). When a regex has a group named "v", only that group is
 # the secret value (used for redaction); otherwise the whole match is.
 _RULES = [
-    ("private-key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"),
+    # The whole block, or up to the end of a cut output, so redaction hides the key itself.
+    ("private-key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
+                    r"(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|[A-Za-z0-9+/=\s]*)"),
     ("aws-access-key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     ("github-token", r"\bgh[pousr]_[A-Za-z0-9]{36,}\b"),
     ("github-pat", r"\bgithub_pat_[A-Za-z0-9_]{22,}\b"),
@@ -55,7 +57,8 @@ _RULES = [
     ("url-credentials", r"\b[a-z][a-z0-9+.\-]*://[^\s/:@]+:(?P<v>[^\s/@]{6,})@"),
     (
         "assignment",
-        r"(?i)\b(?:password|passwd|pwd|secret|secret[_-]?key|api[_-]?key|apikey|access[_-]?key"
+        # Also as the end of a longer name (`DB_PASSWORD`): `_` is a word character for `\b`.
+        r"(?i)(?<![A-Za-z0-9])(?:password|passwd|pwd|secret|secret[_-]?key|api[_-]?key|apikey|access[_-]?key"
         r"|auth[_-]?token|access[_-]?token|client[_-]?secret|private[_-]?key)\b[\"']?\s*[:=]\s*"
         r"[\"']?(?P<v>[A-Za-z0-9/+_.\-]{12,})",
     ),
@@ -65,7 +68,7 @@ _BYTES_RULES = [(name, re.compile(rx.encode())) for name, rx in _RULES]
 
 # Environment variable names whose values must never appear in a report.
 SECRET_ENV_HINTS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY",
-                    "ACCESS_KEY", "PRIVATE_KEY", "CREDENTIAL", "AUTH")
+                    "ACCESS_KEY", "PRIVATE_KEY", "CREDENTIAL", "AUTH", "_KEY", "DSN")
 
 
 def _name(path: str) -> str:

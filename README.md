@@ -76,8 +76,8 @@ cloneparity list                                    # what a fresh clone lacks; 
 
 A single argument after `--` is run by the shell (`cloneparity check -- "make test && make lint"`).
 Reports: `--markdown`, `--json`, `--html`. All options: [docs/CLI.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/CLI.md).
-Walkthroughs: [tests pass locally but fail in CI](https://damslemaso.github.io/CloneParity/guides/tests-pass-locally-fail-in-ci.html),
-[a new worktree is missing .env and local config](https://damslemaso.github.io/CloneParity/guides/worktree-missing-files.html).
+Walkthroughs: [tests pass locally but fail in CI](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/guides/tests-pass-locally-fail-in-ci.md),
+[a new worktree is missing .env and local config](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/guides/worktree-missing-files.md).
 
 | Exit code | Status | Meaning |
 |---:|---|---|

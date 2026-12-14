@@ -440,6 +440,9 @@ class Analyzer:
                 else:
                     add("modified", path)
         names = set(opts.env_names)
+        if os.name == "nt":  # names are case-insensitive: use the key os.environ holds
+            actual = {n.upper(): n for n in os.environ}
+            names = {actual.get(n.upper(), n) for n in names}
         if opts.isolate_env:
             base = {n.upper() for n in BASE_ENV}
             names |= {n for n in os.environ if n.upper() not in base}
@@ -1123,6 +1126,7 @@ class Analyzer:
                 "NOT confirmed: repeated runs disagreed, so the test may be flaky; treat the list as a hypothesis.")
         result.message = (f"A fresh checkout passes, but your local state breaks the command: "
                           f"{len(culprits)} local item(s) make it fail. {word}")
+        self._other_breakers(result, candidates, culprits)
         return True
 
     def _find_mixed(self, result: Result, candidates: list[Candidate]) -> bool:
@@ -1181,6 +1185,7 @@ class Analyzer:
                 "NOT confirmed: repeated runs disagreed, so the test may be flaky; treat the lists as hypotheses.")
         result.message = (f"A fresh checkout fails, and so does one with all local state: restoring {len(required)} "
                           f"local item(s) makes it pass, and {len(breaking)} other local item(s) break it. {word}")
+        self._other_breakers(result, candidates, breaking)
         return True
 
     def _nested_checkout(self, c: Candidate) -> str | None:
@@ -1237,6 +1242,36 @@ class Analyzer:
             self.warn("The in-place baseline changed the repository's working tree (git status differs).")
         return self._record("baseline in the original working tree", "original working tree", (), phase, out)
 
+    def _excluding(self, items: list[Candidate], causes: list[Candidate]) -> list[Candidate]:
+        """``items`` without ``causes``. A folder that contains a cause is
+        replaced by its other entries, so the rest of the folder still counts;
+        it is left out whole when its entries cannot be listed."""
+        out = []
+        for x in items:
+            if not any(_overlap(x, c) for c in causes):
+                out.append(x)
+            elif any(c.is_path and c.path.startswith(x.path + "/") for c in causes):
+                out += self._excluding(self._children(x) or [], causes)
+        return out
+
+    def _other_breakers(self, result: Result, candidates: list[Candidate], breaking: list[Candidate]) -> None:
+        """Do other local items break the command as well? One run with all the
+        local state except the breaking set: if it still fails, removing the
+        listed items is not the whole fix."""
+        if not self.opts.check_alternatives:
+            return
+        rest = self._excluding(candidates, breaking)
+        try:
+            if not rest or self.experiment(rest, "alternatives: everything except the breaking set").passed:
+                return
+        except BudgetExceeded:
+            self.warn("Other breaking items were not looked for: the experiment budget ran out.")
+            return
+        result.message += (" Other local items break it too: fixing only the listed ones is not enough; "
+                           "run the check again once they are fixed.")
+        self.warn("Other local items also break the command without the listed breaking set; "
+                  "they were not isolated.")
+
     def _alternatives(self, result: Result, candidates: list[Candidate], causes: list[Candidate],
                       replaceable: set) -> None:
         """Is each required item indispensable, or could other local items
@@ -1245,15 +1280,15 @@ class Analyzer:
             return
         if len(causes) <= MAX_ALTERNATIVE_CHECKS:
             # Is each item indispensable? Everything else that was found, with
-            # this item (and whatever contains it) left out.
+            # this item left out.
             for c in causes:
-                rest = [x for x in candidates if not _overlap(x, c)]
+                rest = self._excluding(candidates, [c])
                 rest += [y for y in causes if y != c and y not in rest and not _overlap(y, c)]
                 if rest and self.experiment(rest, f"alternatives: everything except {c.key}").passed:
                     replaceable.add(c)
             result.alternative = bool(replaceable)
         else:
-            others = [x for x in candidates if not any(_overlap(x, c) for c in causes)]
+            others = self._excluding(candidates, causes)
             if others:
                 result.alternative = self.experiment(others, "alternatives: other candidates without the required set").passed
 

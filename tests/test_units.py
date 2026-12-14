@@ -49,6 +49,10 @@ class SecretTests(unittest.TestCase):
         self.assertEqual(scan_bytes(b"-----BEGIN OPENSSH PRIVATE KEY-----\nabc"), "private-key")
         self.assertEqual(scan_bytes(f"aws={FAKE_AWS}".encode()), "aws-access-key")
         self.assertEqual(scan_bytes(b"db:\n  password: Sup3rS3cretValue\n"), "assignment")
+        for line in (b"DB_PASSWORD=hunter2hunter2xx", b"AWS_SECRET_ACCESS_KEY=abcd1234abcd1234abcd",
+                     b'STRIPE_SECRET_KEY: "abcd1234abcd1234"'):
+            self.assertEqual(scan_bytes(line), "assignment", line)
+        self.assertIsNone(scan_bytes(b"password_reset_url = some_long_route_name"))
         self.assertEqual(scan_bytes(b"postgres://app:hunter2hunter2@db/app"), "url-credentials")
         self.assertIsNone(scan_bytes(b"password: <set me>\nkeyboard layout\n"))
         self.assertIsNone(scan_bytes(b"\0\1\2 binary " + FAKE_GH.encode()))
@@ -60,6 +64,15 @@ class SecretTests(unittest.TestCase):
         self.assertNotIn("Sup3rS3cretValue", out)
         self.assertNotIn("LOCALSECRET99", out)
         self.assertIn("password=[REDACTED]", out)
+        pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG\n-----END PRIVATE KEY-----\nafter"
+        self.assertEqual(redact(pem), "[REDACTED]\nafter")
+        self.assertNotIn("MIIEvQ", redact("-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG\nAAAA"))
+        self.assertNotIn("hunter2hunter2xx", redact("DB_PASSWORD=hunter2hunter2xx"))
+
+    def test_secret_env_names(self):
+        from cloneparity.secretscan import secret_env_values
+        env = {"OPENAI_KEY": "abcdefgh", "SENTRY_DSN": "https://k@x.invalid/1", "KEYBOARD": "azerty12"}
+        self.assertEqual(secret_env_values(env), ["abcdefgh", "https://k@x.invalid/1"])
 
 
 class PathTests(unittest.TestCase):
@@ -86,6 +99,12 @@ class ReportTests(unittest.TestCase):
         home = str(Path.home())
         text = f"{home}/a {home.replace(chr(92), '/')}/b {home.replace(chr(92), chr(92) * 2)}/c"
         self.assertEqual(_sanitize(text, set(), _home_variants(), True), "~/a ~/b ~/c")
+
+    def test_home_replacement_stops_at_a_name_boundary(self):
+        from cloneparity.report import _sanitize
+        self.assertEqual(_sanitize("/home/a/x /home/ab/x", set(), ["/home/a"], True), "~/x /home/ab/x")
+        if os.name == "nt":
+            self.assertEqual(_sanitize("c:\\users\\bob\\x", set(), ["C:\\Users\\Bob"], True), "~\\x")
 
 
 class DdminTests(unittest.TestCase):
@@ -149,8 +168,61 @@ class RecommendTests(unittest.TestCase):
         self.assertEqual(plan["worktreeinclude"], ["config/local.toml", "data/", "odd\\[1\\]\\#.txt"])
         self.assertEqual(len(plan["setup"]), 1)  # deduplicated
         self.assertEqual(plan["commit"], ['git add -- "my file.py"'])
+        odd = fix_plan([{"kind": "untracked", "path": "$(id).txt", "fix": "clean"},
+                        {"kind": "untracked", "path": "it's `x`.py"},
+                        {"kind": "ignored", "path": "a\n.env.json"}], lambda p: False)
+        self.assertEqual(odd["cleanup"], ["git clean -fd -- '$(id).txt'   # -n to preview"])
+        self.assertEqual(odd["commit"], ["git add -- 'it'\\''s `x`.py'"])
+        self.assertNotIn("worktreeinclude", odd)  # a name with a line break is not a pattern
         self.assertEqual(plan["env"], ["API_URL"])
         self.assertEqual(fix_plan([], lambda p: False), {})
+
+
+class McpTests(unittest.TestCase):
+    def test_deeply_nested_json_does_not_stop_the_server(self):
+        import io
+        import json
+        from cloneparity.mcp import serve
+        out = io.StringIO()
+        serve(["[" * 100000 + "\n", json.dumps({"jsonrpc": "2.0", "id": 7, "method": "ping"}) + "\n"], out)
+        replies = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(replies[0]["error"]["code"], -32700)
+        self.assertEqual(replies[-1], {"jsonrpc": "2.0", "id": 7, "result": {}})
+
+    def test_timeout_must_be_positive_and_finite(self):
+        import io
+        from contextlib import redirect_stderr
+        from cloneparity.cli import main
+        from cloneparity.mcp import InvalidParams, call_tool
+        missing = str(Path(tempfile.gettempdir()) / "cp-no-such-repo")
+        for bad in (float("nan"), float("inf"), 0, -1):
+            with self.assertRaises(InvalidParams):
+                call_tool("cloneparity_verify", {"repo": missing, "command": "x", "timeout": bad})
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(["verify", "--repo", missing, "--timeout", "nan", "--", "x"]), 4)
+        self.assertIn("--timeout", err.getvalue())
+
+    def test_errors_hide_the_home_directory(self):
+        import io
+        import json
+        import threading
+        from cloneparity.mcp import Server
+        out = io.StringIO()
+        missing = str(Path.home() / "cp-no-such-repo")
+        Server(out)._call(1, "cloneparity_list", {"arguments": {"repo": missing}}, threading.Event())
+        text = json.loads(out.getvalue())["result"]["content"][0]["text"]
+        self.assertIn("cp-no-such-repo", text)
+        self.assertNotIn(str(Path.home()), text)
+
+    def test_mcp_mode_installs_the_stop_signals(self):
+        import signal
+        from unittest import mock
+        from cloneparity import cli
+        seen = []
+        with mock.patch("cloneparity.mcp.serve", lambda: seen.append(signal.getsignal(signal.SIGTERM)) or 0):
+            self.assertEqual(cli.main(["mcp"]), 0)
+        self.assertEqual(seen, [cli._interrupt])
+        self.assertIsNot(signal.getsignal(signal.SIGTERM), cli._interrupt)  # restored
 
 
 class ToolEnvPathTests(unittest.TestCase):

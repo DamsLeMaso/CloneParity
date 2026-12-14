@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
 from dataclasses import asdict
 from pathlib import Path
 
@@ -40,9 +41,16 @@ def _sanitize(value, secrets, homes, include_output):
     if isinstance(value, str):
         text = redact(value, secrets)
         for home in homes:
-            text = text.replace(home, "~")
+            # Not inside a longer name (`/home/a` in `/home/ab`); any case on Windows.
+            text = re.sub(re.escape(home) + r"(?![\w.-])", "~", text,
+                          flags=re.IGNORECASE if os.name == "nt" else 0)
         return text
     return value
+
+
+def clean_text(text: str) -> str:
+    """A message shown outside a report (MCP error or progress): same redaction."""
+    return _sanitize(text, secret_env_values(), _home_variants(), True)
 
 
 def to_dict(result: Result, include_output: bool = True) -> dict:

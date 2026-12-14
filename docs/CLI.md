@@ -20,8 +20,12 @@ cloneparity mcp
 - `mcp` starts the [MCP server](MCP.md).
 
 `verify` accepts the options of `check` that make sense for one or two runs:
-candidates, `--setup`, `--timeout`, `--repeat`, `--layout`, `--workdir`,
-reports.
+candidates, `--setup`, `--sibling`, `--timeout`, `--repeat`, `--layout`,
+`--fresh-checkouts`, `--allow-external-links`, `--cache-dir`, `--workdir`,
+`--keep-workdir`, reports, `--no-output` and `--quiet`. It rejects the
+search options (`--max-experiments`, `--verify-runs`, `--no-refine`,
+`--no-alternatives`, `--skip-baseline`, `--baseline-in-place`,
+`--write-worktreeinclude`) with exit code 4.
 
 The command comes after `--`. With several arguments it is run directly; with
 a single argument it is run by the shell, so `-- "npm ci && npm test"` works.
@@ -64,7 +68,7 @@ It runs from the root of each checkout with `CLONEPARITY=1` set.
 | `--json FILE`, `--markdown FILE`, `--html FILE` | | Reports. The HTML report is a single file with no external resources. |
 | `--no-output` | | Leave command output out of reports. |
 | `--quiet` | | No progress on stderr. |
-| `--write-worktreeinclude` | | After a `broken` result, append the `copy` items (ignored, non-secret files) to the repository's `.worktreeinclude`, keeping existing lines. This is the only option besides `--baseline-in-place` that writes to your repository. |
+| `--write-worktreeinclude` | | After a confirmed `broken` result (nothing is written otherwise), append the `copy` items (ignored, non-secret files) to the repository's `.worktreeinclude`, keeping existing lines. This is the only option besides `--baseline-in-place` that writes to your repository. |
 
 ## Exit codes
 
@@ -72,7 +76,7 @@ It runs from the root of each checkout with `CLONEPARITY=1` set.
 |---:|---|
 | 0 | `parity` |
 | 1 | `broken` |
-| 2 | `inconclusive` |
+| 2 | `inconclusive` (`check` only) |
 | 3 | `baseline_failed` (with `check`, `causes` may list items that break the command and items it needs) |
 | 4 | usage, Git or output error (a report or `.worktreeinclude` that cannot be written) |
 | 130 | `interrupted` |

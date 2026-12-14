@@ -137,6 +137,19 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(result.alternative)
         self.assertIn("more than one way", result.message)
 
+    def test_or_dependency_inside_a_refined_folder(self):
+        # Either data/a.json or data/b.json is enough. Refinement narrows the
+        # folder data/ to one file; the other file of that folder is the alternative.
+        repo = self.make("data/\n", local={"data/a.json": "a", "data/b.json": "b"})
+        cmd = py("import pathlib, sys; sys.exit(0 if pathlib.Path('data/a.json').exists() "
+                 "or pathlib.Path('data/b.json').exists() else 1)")
+        result = analyze(repo.path, Options(command=cmd))
+        self.assertEqual(result.status, engine.BROKEN)
+        self.assertEqual(len(result.causes), 1)
+        self.assertIn(paths(result)[0], ("data/a.json", "data/b.json"))
+        self.assertTrue(result.alternative)
+        self.assertTrue(result.causes[0].get("replaceable"), result.causes[0])
+
     def test_nested_directory_refinement(self):
         local = {f"data/{d}/f{i}.txt": "x" for d in ("x", "y", "z") for i in range(4)}
         local["data/y/deep/need.bin"] = "n"
@@ -155,6 +168,18 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result.causes[0]["kind"], "env")
         self.assertEqual(result.causes[0]["path"], "CP_TEST_TOKEN")
         self.assertNotIn("envsecretvalue123", to_json(result))
+
+    @unittest.skipUnless(os.name == "nt", "environment names are case-insensitive on Windows only")
+    def test_env_name_in_another_case(self):
+        # Windows upper-cases the keys of os.environ: `--env Cp_Mixed_Case`
+        # must still remove CP_MIXED_CASE from the experiments that leave it out.
+        os.environ["CP_MIXED_CASE"] = "1"
+        self.addCleanup(os.environ.pop, "CP_MIXED_CASE", None)
+        repo = self.make("")
+        cmd = py("import os, sys; sys.exit('CP_MIXED_CASE' not in os.environ)")
+        result = analyze(repo.path, Options(command=cmd, env_names=["Cp_Mixed_Case"]))
+        self.assertEqual(result.status, engine.BROKEN, result.message)
+        self.assertEqual([(c["kind"], c["path"]) for c in result.causes], [("env", "CP_MIXED_CASE")])
 
     def test_isolate_env(self):
         os.environ["CP_TEST_MODE"] = "on"
@@ -472,6 +497,25 @@ class DiagnosisTests(unittest.TestCase):
         self.assertIn("git clean -fdX -- build/stale.out   # -n to preview", r.fixes["cleanup"])
         text = to_text(r)
         self.assertLess(text.index("required:"), text.index("breaking:"))
+
+    def test_other_breaking_items_are_reported(self):
+        # Each stale file alone makes the command fail: removing the one found
+        # first is not enough, and the result must not present it as the whole fix.
+        repo = self.make("*.stale\n", tracked={"src/app.txt": "x"}, local={"a.stale": "a", "b.stale": "b"})
+        cmd = py("import pathlib, sys; sys.exit(any(pathlib.Path(p).exists() for p in ('a.stale', 'b.stale')))")
+        r = analyze(repo.path, Options(command=cmd))
+        self.assertEqual(r.status, engine.BASELINE_FAILED, r.message)
+        self.assertEqual(len(r.causes), 1)
+        self.assertIn("not enough", r.message)
+        self.assertTrue(any("also break" in w for w in r.warnings), r.warnings)
+        # Mixed search: a needed config, and two stale files that each break it.
+        repo = self.make("*.stale\n", local={"app.cfg": "c", "a.stale": "a", "b.stale": "b", "notes.txt": "n"})
+        cmd = py("import os, sys; sys.exit(0 if os.path.exists('app.cfg') and not "
+                 "any(os.path.exists(p) for p in ('a.stale', 'b.stale')) else 1)")
+        r = analyze(repo.path, Options(command=cmd))
+        self.assertEqual(r.status, engine.BASELINE_FAILED, r.message)
+        self.assertIn("not enough", r.message)
+        self.assertTrue(any("also break" in w for w in r.warnings), r.warnings)
 
     def test_sibling_repository(self):
         # The command reads ../lib, another repository next to this one.

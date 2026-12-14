@@ -146,6 +146,7 @@ class Transfer:
             return
         src = self.repo.joinpath(*rel.split("/"))
         if not os.path.lexists(src):
+            log.unreadable[rel] = "vanished from the working tree after discovery"
             return
         dest.parent.mkdir(parents=True, exist_ok=True)
         self._copy_entry(src, dest, rel, log, skip)

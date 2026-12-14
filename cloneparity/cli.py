@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import signal
 import sys
 from pathlib import Path
@@ -94,7 +95,7 @@ def _run_options(check: argparse.ArgumentParser) -> None:
     check.add_argument("--sibling", metavar="NAME[=PATH]", action="append", default=[],
                        help="another repository the command reads at ../NAME: each checkout gets a clean checkout "
                             "of its HEAD there (PATH defaults to ../NAME; repeatable)")
-    check.add_argument("--timeout", type=float, default=600, help="seconds per run (default 600)")
+    check.add_argument("--timeout", type=_seconds, default=600, help="seconds per run (default 600)")
     check.add_argument("--repeat", type=int, default=1,
                        help="run the command N times per experiment; it passes only if every run passes")
     check.add_argument("--layout", choices=["clone", "worktree"], default="clone",
@@ -149,6 +150,13 @@ def options_from(args, command="") -> Options:
     )
 
 
+def _seconds(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("must be a positive number of seconds")
+    return value
+
+
 def _interrupt(signum, frame):
     raise KeyboardInterrupt
 
@@ -182,9 +190,6 @@ def main(argv: list[str] | None = None) -> int:
     # Under uvx, CloneParity's own environment is first on PATH; the checked
     # command must find the user's python, pytest, etc., not this one's.
     drop_tool_env_from_path()
-    if args.action == "mcp":
-        from .mcp import serve
-        return serve()
     # A CI cancellation or `kill` ends the analysis like Ctrl+C: processes are
     # stopped and the work directory is removed. A signal that is already
     # ignored (nohup) stays ignored; the previous handlers are restored.
@@ -199,6 +204,9 @@ def main(argv: list[str] | None = None) -> int:
         except (ValueError, OSError):  # not the main thread
             pass
     try:
+        if args.action == "mcp":  # the server also stops its analyses on these signals
+            from .mcp import serve
+            return serve()
         return _run(args)
     finally:
         for sig, old in saved.items():

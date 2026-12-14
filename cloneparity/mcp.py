@@ -11,6 +11,7 @@ progress token, every experiment is reported with `notifications/progress`.
 from __future__ import annotations
 
 import json
+import math
 import sys
 import threading
 import traceback
@@ -18,7 +19,7 @@ import traceback
 from . import __version__
 from .engine import Analyzer, Options, UsageError
 from .gitutil import GitError
-from .report import to_dict, to_markdown, to_text
+from .report import clean_text, to_dict, to_markdown, to_text
 
 SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -104,13 +105,19 @@ def _get(args: dict, name: str, kind, default=None):
     return value
 
 
+def _timeout(value: float) -> float:
+    if not math.isfinite(value) or value <= 0:
+        raise InvalidParams("'timeout' must be a positive number of seconds")
+    return value
+
+
 def _options(args: dict, command: str = "", log=None, cancel=None, diagnose: bool = True) -> Options:
     layout = _get(args, "layout", str, "clone")
     if layout not in ("clone", "worktree"):
         raise InvalidParams("'layout' must be 'clone' or 'worktree'")
     return Options(
         command=command, setup=_get(args, "setup", str) or None,
-        timeout=_get(args, "timeout", float, 600.0), max_experiments=_get(args, "max_experiments", int, 60),
+        timeout=_timeout(_get(args, "timeout", float, 600.0)), max_experiments=_get(args, "max_experiments", int, 60),
         excludes=_get(args, "exclude", list, []), env_names=_get(args, "env", list, []),
         isolate_env=_get(args, "isolate_env", bool, False), layout=layout,
         siblings=_get(args, "siblings", list, []),
@@ -218,7 +225,7 @@ class Server:
             self._reply(mid, {"tools": TOOLS})
         elif method == "tools/call":
             name = params.get("name")
-            if name not in _TOOL_NAMES:
+            if not isinstance(name, str) or name not in _TOOL_NAMES:
                 self._reply(mid, error={"code": -32602, "message": f"unknown tool: {name}"})
                 return
             event = threading.Event()
@@ -237,14 +244,15 @@ class Server:
         def progress(line: str) -> None:
             count[0] += 1
             self.send({"jsonrpc": "2.0", "method": "notifications/progress",
-                       "params": {"progressToken": token, "progress": count[0], "message": line[:200]}})
+                       "params": {"progressToken": token, "progress": count[0], "message": clean_text(line)[:200]}})
         try:
             result = call_tool(name, params.get("arguments") or {}, log=progress if token is not None else None,
                                cancel=event)
             if not event.is_set():  # no response to a cancelled request
                 self._reply(mid, result)
         except (GitError, UsageError, ValueError, OSError) as exc:
-            self._reply(mid, {"content": [{"type": "text", "text": f"cloneparity error: {exc}"}], "isError": True})
+            self._reply(mid, {"content": [{"type": "text", "text": f"cloneparity error: {clean_text(str(exc))}"}],
+                              "isError": True})
         except Exception as exc:  # keep the server alive
             traceback.print_exc(file=sys.stderr)
             self._reply(mid, error={"code": -32603, "message": f"internal error: {exc}"})
@@ -274,7 +282,7 @@ def serve(stdin=None, stdout=None) -> int:
                 continue
             try:
                 message = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):  # RecursionError: absurdly nested JSON
                 server.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
                 continue
             try:

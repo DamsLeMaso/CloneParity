@@ -42,6 +42,33 @@
   (a dotted path such as `.auth/`, a config extension, `local` in the name).
 - `OLDPWD` is no longer reported as a variable pointing into the
   repository: it is the shell's previous directory, not a setting.
+- Secret detection missed common names such as `DB_PASSWORD` and
+  `AWS_SECRET_ACCESS_KEY` in file contents and output, redacted only the
+  first line of a private key, and did not treat `*_KEY` or `*_DSN`
+  variables as secret. All three are covered now.
+- Suggested commands quoted unusual file names with double quotes, where
+  `$(...)` still runs in bash and PowerShell; such names now get single
+  quotes. A name containing a line break is no longer written to
+  `.worktreeinclude`.
+- MCP server: a deeply nested JSON message stopped it, and `SIGTERM` did not
+  stop running analyses (the handler was installed after the server
+  started). Error and progress messages now hide secrets and the home
+  directory like reports do. A non-string tool name gets an invalid-params
+  error.
+- `--timeout` (and the MCP `timeout` argument) rejects zero, negative and
+  non-finite values instead of starting an analysis that cannot work.
+- The home directory was replaced inside longer names (`/home/a` in
+  `/home/ab`), and not at all on Windows when its case differed.
+- When local state breaks the command, a second, independent breaker went
+  unnoticed: the report said every item was found and the suggested cleanup
+  left the command failing. One more run, without the listed items, now
+  checks it, and the report says when the cleanup is not enough.
+- On Windows, `--env MyToken` had no effect when the variable is set as
+  `MYTOKEN`: the variable stayed in every run and the result was a false
+  `parity`. Names now match whatever case the environment uses.
+- An alternative source inside the same folder (`data/b.json` for
+  `data/a.json`) was never tried, so an OR dependency there was reported as
+  a single required file.
 
 ## 1.1.0 - 2026-12-13
 

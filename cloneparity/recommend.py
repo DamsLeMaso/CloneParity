@@ -64,12 +64,12 @@ def recommend(kind: str, path: str) -> str:
         return (f"Document `{name}` (README or `.env.example`), give it a safe default, "
                 "or set it in CI; the test should not rely on a value only your shell has.")
     if kind == "untracked":
-        return f"Commit it (`git add {path}`) if it belongs to the project, or generate it in a setup step."
+        return f"Commit it (`git add {_arg(path)}`) if it belongs to the project, or generate it in a setup step."
     if kind == "modified":
         return "Commit the local modification (the committed version is not enough), or make the code not need it."
     if kind == "deleted":
         return ("The committed version breaks the command while your local deletion fixes it: "
-                f"commit the deletion (`git rm {path}`).")
+                f"commit the deletion (`git rm {_arg(path)}`).")
     for part in parts:
         if part in DEPENDENCY_DIRS:
             return (f"`{part}` usually holds installed dependencies: run `{DEPENDENCY_DIRS[part]}` in a setup step "
@@ -82,11 +82,11 @@ def recommend(kind: str, path: str) -> str:
                 "(setup script, CI step), or commit it if it is hand-written.")
     if _test_code(parts):
         return ("Test code is ignored by a `.gitignore` rule, so clones and CI do not have it: commit it "
-                f"(`git check-ignore -v {path}` shows the rule).")
+                f"(`git check-ignore -v {_arg(path)}` shows the rule).")
     if name.endswith(CONFIG_EXT) or name.startswith("."):
         return (f"Local configuration: list it in `.worktreeinclude` so agent worktrees get a copy, and for fresh "
                 f"clones and CI commit a template (e.g. `{name}.example`) or give the code a default.")
-    return (f"Ignored local file: commit it if it is source or data (`git check-ignore -v {path}` shows the rule); "
+    return (f"Ignored local file: commit it if it is source or data (`git check-ignore -v {_arg(path)}` shows the rule); "
             "if it must stay local, list it in `.worktreeinclude` and produce it in a setup step for CI.")
 
 
@@ -104,8 +104,16 @@ def _pattern(path: str, is_dir: bool) -> str:
 
 
 def _arg(path: str) -> str:
-    """Quote a path for a shell command line when it needs it."""
-    return path if path and all(ch.isalnum() or ch in "._-/+@=:," for ch in path) else '"' + path.replace('"', '\\"') + '"'
+    """Quote a path for a shell command line when it needs it.
+
+    Double quotes when nothing in the name is expanded inside them (they also
+    work in cmd.exe); otherwise POSIX single quotes, so a file named
+    `$(...)` or with a backquote is never run by bash or PowerShell."""
+    if path and all(ch.isalnum() or ch in "._-/+@=:," for ch in path):
+        return path
+    if not any(ch in path for ch in '$`"\\!\'\n\r'):
+        return '"' + path + '"'
+    return "'" + path.replace("'", "'\\''") + "'"
 
 
 def fix_plan(causes: list[dict], is_dir) -> dict:
@@ -126,13 +134,14 @@ def fix_plan(causes: list[dict], is_dir) -> dict:
         elif fix == "worktree":
             plan["cleanup"].append(f"git worktree remove -- {_arg(path)}   # once merged; or skip it in the tool")
         elif fix == "repository":
-            plan["cleanup"].append(f"# nested repository {path}: skip it in the tool, or move it out")
+            plan["cleanup"].append(f"# nested repository {_arg(path)}: skip it in the tool, or move it out")
         elif fix == "unset":
             plan["cleanup"].append(f"unset {path}")
         elif fix == "env":
             plan["env"].append(path)
         elif fix == "copy":
-            plan["worktreeinclude"].append(_pattern(path, is_dir(path)))
+            if "\n" not in path and "\r" not in path:  # a pattern is one line
+                plan["worktreeinclude"].append(_pattern(path, is_dir(path)))
         elif fix == "install":
             part = next(p for p in path.split("/") if p in DEPENDENCY_DIRS)
             plan["setup"].append(DEPENDENCY_DIRS[part])
