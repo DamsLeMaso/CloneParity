@@ -84,6 +84,10 @@ because Git matches case-insensitively here (Windows, macOS): `api/data/`
 also hides `api/Data/`. Linux clones and CI behave differently. Fix the rule;
 do not add an exception.
 
+`ignored_folder` (with `ignore_rule`) means the item sits under a folder that
+a rule ignores as a whole. A `!` exception cannot re-include a file there:
+if the folder is source or tests, remove or narrow the rule and commit it.
+
 Warnings matter: an absolute path of this checkout inside a required file, or
 an environment variable pointing into the repository, will break in any other
 location even after copying.

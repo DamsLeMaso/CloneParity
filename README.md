@@ -156,6 +156,13 @@ It also warns about things that would still break after copying:
   [benchmarks/cases.py](https://github.com/DamsLeMaso/CloneParity/blob/main/benchmarks/cases.py) but have not been run yet.
   Commit SHAs and reproduction steps are in
   [docs/VALIDATION.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/VALIDATION.md).
+- **Two more, run by hand, each exposing a flaw in 1.1.0 that is now fixed.**
+  [dividedworld#1149](https://github.com/keithpickering/dividedworld/issues/1149):
+  an ignored `web/dist` breaks a license check; 1.1.0 named one file of the
+  folder instead of the folder.
+  [tktkscraper](https://github.com/d3v-shailu/tktkscraper/commit/6477af089):
+  a `tests` rule hid the whole test suite; 1.1.0 suggested `.worktreeinclude`
+  instead of the rule to remove.
 - **Multi-language benchmark.** [benchmarks/run.py](https://github.com/DamsLeMaso/CloneParity/blob/main/benchmarks/run.py)
   builds ten scenarios with real toolchains: Python, Node.js, Rust
   (`include_str!`), .NET and Java. Each scenario has one known hidden

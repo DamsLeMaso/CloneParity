@@ -31,6 +31,14 @@
   copies its objects as read-only packs, and any read-only file blocked the
   in-place reset. Read-only files under `.git` no longer count; on a
   6,200-file shallow clone, a run went from 628 s to 168 s.
+- An ignored file under an ignored folder (`tests` in `worker/.gitignore`)
+  was advised as a copy into `.worktreeinclude`, which leaves CI without it,
+  and a `!` exception cannot re-include it. The report now gives the
+  folder and its rule (`ignored_folder`, `ignore_rule`) and suggests
+  removing the rule and committing the folder; files under a `tests` or
+  `spec` folder count as code to commit.
+- `OLDPWD` is no longer reported as a variable pointing into the
+  repository: it is the shell's previous directory, not a setting.
 
 ## 1.1.0 - 2026-12-13
 

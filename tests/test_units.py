@@ -129,6 +129,12 @@ class RecommendTests(unittest.TestCase):
         self.assertEqual(classify("ignored", "packages/a/x.txt"), "copy")  # monorepo source, not dependencies
         self.assertEqual(classify("untracked", "src/new.py"), "commit")
         self.assertEqual(classify("env", "API_URL"), "env")
+        self.assertEqual(classify("ignored", "worker/tests/conftest.py"), "commit")  # test code
+        self.assertEqual(classify("ignored", "tests/.env.local"), "copy")  # a local dotfile, not test code
+        folder = [{"kind": "ignored", "path": f"w/tests/{n}", "fix": "commit", "ignored_folder": "w/tests",
+                   "ignore_rule": "w/.gitignore:1:tests"} for n in ("a.py", "b.py")]
+        self.assertEqual(fix_plan(folder, lambda p: False)["commit"],
+                         ["# remove or narrow the rule w/.gitignore:1:tests, then:", "git add -- w/tests"])
         causes = [{"kind": "ignored", "path": "config/local.toml"}, {"kind": "ignored", "path": "data"},
                   {"kind": "ignored", "path": "a/node_modules"}, {"kind": "ignored", "path": "b/node_modules"},
                   {"kind": "ignored", "path": "odd[1]#.txt"}, {"kind": "untracked", "path": "my file.py"},

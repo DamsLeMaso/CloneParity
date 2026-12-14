@@ -158,6 +158,10 @@ inside the expected folder as a match.
 Cases that were examined and not kept:
 
 - aibox: the test fails on Windows for an unrelated POSIX reason.
+- compendium (a test fixture restored from its fix commit): the section's
+  own suite still fails once on Windows, because the demo writes its trace
+  in text mode and the check compares lines ending in `\r`. Without a
+  clean pass/fail on this machine, the case is left out.
 - esphome (two cases), arclang, Game-Lab, rtogtor and rgt-vault were
   confirmed through the API only and not scripted. Reasons:
   - esphome needs a dependency install that takes several minutes;
@@ -167,6 +171,36 @@ Cases that were examined and not kept:
   - rgt-vault needs Go, which is not installed on this machine.
 - None of the bugs found came from an environment variable. The env-variable
   detection is therefore validated only on synthetic scenarios (section 4).
+
+### A test suite hidden by its own rule
+
+[d3v-shailu/tktkscraper 6477af0](https://github.com/d3v-shailu/tktkscraper/commit/6477af089),
+"track worker test suite (was gitignored, caused empty CI run)": a `tests`
+line in `worker/.gitignore` hid the whole `worker/tests` folder (19 files).
+At the parent commit, `python -m pytest` in `worker/` collects nothing in a
+fresh clone (exit code 5) and passes 175 tests on the author's machine. The
+19 files were restored from the fix commit, unstaged, plus the usual three
+decoys. Run by hand in a separate virtualenv with the worker's dependencies,
+with the GitHub tokens removed from the environment; the tests mock every
+network call.
+
+```powershell
+cloneparity check --repo tktkscraper -- "cd worker && python -m pytest"
+```
+
+| CloneParity | Required items (fix) | Suggested fix | Experiments | Time |
+|---|---|---|---|---|
+| 1.1.0 | `conftest.py`, `helpers.py`, `test_analytics.py` under `worker/tests` (copy) | list the 3 files in `.worktreeinclude` | 33 | 48 s |
+| folder rule reported | the same 3 files (commit) | remove or narrow `worker/.gitignore:2:tests`, then `git add -- worker/tests` | 33 | 75 s |
+
+The 3 files are a 1-minimal set: pytest passes as soon as one test module
+and its helpers are there. 1.1.0 proved the right thing and advised the
+wrong one: a copy into agent worktrees would have left CI without tests,
+and a `!` exception in `.gitignore` cannot re-include a file under an
+ignored folder. The report now names the topmost ignored folder and its
+rule, and files under a `tests`/`spec` folder count as code to commit. The
+suggested fix is the one the author made. No decoy was reported. Windows 11,
+Python 3.13.15, pytest 9, 2026-12-14.
 
 ### Reverse mode: local state that breaks the command
 

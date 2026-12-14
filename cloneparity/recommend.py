@@ -28,6 +28,7 @@ BUILD_DIRS = {"dist", "build", "out", "bin", "obj", "generated", "gen", ".next",
               "coverage", "cmake-build-debug", "cmake-build-release", ".angular", ".turbo"}
 CONFIG_EXT = (".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".properties", ".xml", ".env")
 FIXTURE_HINTS = ("fixture", "testdata", "test_data", "tests/data", "snapshots", "__snapshots__", "golden")
+TEST_DIRS = {"test", "tests", "spec", "specs", "__tests__"}
 
 
 def classify(kind: str, path: str) -> str:
@@ -42,6 +43,8 @@ def classify(kind: str, path: str) -> str:
         return "commit"
     if any(part in BUILD_DIRS for part in parts):
         return "build"
+    if any(part in TEST_DIRS for part in parts[:-1]) and not parts[-1].startswith("."):
+        return "commit"  # tests and their helpers, not a local dotfile
     return "copy"
 
 
@@ -69,6 +72,9 @@ def recommend(kind: str, path: str) -> str:
     if any(part in BUILD_DIRS for part in parts):
         return ("Looks like generated output: add the build or generation step before the command "
                 "(setup script, CI step), or commit it if it is hand-written.")
+    if any(part in TEST_DIRS for part in parts[:-1]) and not name.startswith("."):
+        return ("Test code is ignored by a `.gitignore` rule, so clones and CI do not have it: commit it "
+                f"(`git check-ignore -v {path}` shows the rule).")
     if name.endswith(CONFIG_EXT) or name.startswith("."):
         return (f"Local configuration: list it in `.worktreeinclude` so agent worktrees get a copy, and for fresh "
                 f"clones and CI commit a template (e.g. `{name}.example`) or give the code a default.")
@@ -130,6 +136,9 @@ def fix_plan(causes: list[dict], is_dir) -> dict:
             plan["commit"].append(f"git add -- {_arg(path)}")
         elif kind == "deleted":
             plan["commit"].append(f"git rm -- {_arg(path)}")
+        elif kind == "ignored" and c.get("ignored_folder"):
+            plan["commit"].append(f"# remove or narrow the rule {c.get('ignore_rule') or '?'}, then:")
+            plan["commit"].append(f"git add -- {_arg(c['ignored_folder'])}")
         elif kind == "ignored":
             plan["commit"].append(f"git add -f -- {_arg(path)}   # and un-ignore it in .gitignore")
         else:

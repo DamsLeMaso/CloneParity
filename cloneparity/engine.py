@@ -299,9 +299,27 @@ class Analyzer:
                                       f"(core.ignorecase=true; rule {rule or '?'}). On Linux CI the same rule does "
                                       "not match, so behaviour differs by OS. Anchor or fix the rule's case and "
                                       "commit the file.")
+        elif c.kind == "ignored" and item["fix"] in ("commit", "copy"):
+            folder = self._ignored_folder(c.path)
+            if folder:
+                rule = git(["check-ignore", "-v", "--", folder + "/"], self.repo, check=False).split("\t")[0].strip()
+                item["ignored_folder"], item["ignore_rule"] = folder, rule
+                if item["fix"] == "commit":
+                    item["recommendation"] = (
+                        f"The whole folder `{folder}` is ignored (rule {rule or '?'}), so clones and CI lack it, "
+                        "and a `!` exception cannot re-include a file under an ignored folder: remove or narrow "
+                        f"the rule, then commit `{folder}`.")
         if replaceable:
             item["replaceable"] = True
         return item
+
+    def _ignored_folder(self, path: str) -> str | None:
+        """The topmost ancestor directory of ``path`` that an ignore rule
+        matches, or None when only the item itself is ignored."""
+        parts = path.split("/")
+        ancestors = ["/".join(parts[:i]) + "/" for i in range(1, len(parts))]
+        ignored = {a.rstrip("/") for a in ignored_among(self.repo, ancestors)}
+        return next((a.rstrip("/") for a in ancestors if a.rstrip("/") in ignored), None)
 
     def _ignored_only_by_case(self, rel: str) -> bool:
         if git(["config", "--bool", "core.ignorecase"], self.repo, check=False).strip() != "true":
@@ -336,7 +354,9 @@ class Analyzer:
         spellings = [s.decode() for s in self._repo_spellings()]
         # The repository path itself or a path under it, not /srv/app-tools for /srv/app.
         pattern = re.compile("|".join(re.escape(s) + r"(?=$|[\\/;:\s\"'])" for s in spellings))
-        return sorted(n for n, v in os.environ.items() if n.upper() != "PWD" and pattern.search(v.lower()))
+        # PWD and OLDPWD are the shell's own record of directories, not settings a tool reads.
+        return sorted(n for n, v in os.environ.items()
+                      if n.upper() not in ("PWD", "OLDPWD") and pattern.search(v.lower()))
 
     def _absolute_path_check(self, result: Result, causes: list[Candidate]) -> None:
         """Required files that contain this repository's absolute path: copied

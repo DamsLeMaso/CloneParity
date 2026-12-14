@@ -544,11 +544,12 @@ class DiagnosisTests(unittest.TestCase):
     def test_absolute_path_and_env_pointing_into_repo(self):
         repo = self.make("local/\n")
         repo.write({"local/settings.cfg": f"root = {repo.path}\n"})
-        with mock.patch.dict(os.environ, {"CP_TEST_HOME": str(repo.path / "local")}):
+        with mock.patch.dict(os.environ, {"CP_TEST_HOME": str(repo.path / "local"), "OLDPWD": str(repo.path)}):
             result = analyze(repo.path, Options(command=requires("local/settings.cfg")))
         self.assertEqual(result.status, engine.BROKEN)
         self.assertEqual(result.absolute_paths, ["local/settings.cfg"])
         self.assertIn("CP_TEST_HOME", result.environment["env_pointing_into_repo"])
+        self.assertNotIn("OLDPWD", result.environment["env_pointing_into_repo"])  # the shell's, not a setting
         self.assertTrue(any("absolute path" in w for w in result.warnings))
 
     def test_absolute_path_through_a_link_to_the_repo(self):
@@ -603,6 +604,20 @@ class DiagnosisTests(unittest.TestCase):
         cause = result.causes[0]
         self.assertTrue(cause.get("case_insensitive_ignore"), cause)
         self.assertEqual(cause["fix"], "commit")
+
+    def test_test_folder_ignored_as_a_whole(self):
+        # Seen in a real project: `tests` in worker/.gitignore hid the whole
+        # test suite, so CI ran no tests. A `!` exception cannot re-include a
+        # file under an ignored folder: the fix is the rule, then the folder.
+        repo = self.make("", tracked={"worker/.gitignore": "tests\n"},
+                         local={"worker/tests/conftest.py": "x", "worker/tests/test_a.py": "x"})
+        result = analyze(repo.path, Options(command=requires("worker/tests/conftest.py")))
+        self.assertEqual(result.status, engine.BROKEN)
+        cause = result.causes[0]
+        self.assertEqual((cause["path"], cause["fix"], cause["ignored_folder"]),
+                         ("worker/tests/conftest.py", "commit", "worker/tests"))
+        self.assertTrue(cause["ignore_rule"].startswith("worker/.gitignore:1:tests"), cause)
+        self.assertEqual(result.fixes["commit"][-1], "git add -- worker/tests")
 
     def test_ignored_file_inside_untracked_directory(self):
         repo = self.make("*.log\n")
