@@ -46,6 +46,7 @@ class SecretTests(unittest.TestCase):
 
     def test_content(self):
         self.assertEqual(scan_bytes(f"token = {FAKE_GH}\n".encode()), "github-token")
+        # Synthetic PEM marker with an invalid body: no private key is present.
         self.assertEqual(scan_bytes(b"-----BEGIN OPENSSH PRIVATE KEY-----\nabc"), "private-key")
         self.assertEqual(scan_bytes(f"aws={FAKE_AWS}".encode()), "aws-access-key")
         self.assertEqual(scan_bytes(b"db:\n  password: Sup3rS3cretValue\n"), "assignment")
