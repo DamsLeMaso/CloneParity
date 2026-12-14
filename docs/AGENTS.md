@@ -55,7 +55,7 @@ been tested.
 ## 3. MCP
 
 `cloneparity mcp` exposes `cloneparity_verify`, `cloneparity_check` and
-`cloneparity_list`. Setup for Codex, Claude Code and OpenCode:
+`cloneparity_list`. Setup for Codex, Claude Code, OpenCode and Cursor:
 [MCP.md](MCP.md).
 
 ## 4. Worktree tools

@@ -175,7 +175,7 @@ It also warns about things that would still break after copying:
 - **MCP** (`cloneparity mcp`): `cloneparity_verify`, `cloneparity_check`,
   `cloneparity_list`, with compact summaries by default. Tested end to end
   with Codex CLI, which called `verify` then `check` and reported the missing
-  file and its fix. Codex, Claude Code and OpenCode configs are in
+  file and its fix. Codex, Claude Code, OpenCode and Cursor configs are in
   [docs/MCP.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/MCP.md).
 - **Skill**: copy [skills/cloneparity](https://github.com/DamsLeMaso/CloneParity/tree/main/skills/cloneparity) to
   `~/.codex/skills/` or `~/.claude/skills/`.

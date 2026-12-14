@@ -88,6 +88,21 @@ or, shared with a project, in `.mcp.json` at the repository root:
 }
 ```
 
+**Cursor**, in `.cursor/mcp.json` at the repository root (or
+`~/.cursor/mcp.json` for every project):
+
+```json
+{
+  "mcpServers": {
+    "cloneparity": { "type": "stdio", "command": "cloneparity", "args": ["mcp"] }
+  }
+}
+```
+
+This follows the MCP page that cursor.com/docs/mcp redirects to (read on
+2026-12-14); it was not run in Cursor. That page names no tool timeout
+setting, so a long analysis may hit the client's default.
+
 **Other clients**: any client that starts stdio servers. Use
 `python -m cloneparity mcp` as the command if the script is not on `PATH`.
 
@@ -172,4 +187,5 @@ printf '%s\n' \
 |---|---|---|
 | Codex CLI (`codex exec`) | 0.169.0-alpha | 2026-12-13, current server: asked in plain language, the model called `cloneparity_verify` (`broken`) then `cloneparity_check` (`broken`, confirmed, `config.local.json`, fix `copy`) and quoted the suggested `.worktreeinclude` line `/config.local.json`; 29,649 tokens for the whole session |
 | OpenCode | 2.4.1 | server connected and tools listed (`opencode mcp list`); a model-driven run was attempted on 2026-12-13 and stopped at the provider, whose API key had expired |
-| Claude Code | 2.1.325 | not tested in this release: a `claude -p` run on 2026-12-13 stopped at login (expired session) before any tool call |
+| Claude Code | 2.1.325 | 2026-12-14: server connected (`claude mcp list`, isolated config) and plugin manifest valid (`claude plugin validate .`); no model-driven run (a `claude -p` run on 2026-12-13 stopped at login before any tool call) |
+| Cursor | - | not tested; config from Cursor's documentation |
