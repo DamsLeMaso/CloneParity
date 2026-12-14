@@ -219,20 +219,23 @@ def git_state(dest: Path) -> str:
 
 def _scan_tree(root: Path, writable: bool) -> bool:
     """True if the tree holds a link, a junction or another reparse point,
-    a directory that cannot be listed, or (when ``writable``) a read-only entry.
+    a directory that cannot be listed, or (when ``writable``) a read-only entry
+    outside the top-level `.git`, where git keeps its objects read-only.
     Uses os.scandir: on Windows, DirEntry.stat needs no extra system call."""
-    stack = [str(root)]
+    git_dir = os.path.join(str(root), ".git")
+    stack = [(str(root), writable)]
     while stack:
+        folder, check_writable = stack.pop()
         try:
-            with os.scandir(stack.pop()) as entries:
+            with os.scandir(folder) as entries:
                 for entry in entries:
                     st = entry.stat(follow_symlinks=False)
                     if entry.is_symlink() or getattr(st, "st_file_attributes", 0) & 0x400:
                         return True
-                    if writable and not st.st_mode & stat.S_IWUSR:
+                    if check_writable and not st.st_mode & stat.S_IWUSR:
                         return True
                     if stat.S_ISDIR(st.st_mode):
-                        stack.append(entry.path)
+                        stack.append((entry.path, check_writable and entry.path != git_dir))
         except OSError:
             return True
     return False
@@ -240,8 +243,11 @@ def _scan_tree(root: Path, writable: bool) -> bool:
 
 def reusable_tree(root: Path) -> bool:
     """A used checkout can be reset in place only if it holds no link, no
-    unreadable directory and no read-only entry: git ignores write bits, so a
-    read-only file would survive `git reset --hard` into the next experiment."""
+    unreadable directory and no read-only entry in the working tree: git
+    ignores write bits, so a read-only file would survive `git reset --hard`
+    into the next experiment. Read-only files under `.git` (packs and loose
+    objects, always written read-only) do not block reuse: what a command can
+    change there is compared by git_state."""
     return not _scan_tree(root, writable=True)
 
 

@@ -23,6 +23,14 @@
   project, about 26 GB of ignored data and report folders were copied for a
   single experiment. When copying into one checkout takes over 60 s, the
   report now names the slowest items and suggests `--exclude`.
+- In reverse search, a folder whose files each break the command (a stale
+  build output that a tree-walking check reads) was narrowed down to one
+  file, and deleting that file would not have fixed it. The folder is now
+  kept whole when its other entries also make the command fail.
+- Checkouts were never reused when the repository is shallow: git then
+  copies its objects as read-only packs, and any read-only file blocked the
+  in-place reset. Read-only files under `.git` no longer count; on a
+  6,200-file shallow clone, a run went from 628 s to 168 s.
 
 ## 1.1.0 - 2026-12-13
 

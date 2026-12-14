@@ -175,6 +175,29 @@ class GitEnvTests(unittest.TestCase):
                          {k: v for k, v in env.items() if k != "GIT_DIR"})  # CloneParity's own git
 
 
+    def test_read_only_git_objects_do_not_block_reuse(self):
+        # Seen in a real run: from a shallow repository, git ignores --shared and
+        # copies a read-only pack into each checkout, which then was never reused.
+        import stat
+        from cloneparity.gitutil import reusable_tree
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {name: root.joinpath(*name.split("/")) for name in
+                     (".git/objects/pack/p.pack", "sub/.git/objects/o", "src/a.txt")}
+            for p in files.values():
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("x")
+            try:
+                for name, expected in ((".git/objects/pack/p.pack", True), ("sub/.git/objects/o", False),
+                                       ("src/a.txt", False)):
+                    with self.subTest(read_only=name):
+                        os.chmod(files[name], stat.S_IREAD)
+                        self.assertEqual(reusable_tree(root), expected)
+                        os.chmod(files[name], stat.S_IREAD | stat.S_IWRITE)
+            finally:
+                for p in files.values():
+                    os.chmod(p, stat.S_IREAD | stat.S_IWRITE)
+
 class ChangeTimeTests(unittest.TestCase):
     def test_change_time_is_on_the_unix_epoch(self):
         from cloneparity.workspace import change_time_ns

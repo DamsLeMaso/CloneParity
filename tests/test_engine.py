@@ -422,6 +422,18 @@ class DiagnosisTests(unittest.TestCase):
         self.assertIn("breaking:", to_text(r))
         self.assertIn("git clean -fdX -- build/stale.out", to_markdown(r))
 
+    def test_build_folder_whose_files_each_break_the_command(self):
+        # Seen in a real project: a check walks the tree and fails on every
+        # file of an ignored build folder. One file alone breaks it, but
+        # removing that file would not fix it: the folder is the cause.
+        repo = self.make("dist/\n*.log\n", tracked={"src/app.txt": "x"},
+                         local={"dist/a.png": "a", "dist/assets/b.png": "b", "debug.log": "noise"})
+        cmd = py("import pathlib, sys; sys.exit(1 if any(pathlib.Path('dist').rglob('*.png')) else 0)")
+        r = analyze(repo.path, Options(command=cmd))
+        self.assertEqual((r.status, r.confirmed), (engine.BASELINE_FAILED, True), r.message)
+        self.assertEqual(paths(r), ["dist"])
+        self.assertEqual(r.fixes, {"cleanup": ["git clean -fdX -- dist   # -n to preview"]})
+
     def test_local_edit_that_breaks_the_command(self):
         repo = self.make("", tracked={"conf.txt": "good", "other.txt": "o"})
         repo.write({"conf.txt": "bad", "other.txt": "changed", "new.txt": "n"})

@@ -813,8 +813,9 @@ class Analyzer:
         """Replace each required directory by a 1-minimal subset of its entries.
         The set ``others + children`` copies exactly what ``others + [unit]``
         copies, so its outcome is known and it is not re-run. ``want_pass``
-        False refines a set that makes the command fail; ``base`` is restored
-        in every run but not refined."""
+        False refines a set that makes the command fail, and keeps the
+        directory whole when its other entries also make it fail; ``base`` is
+        restored in every run but not refined."""
         base = list(base)
         result = sorted(units)
         done: set[Candidate] = set()
@@ -834,6 +835,12 @@ class Analyzer:
                 self._cache.setdefault(frozenset(base + others + children), known)
             kept = ddmin(children, lambda s: self.experiment(base + others + list(s),
                                                              f"refine {unit.path}/").passed == want_pass)
+            rest = [c for c in children if c not in kept]
+            if not want_pass and rest and not self.experiment(base + others + rest,
+                                                              f"refine {unit.path}/: the other entries").passed:
+                # Other entries break it as well (a build folder full of stale
+                # files): removing only the entries found would not fix it.
+                continue
             result = sorted(others + kept)
 
     # -------------------------------------------------------------- analysis

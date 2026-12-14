@@ -187,6 +187,36 @@ python benchmarks/cases.py --workdir DIR --only pqcscan-leftover-test
 Run on 2026-12-13, Windows 11, Python 3.13.15, together with the pqcscan
 case above (pass, 9 experiments, 16.7 s).
 
+### Reverse mode on a reported bug
+
+[keithpickering/dividedworld#1149](https://github.com/keithpickering/dividedworld/issues/1149),
+open: `tools/check-licenses.mjs` walks the tree and skips only
+`node_modules`, so an ignored `web/dist` left by a local build makes it fail
+while CI passes. Shallow clone at c04d22b (6,197 tracked files, 486 MB).
+`web/dist` was simulated, not built: a copy of the UI's public folder (the
+folder Vite copies into `dist`) plus six hashed files under `web/dist/assets`,
+19 files in all. Decoys: an untracked file, an untracked folder, an edit to
+`README.md`. The clean clone passes (464 media files declared); the tree
+fails with 16 faults.
+
+```powershell
+cloneparity check --repo dividedworld -- node tools/check-licenses.mjs
+```
+
+| CloneParity | Result | Experiments | Time |
+|---|---|---|---|
+| 1.1.0 | `web/dist/apple-touch-icon.png` (clean), confirmed | 10 | 604 s |
+| folder kept whole | `web/dist` (clean), confirmed | 11 | 628 s |
+| and checkouts reused | `web/dist` (clean), confirmed | 11 | 168 s |
+
+1.1.0 named one file of the folder: it breaks the check on its own, but so
+do the 18 others, and deleting it would not have fixed anything. The search
+now checks the rest of a folder before narrowing it down. The run time came
+from the checkouts, not from the command (0.1 s per run): from a shallow
+repository, git copies a 395 MB pack into each checkout, and that read-only
+pack prevented reuse, so every experiment made a new checkout (about 90 s).
+No decoy was reported. Windows 11, Python 3.13.15, Node.js 24.19, 2026-12-14.
+
 ### A private project (anonymized)
 
 A Node.js project of the author, run on 2026-12-13 with `node --test` on its
