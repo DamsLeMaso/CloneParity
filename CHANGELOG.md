@@ -50,6 +50,9 @@
   `$(...)` still runs in bash and PowerShell; such names now get single
   quotes. A name containing a line break is no longer written to
   `.worktreeinclude`.
+- A file named `-n` got the advice `git add -n`, a dry run; every suggested
+  command now puts `--` before the path. Names starting with `-` or `@` are
+  quoted, since PowerShell splits `-a.txt` and reads `@a` as splatting.
 - MCP server: a deeply nested JSON message stopped it, and `SIGTERM` did not
   stop running analyses (the handler was installed after the server
   started). Error and progress messages now hide secrets and the home

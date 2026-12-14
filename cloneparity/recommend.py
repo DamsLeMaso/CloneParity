@@ -64,12 +64,12 @@ def recommend(kind: str, path: str) -> str:
         return (f"Document `{name}` (README or `.env.example`), give it a safe default, "
                 "or set it in CI; the test should not rely on a value only your shell has.")
     if kind == "untracked":
-        return f"Commit it (`git add {_arg(path)}`) if it belongs to the project, or generate it in a setup step."
+        return f"Commit it (`git add -- {_arg(path)}`) if it belongs to the project, or generate it in a setup step."
     if kind == "modified":
         return "Commit the local modification (the committed version is not enough), or make the code not need it."
     if kind == "deleted":
         return ("The committed version breaks the command while your local deletion fixes it: "
-                f"commit the deletion (`git rm {_arg(path)}`).")
+                f"commit the deletion (`git rm -- {_arg(path)}`).")
     for part in parts:
         if part in DEPENDENCY_DIRS:
             return (f"`{part}` usually holds installed dependencies: run `{DEPENDENCY_DIRS[part]}` in a setup step "
@@ -82,11 +82,11 @@ def recommend(kind: str, path: str) -> str:
                 "(setup script, CI step), or commit it if it is hand-written.")
     if _test_code(parts):
         return ("Test code is ignored by a `.gitignore` rule, so clones and CI do not have it: commit it "
-                f"(`git check-ignore -v {_arg(path)}` shows the rule).")
+                f"(`git check-ignore -v -- {_arg(path)}` shows the rule).")
     if name.endswith(CONFIG_EXT) or name.startswith("."):
         return (f"Local configuration: list it in `.worktreeinclude` so agent worktrees get a copy, and for fresh "
                 f"clones and CI commit a template (e.g. `{name}.example`) or give the code a default.")
-    return (f"Ignored local file: commit it if it is source or data (`git check-ignore -v {_arg(path)}` shows the rule); "
+    return (f"Ignored local file: commit it if it is source or data (`git check-ignore -v -- {_arg(path)}` shows the rule); "
             "if it must stay local, list it in `.worktreeinclude` and produce it in a setup step for CI.")
 
 
@@ -109,8 +109,11 @@ def _arg(path: str) -> str:
     Double quotes when nothing in the name is expanded inside them: bash,
     PowerShell and cmd.exe read them the same way, apostrophes included.
     Otherwise POSIX single quotes, so a file named `$(...)` or with a
-    backquote is never run by bash (in PowerShell or cmd, quote it by hand)."""
-    if path and all(ch.isalnum() or ch in "._-/+@=:," for ch in path):
+    backquote is never run by bash (in PowerShell or cmd, quote it by hand;
+    cmd also expands `%NAME%` inside double quotes).
+    A leading `-` or `@` gets quotes too: PowerShell splits `-a.txt` and
+    splats `@a`. Callers put `--` before the path for the leading dash."""
+    if path and path[0] not in "-@" and all(ch.isalnum() or ch in "._-/+@=:," for ch in path):
         return path
     if not any(ch in path for ch in '$`"\\!\n\r'):
         return '"' + path + '"'
@@ -149,7 +152,7 @@ def fix_plan(causes: list[dict], is_dir) -> dict:
         elif fix == "build":
             plan["setup"].append(f"<build step that produces {path}>")
         elif fix == "mkdir":
-            plan["setup"].append(f"mkdir -p {_arg(path)}")
+            plan["setup"].append(f"mkdir -p {'-- ' if path.startswith('-') else ''}{_arg(path)}")
         elif kind == "modified":
             plan["commit"].append(f"git add -- {_arg(path)}")
         elif kind == "deleted":

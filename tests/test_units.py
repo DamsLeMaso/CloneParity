@@ -182,6 +182,13 @@ class RecommendTests(unittest.TestCase):
         self.assertEqual(odd["cleanup"], ["git clean -fd -- '$(id).txt'   # -n to preview"])
         self.assertEqual(odd["commit"], ["git add -- 'it'\\''s `x`.py'"])
         self.assertNotIn("worktreeinclude", odd)  # a name with a line break is not a pattern
+        # A leading dash is never read as an option, and PowerShell neither splits `-a.txt` nor splats `@a`.
+        lead = fix_plan([{"kind": "untracked", "path": "-n"}, {"kind": "untracked", "path": "@at.txt"},
+                         {"kind": "untracked", "path": "-v", "fix": "mkdir"}], lambda p: False)
+        self.assertEqual(lead["commit"], ['git add -- "-n"', 'git add -- "@at.txt"'])
+        self.assertEqual(lead["setup"], ['mkdir -p -- "-v"'])
+        self.assertIn('`git add -- "-n"`', recommend("untracked", "-n"))
+        self.assertIn('`git check-ignore -v -- "-v.py"`', recommend("ignored", "-v.py"))
         self.assertEqual(plan["env"], ["API_URL"])
         self.assertEqual(fix_plan([], lambda p: False), {})
 
