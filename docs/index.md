@@ -1,14 +1,17 @@
 # CloneParity
 
-Tests pass in your working tree but fail in CI, in a fresh clone or in a coding
-agent's worktree. CloneParity reruns the command in fresh checkouts of `HEAD`,
-restores your local files and environment variables in controlled
-combinations, and reports the small set the command actually needs, with a fix
-for each item. Your working tree is never modified.
+**Tests pass locally but fail in CI, a fresh clone or a coding agent's Git worktree?** CloneParity finds and experimentally verifies the local files, directories and environment variables responsible. It can also identify stale state that breaks a command.
+
+## Quick start
+
+Run in your Git repository (Python 3.10+ and Git required):
 
 ```bash
-uvx cloneparity check -- pytest -q
+uvx cloneparity verify -- npm test
+uvx cloneparity check -- npm test
 ```
+
+Or install with `pipx install cloneparity`. Replace `npm test` with your own trusted command. CloneParity runs commands repeatedly in temporary checkouts; it is not a security sandbox.
 
 ![cloneparity check on the demo project: progress log, then the two required files and their fixes](demo.svg)
 
@@ -24,7 +27,10 @@ uvx cloneparity check -- pytest -q
 - [Coding agents](AGENTS.md): AGENTS.md snippet, Agent Skill, `.worktreeinclude`
 - [GitHub Action](GITHUB_ACTION.md): run the check on pull requests
 - [Validation](VALIDATION.md): measured results on real repositories, reproducible
+- [Design, safety and limitations](DESIGN.md)
 - [Example report](demo-report.html)
 
 Source, issues and releases: [github.com/DamsLeMaso/CloneParity](https://github.com/DamsLeMaso/CloneParity).
 Package: [pypi.org/project/cloneparity](https://pypi.org/project/cloneparity/). MIT license.
+
+[PyPI](https://pypi.org/project/cloneparity/) · [GitHub](https://github.com/DamsLeMaso/CloneParity) · [MCP on Glama](https://glama.ai/mcp/servers/DamsLeMaso/CloneParity)
