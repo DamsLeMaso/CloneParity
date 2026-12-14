@@ -313,6 +313,31 @@ prints sensitive data (`--no-output` leaves output out).
   Actions on Ubuntu, macOS and Windows with Python 3.10 and 3.14. Details:
   [docs/VALIDATION.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/VALIDATION.md).
 
+## Related tools
+
+CloneParity finds out what a fresh checkout needs. Other tools do neighbouring
+jobs, often better:
+
+- **Copying local files into new worktrees**: the `.worktreeinclude` file of
+  Claude Code, the Codex app and Conductor, and tools such as
+  [worktrunk](https://github.com/max-sixty/worktrunk) or
+  [git-worktreeinclude](https://github.com/satococoa/git-worktreeinclude).
+  They copy what the file declares; CloneParity can write that file from
+  evidence (`--write-worktreeinclude`).
+- **Reproducing the CI environment**: [act](https://github.com/nektos/act)
+  runs GitHub Actions workflows in containers. CloneParity runs on your
+  machine and is not a sandbox: it isolates the repository state, not the
+  operating system or toolchain.
+- **Seeing every file a build reads**, including outside the repository: a
+  file-access tracer such as [fsatrace](https://github.com/jacereda/fsatrace),
+  or Bazel's sandbox. One traced run lists the reads; CloneParity needs
+  several runs but tells which items are actually required.
+- **Python sdists missing files**: [check-sdist](https://github.com/henryiii/check-sdist)
+  and [check-manifest](https://github.com/mgedmin/check-manifest).
+- **Reducing a failing input**: [C-Reduce](https://github.com/csmith-project/creduce)
+  or [Picire](https://github.com/renatahodovan/picire) shrink file contents
+  with the same delta-debugging idea CloneParity applies to local items.
+
 ## Development
 
 ```bash
