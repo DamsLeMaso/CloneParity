@@ -141,6 +141,30 @@ class RecommendTests(unittest.TestCase):
         self.assertEqual(fix_plan([], lambda p: False), {})
 
 
+class ToolEnvPathTests(unittest.TestCase):
+    """Under uvx the tool's own environment is first on PATH; the checked
+    command must not run the tool's python instead of the user's."""
+
+    def test_drop_tool_env_from_path(self):
+        import sysconfig
+        from unittest import mock
+        from cloneparity.engine import drop_tool_env_from_path
+        tool = os.path.join(tempfile.gettempdir(), "uv-tool-env")
+        scripts = os.path.join(tool, "Scripts" if os.name == "nt" else "bin")
+        user = os.path.join(tempfile.gettempdir(), "user-bin")
+        with mock.patch.object(sys, "prefix", tool), mock.patch.object(sys, "base_prefix", "/base"), \
+                mock.patch.object(sysconfig, "get_path", lambda name: scripts):
+            env = {"PATH": os.pathsep.join([scripts, user])}
+            self.assertEqual(drop_tool_env_from_path(env), scripts)
+            self.assertEqual(env["PATH"], user)
+            activated = {"PATH": os.pathsep.join([scripts, user]), "VIRTUAL_ENV": tool}
+            self.assertEqual(drop_tool_env_from_path(activated), "")
+            self.assertEqual(activated["PATH"], os.pathsep.join([scripts, user]))
+        with mock.patch.object(sys, "prefix", "/base"), mock.patch.object(sys, "base_prefix", "/base"):
+            env = {"PATH": os.pathsep.join([scripts, user])}
+            self.assertEqual(drop_tool_env_from_path(env), "")
+
+
 class GitEnvTests(unittest.TestCase):
     def test_own_git_calls_keep_environment_config(self):
         from cloneparity.gitutil import without_git_locals

@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .engine import Analyzer, Options, UsageError, stderr_logger
+from .engine import Analyzer, Options, UsageError, drop_tool_env_from_path, stderr_logger
 from .gitutil import GitError
 from .report import to_text, write_reports
 
@@ -91,6 +91,9 @@ def _run_options(check: argparse.ArgumentParser) -> None:
     _common(check)
     check.add_argument("--setup", metavar="CMD",
                        help="command run in each checkout before the command (shell string)")
+    check.add_argument("--sibling", metavar="NAME[=PATH]", action="append", default=[],
+                       help="another repository the command reads at ../NAME: each checkout gets a clean checkout "
+                            "of its HEAD there (PATH defaults to ../NAME; repeatable)")
     check.add_argument("--timeout", type=float, default=600, help="seconds per run (default 600)")
     check.add_argument("--repeat", type=int, default=1,
                        help="run the command N times per experiment; it passes only if every run passes")
@@ -139,6 +142,7 @@ def options_from(args, command="") -> Options:
         reuse_checkouts=not getattr(args, "fresh_checkouts", False),
         keep_workdir=getattr(args, "keep_workdir", False),
         workdir=getattr(args, "workdir", None),
+        siblings=getattr(args, "sibling", []) or [],
         cache_dir=getattr(args, "cache_dir", None),
         diagnose=getattr(args, "action", "check") != "verify",
         log=None if getattr(args, "quiet", True) else stderr_logger,
@@ -175,6 +179,9 @@ def main(argv: list[str] | None = None) -> int:
         args = _parser().parse_args(argv)
     except SystemExit as exc:  # argparse exits 2, which here would mean "inconclusive"
         return 0 if exc.code in (0, None) else 4
+    # Under uvx, CloneParity's own environment is first on PATH; the checked
+    # command must find the user's python, pytest, etc., not this one's.
+    drop_tool_env_from_path()
     if args.action == "mcp":
         from .mcp import serve
         return serve()

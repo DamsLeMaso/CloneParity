@@ -51,6 +51,10 @@ If the project needs a setup step in a fresh checkout (`npm ci`, `uv sync`,
 `cargo fetch`), pass it: `--setup "npm ci"`. A missing setup step otherwise
 shows up as a dependency on `node_modules`, `.venv` and similar.
 
+If the build reads a neighbouring repository (`../shared-lib`), pass
+`--sibling shared-lib`; the report suggests it when a fresh checkout fails
+and the output mentions such a path.
+
 ## 2. Find the exact cause
 
 ```sh

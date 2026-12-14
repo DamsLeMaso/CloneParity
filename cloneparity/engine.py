@@ -89,6 +89,9 @@ MAX_ALTERNATIVE_CHECKS = 8
 # Absolute-path scan of required files: per file and in total.
 SCAN_FILE_BYTES = 2 << 20
 SCAN_TOTAL_BYTES = 64 << 20
+# Copying local state into one checkout for longer than this (seconds) is
+# reported, with the items that took longest: they can be excluded.
+SLOW_COPY_SECONDS = 60.0
 
 
 class UsageError(ValueError):
@@ -138,6 +141,7 @@ class Options:
     reuse_checkouts: bool = True
     keep_workdir: bool = False
     workdir: str | None = None
+    siblings: Sequence[str] = ()  # "NAME" or "NAME=PATH": other repositories the command reads at ../NAME
     cache_dir: str | None = None
     output_lines: int = 20
     log: Callable[[str], None] | None = None
@@ -240,6 +244,7 @@ class Analyzer:
                                  allow_globs=options.allow_secret_globs)
         self.transfer = Transfer(self.repo, self.guard, self.patterns, options.allow_external_links)
         self.tlog = TransferLog()
+        self._slow_copy_warned = False
         self.experiments: list[Experiment] = []
         self._cache: dict[frozenset, Experiment] = {}
         self._fingerprints: dict[Candidate, str] = {}
@@ -260,6 +265,7 @@ class Analyzer:
         self._warned: set[str] = set()
         self.warnings: list[str] = []
         self.workroot: Path | None = None
+        self._siblings: list[tuple[str, Path, str]] = []  # name, original repository, commit
         self.seed: Path | None = None
         self.commit = ""
 
@@ -487,14 +493,18 @@ class Analyzer:
         dest = self._acquire(n)
         try:
             log = TransferLog()
+            copy_times: dict[str, float] = {}
             for c in sorted(key):
+                started = time.monotonic()
                 if c.kind == "deleted":
                     self.transfer.delete(c.path, dest, log)
                 elif c.kind == "mkdir":
                     self.transfer.make_dir(c.path, dest, log)
                 elif c.is_path:
                     self.transfer.copy(c.path, dest, log, self._candidate_paths)
+                    copy_times[c.path] = time.monotonic() - started
             self.tlog.merge(log)
+            self._note_slow_copy(copy_times)
             phase, out = self._run_phases(dest, self._env(key), n)
             if watch_changes:
                 changed = [p for p in tracked_changes(dest)
@@ -513,10 +523,24 @@ class Analyzer:
         self._disk_put(key, phase, out)
         return exp
 
+    def _note_slow_copy(self, copy_times: dict[str, float]) -> None:
+        """Warn once when restoring local state dominates the run time: large
+        data or report folders are copied into every checkout that needs them,
+        and a data folder is rarely what a fresh clone lacks for a build."""
+        total = sum(copy_times.values())
+        if total < SLOW_COPY_SECONDS or self._slow_copy_warned:
+            return
+        self._slow_copy_warned = True
+        top = sorted(copy_times, key=copy_times.get, reverse=True)[:3]
+        shown = ", ".join(f"{p} ({copy_times[p]:.0f} s)" for p in top)
+        self.warn(f"Copying local state into one checkout took {total:.0f} s, mostly {shown}. If these "
+                  f"cannot be what the command needs, leave them out with --exclude (one per path) to shorten the analysis.")
+
     # ------------------------------------------------------------ checkouts
     def _acquire(self, n: int) -> Path:
         """A clean checkout of the commit: the reusable one, reset, or a new one."""
         slot, self._slot = self._slot, None
+        self._reset_siblings()
         if slot is not None:
             if reset_checkout(slot, self.commit):
                 return slot
@@ -686,6 +710,7 @@ class Analyzer:
             "allow_secrets": o.allow_secrets, "allow_secret_globs": sorted(o.allow_secret_globs),
             "scan_content": o.scan_content, "allow_external_links": o.allow_external_links,
             "patterns": sorted(self.patterns), "toolchain": self._toolchain_key(),
+            "siblings": [[name, commit] for name, _, commit in self._siblings],
             "items": sorted(f"{c.key}|{self._fingerprint(c)}" for c in key),
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
@@ -832,6 +857,7 @@ class Analyzer:
         if o.keep_workdir:
             result.environment["workdir"] = str(self.workroot)
         self._make_seed()
+        self._make_siblings(result)
         if is_shallow(self.repo):
             self.warn("The repository is shallow: history-dependent commands may behave differently.")
         if is_linked_worktree(self.repo):
@@ -846,6 +872,88 @@ class Analyzer:
         keys = local_checkout_config(self.repo)
         if keys:
             self.warn("Repository-local git config that a fresh clone does not inherit: " + ", ".join(keys))
+
+    # ------------------------------------------------------------- siblings
+    def _resolve_siblings(self) -> list[tuple[str, Path, str]]:
+        """Repositories the command reads next to this one (../NAME). PATH
+        defaults to NAME; a relative PATH is relative to the repository's parent."""
+        found, names = [], set()
+        for spec in self.opts.siblings:
+            name, sep, path = spec.partition("=")
+            name = name.strip()
+            if not _SIBLING_NAME.fullmatch(name) or _RESERVED_NAME.fullmatch(name):
+                raise UsageError(f"invalid sibling name {name!r}: give the directory name the command expects "
+                                 "next to the repository, e.g. --sibling shared-lib or --sibling lib=../my-lib")
+            if name.lower() in names:
+                raise UsageError(f"sibling {name} is given twice")
+            names.add(name.lower())
+            target = Path(path.strip() if sep and path.strip() else name)
+            target = (target if target.is_absolute() else self.repo.parent / target).resolve()
+            if not target.is_dir():
+                raise UsageError(f"sibling {name}: {target} is not a directory")
+            if _within(target, self.repo) or _within(self.repo, target):
+                raise UsageError(f"sibling {name}: {target} contains or is inside the repository")
+            try:
+                if repo_root(target) != target:
+                    raise UsageError(f"sibling {name}: {target} is not the top level of a git repository")
+                commit = head_commit(target)
+            except GitError as e:
+                raise UsageError(f"sibling {name}: {target}: {e}") from None
+            found.append((name, target, commit))
+        return found
+
+    def _make_siblings(self, result: Result) -> None:
+        """A clean checkout of each sibling's HEAD at ../NAME from every
+        checkout, as a CI job that checks out both repositories would have."""
+        if not self._siblings:
+            return
+        info = {}
+        for name, src, commit in self._siblings:
+            self._clone_sibling(name, src, commit)
+            local = len(_z(git(["status", "--porcelain", "-z", "--ignored"], src, check=False)))
+            info[name] = {"path": str(src), "commit": commit}
+            if local:
+                info[name]["local_items"] = local
+                self.warn(f"Sibling {name}: checkouts get its commit {commit[:12]} only; {local} local item(s) "
+                          "of the original (uncommitted changes, untracked or ignored files) are left out.")
+        result.environment["siblings"] = info
+
+    def _clone_sibling(self, name: str, src: Path, commit: str) -> None:
+        dest = self.workroot / name
+        git(["clone", "--quiet", "--shared", "--no-checkout", str(src), str(dest)], self.workroot)
+        git(["remote", "remove", "origin"], dest, check=False)  # a push cannot reach the original
+        git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit], dest)
+
+    def _reset_siblings(self) -> None:
+        """Undo what the previous experiment changed in the sibling checkouts."""
+        for name, src, commit in self._siblings:
+            dest = self.workroot / name
+            if git(["status", "--porcelain", "--ignored", "-z"], dest, check=False) == "" and \
+                    git(["rev-parse", "HEAD"], dest, check=False).strip() == commit:
+                continue
+            if not reset_checkout(dest, commit):
+                if not remove_tree(dest):
+                    raise OSError(f"cannot reset the checkout of sibling {name} at {dest}")
+                self._clone_sibling(name, src, commit)
+
+    def _outside_references(self) -> list[str]:
+        """Directories next to the repository that the command or its output
+        names (../NAME, or NAME next to a checkout) and that are not siblings yet."""
+        texts = [" ".join(c) if isinstance(c, (list, tuple)) else (c or "")
+                 for c in (self.opts.command, self.opts.setup)]
+        texts += [e.output_tail for e in self.experiments]
+        prefixes = [r"\.\.[/\\]+"]
+        if self.workroot is not None:
+            prefixes.append(re.escape(str(self.workroot)).replace(r"\\", r"[/\\]+") + r"[/\\]+")
+        pattern = re.compile("(?:" + "|".join(prefixes) + r")([A-Za-z0-9][A-Za-z0-9._-]*)", re.IGNORECASE)
+        known = {n.lower() for n, _, _ in self._siblings}
+        found = []
+        for text in texts:
+            for name in pattern.findall(text):
+                if (name.lower() not in known and name not in found and not _RESERVED_NAME.fullmatch(name)
+                        and (self.repo.parent / name).is_dir() and not _same_path(self.repo.parent / name, self.repo)):
+                    found.append(name)
+        return found
 
     def _make_seed(self) -> None:
         """Private bare copy of the repository. Its `origin` remote is removed,
@@ -862,6 +970,7 @@ class Analyzer:
         o = self.opts
         started = time.monotonic()
         self.commit = head_commit(self.repo)
+        self._siblings = self._resolve_siblings()
         result = Result(status=INCONCLUSIVE, message="", repo=str(self.repo), commit=self.commit,
                         command=o.command if isinstance(o.command, str) else list(o.command),
                         setup=o.setup if (o.setup is None or isinstance(o.setup, str)) else list(o.setup))
@@ -921,6 +1030,13 @@ class Analyzer:
             self.warn("Refused to write through a link or outside the checkout for: "
                       + ", ".join(sorted(self.tlog.unsafe)[:10]))
         if result.status == BASELINE_FAILED and not result.causes:
+            outside = self._outside_references()
+            if outside:
+                result.environment["sibling_references"] = outside
+                self.warn("The command refers to " + ", ".join(f"../{n}" for n in outside) + ", outside the "
+                          "repository: checkouts have no such directory, and a CI checkout would not have it "
+                          "either. If it is another repository, --sibling " + outside[0] + " places a clean "
+                          "checkout of it next to each checkout.")
             shadowed = shadowed_programs([o.command, o.setup])
             if shadowed:
                 result.environment["shadowed_programs"] = shadowed
@@ -1243,6 +1359,40 @@ def _programs(command) -> list[str]:
             if name and name not in names:
                 names.append(name)
     return names
+
+
+_SIBLING_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_RESERVED_NAME = re.compile(r"x\d+|seed(-\d+)?\.git|logs", re.IGNORECASE)
+
+
+def _z(out: str) -> list[str]:
+    return [e for e in out.split("\0") if e]
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    return os.path.normcase(str(a.resolve())) == os.path.normcase(str(b))
+
+
+def drop_tool_env_from_path(environ=os.environ) -> str:
+    """Remove from PATH the scripts directory of the environment CloneParity
+    runs from, when a launcher put it there without activating it: `uvx`
+    prepends its throwaway environment, so `python` or `pytest` in the
+    checked command would run from it instead of the user's. An activated
+    environment (VIRTUAL_ENV) is the user's choice and stays. Returns the
+    removed directory, or "" when PATH is unchanged."""
+    if sys.prefix == sys.base_prefix:
+        return ""
+    norm = lambda p: os.path.normcase(os.path.abspath(p))  # noqa: E731
+    if environ.get("VIRTUAL_ENV") and norm(environ["VIRTUAL_ENV"]) == norm(sys.prefix):
+        return ""
+    import sysconfig
+    scripts = norm(sysconfig.get_path("scripts"))
+    parts = environ.get("PATH", "").split(os.pathsep)
+    kept = [d for d in parts if not d or norm(d) != scripts]
+    if len(kept) == len(parts):
+        return ""
+    environ["PATH"] = os.pathsep.join(kept)
+    return sysconfig.get_path("scripts")
 
 
 def shadowed_programs(commands) -> dict:

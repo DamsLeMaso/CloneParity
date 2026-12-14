@@ -1,0 +1,20 @@
+title: CloneParity
+description: >-
+  Find the uncommitted files and environment variables your tests need that a
+  fresh clone or new git worktree lacks, verified by experiment.
+url: https://damslemaso.github.io
+baseurl: /CloneParity
+repository: DamsLeMaso/CloneParity
+theme: jekyll-theme-primer
+plugins:
+  - jekyll-relative-links
+  - jekyll-optional-front-matter
+  - jekyll-titles-from-headings
+  - jekyll-default-layout
+  - jekyll-seo-tag
+  - jekyll-sitemap
+relative_links:
+  enabled: true
+exclude:
+  - demo-report.md
+  - demo-report.json

@@ -5,13 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cloneparity"
 version = "1.1.0"
-description = "Your project works. But does a fresh clone? Finds the minimal, verified set of local files and settings your build or tests silently depend on."
+description = "Check that tests pass from a fresh clone or new git worktree, and find the uncommitted files and environment variables they depend on."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = []
-keywords = ["git", "reproducibility", "testing", "delta-debugging", "ci", "mcp", "gitignore"]
+keywords = ["git", "git-worktree", "worktreeinclude", "fresh-clone", "reproducibility", "testing", "ci", "gitignore", "mcp", "mcp-server", "coding-agents", "claude-code", "codex", "delta-debugging"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
@@ -25,6 +25,8 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Operating System :: OS Independent",
     "Topic :: Software Development :: Testing",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Build Tools",
     "Topic :: Software Development :: Version Control :: Git",
 ]
 
@@ -33,7 +35,8 @@ cloneparity = "cloneparity.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/DamsLeMaso/CloneParity"
-Documentation = "https://github.com/DamsLeMaso/CloneParity#readme"
+Documentation = "https://damslemaso.github.io/CloneParity/"
+Source = "https://github.com/DamsLeMaso/CloneParity"
 Issues = "https://github.com/DamsLeMaso/CloneParity/issues"
 Changelog = "https://github.com/DamsLeMaso/CloneParity/blob/main/CHANGELOG.md"
 

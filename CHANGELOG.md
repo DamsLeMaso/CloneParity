@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- `--sibling NAME[=PATH]` (MCP: `siblings`): each checkout gets a clean clone
+  of a neighbouring repository's `HEAD` at `../NAME`, reset before every
+  experiment, for builds that read `../shared-lib`. When a fresh checkout
+  fails and the output mentions `../NAME` for an existing neighbour, the
+  report suggests the option.
+- The repository is a Claude Code and Codex plugin marketplace
+  (`.claude-plugin/`): the plugin bundles the MCP server and the Agent Skill.
+- Documentation site with two walkthroughs, served from `docs/` by GitHub
+  Pages.
+
+### Fixed
+
+- Under `uvx` (and other launchers that put a tool's environment first on
+  PATH without activating it), the checked command ran CloneParity's own
+  `python` instead of the user's, so `python -m pytest` failed for lack of
+  pytest. That directory is now removed from PATH; an activated virtualenv
+  is left alone.
+- Restoring local state could take most of a run without a word: on one
+  project, about 26 GB of ignored data and report folders were copied for a
+  single experiment. When copying into one checkout takes over 60 s, the
+  report now names the slowest items and suggests `--exclude`.
+
 ## 1.1.0 - 2026-12-13
 
 - Reverse search: when the command fails with all local state but a fresh

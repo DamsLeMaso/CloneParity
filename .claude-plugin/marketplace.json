@@ -1,0 +1,15 @@
+{
+  "name": "cloneparity-tools",
+  "description": "CloneParity: fresh-clone and worktree parity checks for coding agents.",
+  "owner": {
+    "name": "DamsLeMaso",
+    "url": "https://github.com/DamsLeMaso"
+  },
+  "plugins": [
+    {
+      "name": "cloneparity",
+      "source": "./",
+      "description": "Check that tests pass from a fresh clone or new git worktree, and find the uncommitted files and environment variables they depend on."
+    }
+  ]
+}

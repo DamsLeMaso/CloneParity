@@ -34,7 +34,7 @@ CloneParity answers that question with one command and a report an agent can
 read. It ships with an [MCP server](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/MCP.md), an
 [Agent Skill](https://github.com/DamsLeMaso/CloneParity/blob/main/skills/cloneparity/SKILL.md) and an
 [AGENTS.md snippet](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/AGENTS.md). It also writes the
-[`.worktreeinclude`](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/AGENTS.md#worktreeinclude) lines that Claude Code,
+[`.worktreeinclude`](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/AGENTS.md#4-worktree-tools) lines that Claude Code,
 the Codex app and Conductor read to copy ignored files into new worktrees.
 
 ## Install
@@ -50,6 +50,13 @@ Or install the command:
 ```bash
 pipx install cloneparity
 # or: pip install cloneparity
+```
+
+As a Claude Code or Codex plugin (MCP server and skill):
+
+```bash
+claude plugin marketplace add DamsLeMaso/CloneParity && claude plugin install cloneparity@cloneparity-tools
+codex plugin marketplace add DamsLeMaso/CloneParity && codex plugin add cloneparity@cloneparity-tools
 ```
 
 You need Python 3.10 or later and Git; there are no other dependencies. The package is
@@ -69,6 +76,8 @@ cloneparity list                                    # what a fresh clone lacks; 
 
 A single argument after `--` is run by the shell (`cloneparity check -- "make test && make lint"`).
 Reports: `--markdown`, `--json`, `--html`. All options: [docs/CLI.md](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/CLI.md).
+Walkthroughs: [tests pass locally but fail in CI](https://damslemaso.github.io/CloneParity/guides/tests-pass-locally-fail-in-ci.html),
+[a new worktree is missing .env and local config](https://damslemaso.github.io/CloneParity/guides/worktree-missing-files.html).
 
 | Exit code | Status | Meaning |
 |---:|---|---|
@@ -275,7 +284,10 @@ prints sensitive data (`--no-output` leaves output out).
 
 - Dependencies outside the repository (global tools, files in your home
   directory, services) are out of scope, except environment variables and
-  the `PATH` diagnostics above.
+  the `PATH` diagnostics above. A build that reads a neighbouring repository
+  (`../shared-lib`) can get a clean copy of its `HEAD` with
+  `--sibling shared-lib`; when a fresh checkout fails and the output mentions
+  such a path, the report suggests it.
 - Large untracked directories such as `.venv` or `node_modules` are candidates
   and are copied as a whole. Exclude them (`--exclude .venv`) and install
   dependencies with `--setup` instead when that is how your project builds.

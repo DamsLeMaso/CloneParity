@@ -23,7 +23,7 @@ reports (commit the file, add the setup step, or add the printed line to
 
 ## 2. Skill
 
-[`skills/cloneparity/SKILL.md`](../skills/cloneparity/SKILL.md) follows the
+[`skills/cloneparity/SKILL.md`](https://github.com/DamsLeMaso/CloneParity/blob/main/skills/cloneparity/SKILL.md) follows the
 Agent Skills format (`name` and `description` frontmatter). Copy the
 `skills/cloneparity` folder to:
 

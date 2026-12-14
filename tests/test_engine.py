@@ -101,6 +101,18 @@ class EngineTests(unittest.TestCase):
         self.assertFalse((repo.path / "out.txt").exists())
         self.assertEqual(snapshot(repo.path), before)
 
+    def test_slow_copy_is_reported_once(self):
+        repo = self.make("local/\n", local=DEMO_LOCAL)
+        cmd = py("import pathlib, sys; sys.exit(0 if pathlib.Path('local/a.txt').exists() else 1)")
+        with mock.patch.object(engine, "SLOW_COPY_SECONDS", 0.0):
+            result = analyze(repo.path, Options(command=cmd))
+        self.assertEqual(result.status, engine.BROKEN)
+        slow = [w for w in result.warnings if w.startswith("Copying local state")]
+        self.assertEqual(len(slow), 1, result.warnings)
+        self.assertIn("--exclude", slow[0])
+        quick = analyze(repo.path, Options(command=cmd))  # default threshold: a small copy is not reported
+        self.assertFalse(any(w.startswith("Copying local state") for w in quick.warnings))
+
     def test_untracked_modified_and_deleted(self):
         repo = self.make("", tracked={"conf.txt": "old", "bad.txt": "x", "keep.txt": "k"},
                          local={"conf.txt": "new", "extra.txt": "e"})
@@ -448,6 +460,38 @@ class DiagnosisTests(unittest.TestCase):
         self.assertIn("git clean -fdX -- build/stale.out   # -n to preview", r.fixes["cleanup"])
         text = to_text(r)
         self.assertLess(text.index("required:"), text.index("breaking:"))
+
+    def test_sibling_repository(self):
+        # The command reads ../lib, another repository next to this one.
+        repo = self.make("local/\n", tracked={"app.txt": "x"}, local=DEMO_LOCAL)
+        lib = Path(repo.tmp) / "lib"
+        lib.mkdir()
+        (lib / "data.txt").write_text("v1", encoding="utf-8")
+        git(lib, "init", "-q")
+        git(lib, "add", "-A")
+        git(lib, "commit", "-q", "-m", "lib")
+        (lib / "local.txt").write_text("not committed", encoding="utf-8")
+        # Fails if a previous run's write to ../lib leaked, or if uncommitted files of lib are visible.
+        cmd = py("import pathlib, sys; lib = pathlib.Path('../lib'); "
+                 "ok = (lib / 'data.txt').exists() and not (lib / 'junk.txt').exists() "
+                 "and not (lib / 'local.txt').exists(); "
+                 "lib.is_dir() and (lib / 'junk.txt').write_text('x'); sys.exit(0 if ok else 1)")
+        missing = analyze(repo.path, Options(command=cmd))
+        self.assertEqual(missing.status, engine.BASELINE_FAILED)
+        self.assertEqual(missing.environment["sibling_references"], ["lib"])
+        self.assertTrue(any("--sibling lib" in w for w in missing.warnings))
+
+        result = analyze(repo.path, Options(command=cmd, siblings=["lib"]))
+        self.assertEqual(result.status, engine.PARITY, result.message)
+        self.assertGreaterEqual(len(result.experiments), 2)
+        self.assertEqual(result.environment["siblings"]["lib"]["local_items"], 1)
+        self.assertTrue(any("Sibling lib" in w for w in result.warnings))
+        self.assertFalse((lib / "junk.txt").exists())
+        same = analyze(repo.path, Options(command=cmd, siblings=[f"lib={lib}"], diagnose=False))
+        self.assertEqual(same.status, engine.PARITY)
+        for bad in (["x001"], ["../lib"], ["nope"], ["lib", "LIB"], ["other=repo"]):
+            with self.assertRaises(UsageError, msg=bad):
+                analyze(repo.path, Options(command=cmd, siblings=bad))
 
     def test_budget_spent_on_alternatives_keeps_the_verdict(self):
         repo = self.make("*.local\n", local={f"{c}.local": c for c in "abcd"})

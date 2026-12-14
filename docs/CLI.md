@@ -46,6 +46,7 @@ It runs from the root of each checkout with `CLONEPARITY=1` set.
 | Option | Default | Meaning |
 |---|---|---|
 | `--setup CMD` | | Shell command run in each checkout before the command, e.g. `npm ci`. Its failure is reported separately. |
+| `--sibling NAME[=PATH]` | | Give each checkout a sibling repository at `../NAME`, for builds that read a neighbouring repository (`../shared-lib`). PATH defaults to `../NAME` next to your repository and must be a Git repository's root. Each checkout sees a fresh clone of that repository's `HEAD`, reset before every experiment; its uncommitted files are not included (a warning lists how many). Repeatable. |
 | `--timeout S` | 600 | Seconds per run; the command's process tree is killed on timeout. |
 | `--max-experiments N` | 200 | Budget. When exhausted the result is `inconclusive`. |
 | `--verify-runs N` | 2 | Extra runs of the final set alone, to detect flaky results. |

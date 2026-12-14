@@ -18,7 +18,23 @@ with `notifications/progress`.
 
 ## Setup
 
-Install CloneParity (`pipx install cloneparity`)
+**As a plugin (Claude Code, Codex).** The repository is also a plugin
+marketplace. The plugin bundles this server (started with `uvx cloneparity
+mcp`, so [uv](https://docs.astral.sh/uv/) must be installed) and the
+[Agent Skill](https://github.com/DamsLeMaso/CloneParity/blob/main/skills/cloneparity/SKILL.md):
+
+```bash
+claude plugin marketplace add DamsLeMaso/CloneParity
+claude plugin install cloneparity@cloneparity-tools
+
+codex plugin marketplace add DamsLeMaso/CloneParity
+codex plugin add cloneparity@cloneparity-tools
+```
+
+Codex stops a tool call after its default timeout; for long test suites,
+configure the server in `config.toml` as shown below with `tool_timeout_sec`.
+
+**By hand.** Install CloneParity (`pipx install cloneparity`)
 so that `cloneparity` is on your `PATH`, or let [uv](https://docs.astral.sh/uv/)
 fetch it: replace the command `cloneparity mcp` below with
 `uvx cloneparity mcp`.
@@ -104,7 +120,7 @@ Uncommitted changes are not in `HEAD`: commit first.
 
 ### `cloneparity_check`
 
-Runs the full analysis (see the [README](../README.md#how-it-works)): the
+Runs the full analysis (see the [README](https://github.com/DamsLeMaso/CloneParity/blob/main/README.md#how-it-works)): the
 minimal set of local items the command needs, verified, with fixes
 (`.worktreeinclude` patterns, setup commands, files to commit, variables).
 
@@ -117,6 +133,7 @@ minimal set of local items the command needs, verified, with fixes
 | `max_experiments` | integer | | Experiment budget (default 60, lower than the CLI's 200). |
 | `layout` | `clone` or `worktree` | | Checkout type. |
 | `format` | `summary`, `markdown` or `json` | | Size of the text result (default `summary`, a few lines). |
+| `siblings` | string[] | | Sibling repositories, `NAME` or `NAME=PATH`, made available at `../NAME` in each checkout (CLI `--sibling`). |
 | `exclude`, `env`, `isolate_env` | | | As above. |
 
 `structuredContent` always carries the verdict, causes with their fix
@@ -133,7 +150,7 @@ command itself runs with the user's rights and can.
 
 - The tool does not modify the repository; it works in temporary checkouts.
   It does run the given command, as the user, with network access: the
-  [isolation limits](../README.md#safety) apply.
+  [isolation limits](https://github.com/DamsLeMaso/CloneParity/blob/main/README.md#safety) apply.
 - An analysis can take several minutes. Raise the client's tool timeout if
   needed (`tool_timeout_sec` in Codex, the `MCP_TOOL_TIMEOUT` environment
   variable in Claude Code).

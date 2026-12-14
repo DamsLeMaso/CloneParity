@@ -63,6 +63,14 @@ class InterfaceTests(unittest.TestCase):
             self.assertEqual(main(["check", "--repo", str(self.repo.path), "--workdir",
                                    str(self.repo.path / "w"), "--", "x"]), 4)
 
+    def test_sibling_option_reaches_the_engine(self):
+        from cloneparity.mcp import _options
+        self.assertEqual(list(_options({"repo": "r", "siblings": ["lib", "x=../y"]}, "c").siblings), ["lib", "x=../y"])
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            code = main(["verify", "--repo", str(self.repo.path), "--sibling", "missing", "--", "x"])
+        self.assertEqual(code, 4)
+        self.assertIn("missing", err.getvalue())
+
     def test_cli_list(self):
         stdout = io.StringIO()
         with redirect_stdout(stdout):
@@ -269,3 +277,9 @@ class PackagingTests(unittest.TestCase):
         self.assertIn(f"<!-- mcp-name: {server['name']} -->", (root / "README.md").read_text(encoding="utf-8"))
         pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn(f'version = "{__version__}"', pyproject)
+        plugin = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(plugin["version"], __version__)
+        market = json.loads((root / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+        self.assertEqual([e["name"] for e in market["plugins"]], [plugin["name"]])
+        mcp = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))
+        self.assertEqual(mcp["mcpServers"]["cloneparity"]["args"], ["cloneparity", "mcp"])

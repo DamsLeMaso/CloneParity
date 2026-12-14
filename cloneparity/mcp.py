@@ -33,6 +33,10 @@ _RUN = {
     **_COMMON,
     "command": {"type": "string", "description": "Shell command to run, e.g. 'python -m pytest -q' or 'npm test'."},
     "setup": {"type": "string", "description": "Shell command run first in each checkout, e.g. 'npm ci'."},
+    "siblings": {"type": "array", "items": {"type": "string"},
+                 "description": "Other repositories the command reads at ../NAME, as 'NAME' or 'NAME=PATH' "
+                                "(PATH relative to the repository's parent). Each checkout gets a clean checkout "
+                                "of their HEAD there."},
     "timeout": {"type": "number", "description": "Seconds per run (default 600)."},
     "layout": {"type": "string", "enum": ["clone", "worktree"]},
     "format": {"type": "string", "enum": ["summary", "markdown", "json"],
@@ -109,6 +113,7 @@ def _options(args: dict, command: str = "", log=None, cancel=None, diagnose: boo
         timeout=_get(args, "timeout", float, 600.0), max_experiments=_get(args, "max_experiments", int, 60),
         excludes=_get(args, "exclude", list, []), env_names=_get(args, "env", list, []),
         isolate_env=_get(args, "isolate_env", bool, False), layout=layout,
+        siblings=_get(args, "siblings", list, []),
         log=log, cancel=cancel, diagnose=diagnose,
     )
 

@@ -1,0 +1,21 @@
+{
+  "name": "cloneparity",
+  "version": "1.1.0",
+  "description": "Check that tests pass from a fresh clone or new git worktree, and find the uncommitted files and environment variables they depend on. MCP server and Agent Skill.",
+  "author": {
+    "name": "DamsLeMaso",
+    "url": "https://github.com/DamsLeMaso"
+  },
+  "homepage": "https://damslemaso.github.io/CloneParity/",
+  "repository": "https://github.com/DamsLeMaso/CloneParity",
+  "license": "MIT",
+  "keywords": [
+    "git",
+    "worktree",
+    "worktreeinclude",
+    "fresh-clone",
+    "testing",
+    "ci",
+    "mcp"
+  ]
+}
