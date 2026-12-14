@@ -501,9 +501,30 @@ class DiagnosisTests(unittest.TestCase):
         self.assertFalse((lib / "junk.txt").exists())
         same = analyze(repo.path, Options(command=cmd, siblings=[f"lib={lib}"], diagnose=False))
         self.assertEqual(same.status, engine.PARITY)
-        for bad in (["x001"], ["../lib"], ["nope"], ["lib", "LIB"], ["other=repo"]):
+        for bad in (["x001"], ["../lib"], ["nope"], ["lib", "LIB"], ["other=repo"], ["nul"], ["lib."],
+                    ["com1.txt=lib"]):
             with self.assertRaises(UsageError, msg=bad):
                 analyze(repo.path, Options(command=cmd, siblings=bad))
+
+    def test_sibling_state_hidden_from_git_status_is_reset(self):
+        # An empty directory and a config entry in ../lib do not show in `git status`:
+        # the next experiment must not see them.
+        repo = self.make("local/\n", tracked={"app.txt": "x"}, local=DEMO_LOCAL)
+        lib = Path(repo.tmp) / "lib"
+        lib.mkdir()
+        (lib / "data.txt").write_text("v1", encoding="utf-8")
+        git(lib, "init", "-q")
+        git(lib, "add", "-A")
+        git(lib, "commit", "-q", "-m", "lib")
+        cmd = py("import os, subprocess, sys; os.mkdir('../lib/out'); "
+                 "seen = subprocess.run(['git', '-C', '../lib', 'config', 'cp.mark'], capture_output=True).stdout; "
+                 "subprocess.run(['git', '-C', '../lib', 'config', 'cp.mark', '1'], check=True); "
+                 "sys.exit(1 if seen.strip() else 0)")
+        result = analyze(repo.path, Options(command=cmd, siblings=["lib"]))
+        self.assertEqual(result.status, engine.PARITY, result.message)
+        self.assertGreaterEqual(len(result.experiments), 2)
+        self.assertTrue(all(e.passed for e in result.experiments))
+        self.assertFalse((lib / "out").exists())
 
     def test_budget_spent_on_alternatives_keeps_the_verdict(self):
         repo = self.make("*.local\n", local={f"{c}.local": c for c in "abcd"})

@@ -4,7 +4,8 @@
 
 - `--sibling NAME[=PATH]` (MCP: `siblings`): each checkout gets a clean clone
   of a neighbouring repository's `HEAD` at `../NAME`, reset before every
-  experiment, for builds that read `../shared-lib`. When a fresh checkout
+  experiment (including what `git status` does not show: empty directories,
+  git config and refs), for builds that read `../shared-lib`. When a fresh checkout
   fails and the output mentions `../NAME` for an existing neighbour, the
   report suggests the option.
 - The repository is a Claude Code and Codex plugin marketplace
@@ -17,8 +18,9 @@
 - Under `uvx` (and other launchers that put a tool's environment first on
   PATH without activating it), the checked command ran CloneParity's own
   `python` instead of the user's, so `python -m pytest` failed for lack of
-  pytest. That directory is now removed from PATH; an activated virtualenv
-  is left alone.
+  pytest. When uv launched CloneParity, that first PATH entry is now
+  removed; an activated virtualenv, or one put on PATH by hand (a Docker
+  image's `ENV PATH=/opt/venv/bin:$PATH`), is left alone.
 - Restoring local state could take most of a run without a word: on one
   project, about 26 GB of ignored data and report folders were copied for a
   single experiment. When copying into one checkout takes over 60 s, the
@@ -36,7 +38,8 @@
   and a `!` exception cannot re-include it. The report now gives the
   folder and its rule (`ignored_folder`, `ignore_rule`) and suggests
   removing the rule and committing the folder; files under a `tests` or
-  `spec` folder count as code to commit.
+  `spec` folder count as code to commit, unless they look like local state
+  (a dotted path such as `.auth/`, a config extension, `local` in the name).
 - `OLDPWD` is no longer reported as a variable pointing into the
   repository: it is the shell's previous directory, not a setting.
 

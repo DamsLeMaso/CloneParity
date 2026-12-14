@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from cloneparity.gitutil import remove_tree  # noqa: E402
 from cloneparity.process import run_command  # noqa: E402
 from cloneparity.recommend import classify, fix_plan, recommend  # noqa: E402
 from cloneparity.reduce import ddmin  # noqa: E402
@@ -131,6 +132,11 @@ class RecommendTests(unittest.TestCase):
         self.assertEqual(classify("env", "API_URL"), "env")
         self.assertEqual(classify("ignored", "worker/tests/conftest.py"), "commit")  # test code
         self.assertEqual(classify("ignored", "tests/.env.local"), "copy")  # a local dotfile, not test code
+        # local config, sessions and reports under a test folder stay local
+        self.assertEqual(classify("ignored", "tests/config.local.json"), "copy")
+        self.assertEqual(classify("ignored", "tests/e2e/.auth/state.json"), "copy")
+        self.assertEqual(classify("ignored", "tests/reports/last.json"), "copy")
+        self.assertIn(".worktreeinclude", recommend("ignored", "tests/config.local.json"))
         folder = [{"kind": "ignored", "path": f"w/tests/{n}", "fix": "commit", "ignored_folder": "w/tests",
                    "ignore_rule": "w/.gitignore:1:tests"} for n in ("a.py", "b.py")]
         self.assertEqual(fix_plan(folder, lambda p: False)["commit"],
@@ -160,12 +166,19 @@ class ToolEnvPathTests(unittest.TestCase):
         user = os.path.join(tempfile.gettempdir(), "user-bin")
         with mock.patch.object(sys, "prefix", tool), mock.patch.object(sys, "base_prefix", "/base"), \
                 mock.patch.object(sysconfig, "get_path", lambda name: scripts):
-            env = {"PATH": os.pathsep.join([scripts, user])}
+            env = {"PATH": os.pathsep.join([scripts, user]), "UV": "uv"}
             self.assertEqual(drop_tool_env_from_path(env), scripts)
             self.assertEqual(env["PATH"], user)
             activated = {"PATH": os.pathsep.join([scripts, user]), "VIRTUAL_ENV": tool}
             self.assertEqual(drop_tool_env_from_path(activated), "")
             self.assertEqual(activated["PATH"], os.pathsep.join([scripts, user]))
+            # A venv put on PATH by hand (Docker `ENV PATH=/opt/venv/bin:$PATH`), not by uv: kept.
+            docker = {"PATH": os.pathsep.join([scripts, user])}
+            self.assertEqual(drop_tool_env_from_path(docker), "")
+            self.assertEqual(docker["PATH"], os.pathsep.join([scripts, user]))
+            # Launched by uv, but the user put the directory later on PATH too: only the first entry goes.
+            twice = {"PATH": os.pathsep.join([user, scripts]), "UV": "uv"}
+            self.assertEqual(drop_tool_env_from_path(twice), "")
         with mock.patch.object(sys, "prefix", "/base"), mock.patch.object(sys, "base_prefix", "/base"):
             env = {"PATH": os.pathsep.join([scripts, user])}
             self.assertEqual(drop_tool_env_from_path(env), "")
@@ -246,8 +259,13 @@ class ToolTests(unittest.TestCase):
 
 
 class ProcessTests(unittest.TestCase):
-    def test_timeout_kills_grandchildren(self):
+    def _tmp(self) -> Path:
         tmp = Path(tempfile.mkdtemp(prefix="cp-proc-"))
+        self.addCleanup(remove_tree, tmp)
+        return tmp
+
+    def test_timeout_kills_grandchildren(self):
+        tmp = self._tmp()
         pid_file = tmp / "child.pid"
         code = (
             "import subprocess, sys, time, pathlib; "
@@ -269,7 +287,7 @@ class ProcessTests(unittest.TestCase):
 
     def test_leftover_after_normal_exit_is_killed(self):
         # The command starts a detached child (new process group / console) and exits 0.
-        tmp = Path(tempfile.mkdtemp(prefix="cp-proc-"))
+        tmp = self._tmp()
         pid_file = tmp / "child.pid"
         flags = "creationflags=0x8" if os.name == "nt" else "start_new_session=False"
         code = (
@@ -286,7 +304,7 @@ class ProcessTests(unittest.TestCase):
         self.assertFalse(pid_alive(child), "process left behind by the command survived")
 
     def test_missing_program(self):
-        tmp = Path(tempfile.mkdtemp(prefix="cp-proc-"))
+        tmp = self._tmp()
         out = run_command(["cloneparity-no-such-program-xyz"], tmp, dict(os.environ), 10, tmp / "log.txt")
         self.assertFalse(out.passed)
         self.assertTrue(out.error)

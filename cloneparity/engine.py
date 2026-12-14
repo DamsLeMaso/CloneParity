@@ -266,6 +266,7 @@ class Analyzer:
         self.warnings: list[str] = []
         self.workroot: Path | None = None
         self._siblings: list[tuple[str, Path, str]] = []  # name, original repository, commit
+        self._sibling_state: dict[str, str] = {}  # name -> git_state right after its checkout
         self.seed: Path | None = None
         self.commit = ""
 
@@ -950,18 +951,24 @@ class Analyzer:
         git(["clone", "--quiet", "--shared", "--no-checkout", str(src), str(dest)], self.workroot)
         git(["remote", "remove", "origin"], dest, check=False)  # a push cannot reach the original
         git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit], dest)
+        self._sibling_state[name] = git_state(dest)
 
     def _reset_siblings(self) -> None:
         """Undo what the previous experiment changed in the sibling checkouts."""
         for name, src, commit in self._siblings:
             dest = self.workroot / name
-            if git(["status", "--porcelain", "--ignored", "-z"], dest, check=False) == "" and \
-                    git(["rev-parse", "HEAD"], dest, check=False).strip() == commit:
-                continue
-            if not reset_checkout(dest, commit):
-                if not remove_tree(dest):
-                    raise OSError(f"cannot reset the checkout of sibling {name} at {dest}")
-                self._clone_sibling(name, src, commit)
+            # As for the main checkout: `git status` misses empty directories,
+            # write bits and git state (config, refs, hooks), and `git clean`
+            # must not run through a link the command created.
+            try:
+                if reusable_tree(dest) and reset_checkout(dest, commit) and \
+                        git_state(dest) == self._sibling_state.get(name):
+                    continue
+            except (GitError, OSError):
+                pass
+            if not remove_tree(dest):
+                raise OSError(f"cannot reset the checkout of sibling {name} at {dest}")
+            self._clone_sibling(name, src, commit)
 
     def _outside_references(self) -> list[str]:
         """Directories next to the repository that the command or its output
@@ -1388,7 +1395,10 @@ def _programs(command) -> list[str]:
     return names
 
 
-_SIBLING_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Portable names only: no trailing dot (Windows drops it) and no device name
+# (`nul`, `com1.txt`): each name must be one directory on every system.
+_SIBLING_NAME = re.compile(r"(?!(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$)[A-Za-z0-9][A-Za-z0-9._-]*(?<!\.)",
+                           re.IGNORECASE)
 _RESERVED_NAME = re.compile(r"x\d+|seed(-\d+)?\.git|logs", re.IGNORECASE)
 
 
@@ -1402,11 +1412,13 @@ def _same_path(a: Path, b: Path) -> bool:
 
 def drop_tool_env_from_path(environ=os.environ) -> str:
     """Remove from PATH the scripts directory of the environment CloneParity
-    runs from, when a launcher put it there without activating it: `uvx`
-    prepends its throwaway environment, so `python` or `pytest` in the
+    runs from, when uv put it there without activating it: `uvx` prepends
+    its throwaway environment and sets `UV`, so `python` or `pytest` in the
     checked command would run from it instead of the user's. An activated
-    environment (VIRTUAL_ENV) is the user's choice and stays. Returns the
-    removed directory, or "" when PATH is unchanged."""
+    environment (VIRTUAL_ENV), or one put on PATH by hand (a Docker image's
+    `ENV PATH=/opt/venv/bin:$PATH`), is the user's choice and stays. Only
+    the first PATH entry is removed. Returns the removed directory, or ""
+    when PATH is unchanged."""
     if sys.prefix == sys.base_prefix:
         return ""
     norm = lambda p: os.path.normcase(os.path.abspath(p))  # noqa: E731
@@ -1415,10 +1427,9 @@ def drop_tool_env_from_path(environ=os.environ) -> str:
     import sysconfig
     scripts = norm(sysconfig.get_path("scripts"))
     parts = environ.get("PATH", "").split(os.pathsep)
-    kept = [d for d in parts if not d or norm(d) != scripts]
-    if len(kept) == len(parts):
+    if not environ.get("UV") or not parts[0] or norm(parts[0]) != scripts:
         return ""
-    environ["PATH"] = os.pathsep.join(kept)
+    environ["PATH"] = os.pathsep.join(parts[1:])
     return sysconfig.get_path("scripts")
 
 

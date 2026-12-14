@@ -31,6 +31,14 @@ FIXTURE_HINTS = ("fixture", "testdata", "test_data", "tests/data", "snapshots", 
 TEST_DIRS = {"test", "tests", "spec", "specs", "__tests__"}
 
 
+def _test_code(parts: list[str]) -> bool:
+    """A file under a test folder that looks like test code, not local state:
+    no dotted segment (`.auth/`, `.env`), no config extension, no `local` name."""
+    name = parts[-1].lower()
+    return (any(part in TEST_DIRS for part in parts[:-1]) and not any(p.startswith(".") for p in parts)
+            and not name.endswith(CONFIG_EXT) and "local" not in name)
+
+
 def classify(kind: str, path: str) -> str:
     parts = path.split("/")
     if kind == "env":
@@ -43,8 +51,8 @@ def classify(kind: str, path: str) -> str:
         return "commit"
     if any(part in BUILD_DIRS for part in parts):
         return "build"
-    if any(part in TEST_DIRS for part in parts[:-1]) and not parts[-1].startswith("."):
-        return "commit"  # tests and their helpers, not a local dotfile
+    if _test_code(parts):
+        return "commit"  # tests and their helpers, not local state
     return "copy"
 
 
@@ -72,7 +80,7 @@ def recommend(kind: str, path: str) -> str:
     if any(part in BUILD_DIRS for part in parts):
         return ("Looks like generated output: add the build or generation step before the command "
                 "(setup script, CI step), or commit it if it is hand-written.")
-    if any(part in TEST_DIRS for part in parts[:-1]) and not name.startswith("."):
+    if _test_code(parts):
         return ("Test code is ignored by a `.gitignore` rule, so clones and CI do not have it: commit it "
                 f"(`git check-ignore -v {path}` shows the rule).")
     if name.endswith(CONFIG_EXT) or name.startswith("."):
