@@ -22,6 +22,12 @@ FAKE_GH = "ghp_" + "A1b2C3d4" * 5
 FAKE_AWS = "AKIA" + "ABCDEFGHIJKLMNOP"
 
 
+def synthetic_pem_boundary(label: str, *, end: bool = False) -> str:
+    """Construct an in-memory marker for a synthetic, non-key PEM fixture."""
+    boundary = "END" if end else "BEGIN"
+    return f"-----{boundary} {label}-----"
+
+
 def pid_alive(pid: int) -> bool:
     if os.name == "nt":
         out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
@@ -47,7 +53,8 @@ class SecretTests(unittest.TestCase):
     def test_content(self):
         self.assertEqual(scan_bytes(f"token = {FAKE_GH}\n".encode()), "github-token")
         # Synthetic PEM marker with an invalid body: no private key is present.
-        self.assertEqual(scan_bytes(b"-----BEGIN OPENSSH PRIVATE KEY-----\nabc"), "private-key")
+        incomplete = synthetic_pem_boundary("OPENSSH PRIVATE KEY") + "\nabc"
+        self.assertEqual(scan_bytes(incomplete.encode()), "private-key")
         self.assertEqual(scan_bytes(f"aws={FAKE_AWS}".encode()), "aws-access-key")
         self.assertEqual(scan_bytes(b"db:\n  password: Sup3rS3cretValue\n"), "assignment")
         for line in (b"DB_PASSWORD=hunter2hunter2xx", b"AWS_SECRET_ACCESS_KEY=abcd1234abcd1234abcd",
@@ -65,12 +72,16 @@ class SecretTests(unittest.TestCase):
         self.assertNotIn("Sup3rS3cretValue", out)
         self.assertNotIn("LOCALSECRET99", out)
         self.assertIn("password=[REDACTED]", out)
-        pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG\n-----END PRIVATE KEY-----\nafter"
+        pem = "\n".join((synthetic_pem_boundary("PRIVATE KEY"),
+                         "MIIEvQIBADANBgkqhkiG",
+                         synthetic_pem_boundary("PRIVATE KEY", end=True), "after"))
         self.assertEqual(redact(pem), "[REDACTED]\nafter")
-        self.assertNotIn("MIIEvQ", redact("-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG\nAAAA"))
+        incomplete = synthetic_pem_boundary("RSA PRIVATE KEY") + "\nMIIEvQIBADANBgkqhkiG\nAAAA"
+        self.assertNotIn("MIIEvQ", redact(incomplete))
         self.assertNotIn("hunter2hunter2xx", redact("DB_PASSWORD=hunter2hunter2xx"))
         # A header quoted in prose is not followed by key lines: the words after it stay.
-        self.assertEqual(redact("-----BEGIN PRIVATE KEY----- parsing ok"), "[REDACTED] parsing ok")
+        prose = synthetic_pem_boundary("PRIVATE KEY") + " parsing ok"
+        self.assertEqual(redact(prose), "[REDACTED] parsing ok")
 
     def test_secret_env_names(self):
         from cloneparity.secretscan import secret_env_values

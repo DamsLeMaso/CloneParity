@@ -2,7 +2,7 @@
 
 ## HARDCODED_SECRET
 
-The catalog scan of `5c7ab10945b5526314820ccdf65b89316adeb857` flagged `tests/test_units.py:49`. This line intentionally supplies a private-key header followed by the invalid body `abc` to the secret detector. It is not a real private key or an authentication credential. Other credential-like values in these tests are synthetic regression fixtures, not production credentials. The test is retained; no scanner exclusion or suppression is configured.
+The catalog scan of `5c7ab10945b5526314820ccdf65b89316adeb857` flagged `tests/test_units.py:49`. This line intentionally supplies a private-key header followed by the invalid body `abc` to the secret detector. It is not a real private key or an authentication credential. Other credential-like values in these tests are synthetic regression fixtures, not production credentials. The tests are retained, and construct synthetic PEM boundaries at runtime rather than storing complete credential-shaped examples in the source. The complete, truncated and prose cases exercise the same inputs and assertions as before. No scanner exclusion or suppression is configured.
 
 ## GITHUB_ACTION_UNPINNED
 
