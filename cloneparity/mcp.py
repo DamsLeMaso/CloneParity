@@ -24,61 +24,85 @@ from .report import clean_text, to_dict, to_markdown, to_text
 SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
 _COMMON = {
-    "repo": {"type": "string", "description": "Absolute path of the git repository (or a directory inside it)."},
-    "exclude": {"type": "array", "items": {"type": "string"}, "description": "Glob patterns to ignore."},
-    "env": {"type": "array", "items": {"type": "string"},
-            "description": "Environment variable names to test as possible local dependencies."},
-    "isolate_env": {"type": "boolean", "description": "Run with a minimal environment; other variables become candidates."},
+    "repo": {"type": "string", "description": "Absolute filesystem path on the MCP server host to an existing Git repository with at least one commit, or to a directory inside it. Not a GitHub URL. The tool resolves the repository root."},
+    "exclude": {"type": "array", "items": {"type": "string"}, "default": [],
+                "description": "Additional glob patterns for local paths to omit from candidate discovery, e.g. ['node_modules', 'build/**']. Default: no additional exclusions; built-in exclusions still apply."},
+    "env": {"type": "array", "items": {"type": "string"}, "default": [],
+            "description": "Names (not values) of existing environment variables to consider as local-state candidates, e.g. ['API_URL']. Missing variables are ignored; values are not returned as candidates."},
+    "isolate_env": {"type": "boolean", "default": False,
+                    "description": "If true, treat variables outside a minimal base environment as candidates. For check/verify, test commands start with the base environment and selected candidates. For list, only enumerate these names. If false, inherit other host variables."},
 }
 _RUN = {
     **_COMMON,
-    "command": {"type": "string", "description": "Shell command to run, e.g. 'python -m pytest -q' or 'npm test'."},
-    "setup": {"type": "string", "description": "Shell command run first in each checkout, e.g. 'npm ci'."},
-    "siblings": {"type": "array", "items": {"type": "string"},
-                 "description": "Other repositories the command reads at ../NAME, as 'NAME' or 'NAME=PATH' "
-                                "(PATH relative to the repository's parent). Each checkout gets a clean checkout "
-                                "of their HEAD there."},
-    "timeout": {"type": "number", "description": "Seconds per run (default 600)."},
-    "layout": {"type": "string", "enum": ["clone", "worktree"]},
-    "format": {"type": "string", "enum": ["summary", "markdown", "json"],
-               "description": "Result size: 'summary' (default, a few lines), 'markdown' (full report) "
-                              "or 'json' (everything, including every experiment)."},
+    "command": {"type": "string", "description": "Trusted shell command executed in a temporary checkout at the repository root, e.g. 'python -m pytest -q' or 'npm test'. Exit code 0 means pass. Do not supply an untrusted command: it has the host user's permissions and may access the network or other paths."},
+    "setup": {"type": "string", "description": "Optional trusted shell command run before the test/build command in each experiment, e.g. 'npm ci'. A nonzero setup exit fails the experiment. Omit when no setup is needed."},
+    "siblings": {"type": "array", "items": {"type": "string"}, "default": [],
+                 "description": "Neighboring Git repositories needed by the command at ../NAME. Each entry is 'NAME' or 'NAME=PATH', with PATH relative to the source repository's parent. Each neighbor is restored from committed HEAD, not its local changes."},
+    "timeout": {"type": "number", "default": 600,
+                "description": "Positive, finite timeout in seconds for each setup or command run (default 600). Not a total analysis deadline; a check can run many experiments."},
+    "layout": {"type": "string", "enum": ["clone", "worktree"], "default": "clone",
+               "description": "Temporary checkout type: 'clone' (default) or 'worktree' linked to CloneParity's private repository copy, not the source repository."},
+    "format": {"type": "string", "enum": ["summary", "markdown", "json"], "default": "summary",
+               "description": "Response format: 'summary' returns concise text plus compact structuredContent; 'markdown' returns a detailed report plus compact structuredContent; 'json' returns full structuredContent and JSON text, including experiments. Reports can include redacted command output; review before sharing."},
 }
 _RUNS_COMMANDS = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
 
 TOOLS = [
     {
         "name": "cloneparity_verify",
-        "title": "Does a fresh clone pass?",
+        "title": "Verify a fresh Git checkout",
         "description": (
-            "Fast gate before claiming a change works: run the command in a fresh checkout of HEAD (never in the "
-            "repository itself). One run if it passes; on failure, one more run with all local state to tell "
-            "'depends on something not committed' (broken) from 'fails anyway' (baseline_failed). "
-            "Uncommitted changes are NOT part of HEAD: commit first, or use cloneparity_check."),
+            "Quickly test whether a trusted build or test command passes from committed HEAD without local-only state. "
+            "Use as a pre-PR or CI parity gate when you need a yes/no answer, not a diagnosis. Runs a fresh checkout "
+            "once; if it fails, tests with available local state restored when candidates exist. Returns text and "
+            "structuredContent including status, exit_code, message and experiment count. 'parity' means the fresh "
+            "checkout passed; 'broken' means restoring local state made it pass; 'baseline_failed' means the available "
+            "local state did not make it pass. An incomplete analysis can be 'inconclusive'. This does not isolate the "
+            "responsible files or detect pollution when the fresh checkout passes: use cloneparity_check for diagnosis, "
+            "or cloneparity_list for an inventory without executing anything. Requires a local Git repository and trusted "
+            "shell command. Does not commit changes or run the command in the source checkout. Temporary checkouts are "
+            "not a security sandbox: commands can affect the host or network. Secret-looking files may be withheld."),
         "inputSchema": {"type": "object", "properties": _RUN, "required": ["repo", "command"]},
         "annotations": _RUNS_COMMANDS,
     },
     {
         "name": "cloneparity_check",
-        "title": "Find what a fresh clone is missing",
+        "title": "Diagnose missing or breaking local Git state",
         "description": (
-            "Run a build or test command in fresh checkouts of HEAD and find the minimal set of local, uncommitted "
-            "items (git-ignored files, untracked files, local edits, environment variables) it needs to pass, with "
-            "verification and suggested fixes (.worktreeinclude lines, setup commands, files to commit). Status: "
-            "parity, broken, inconclusive or baseline_failed; for baseline_failed, causes with effect 'breaks' are local "
-            "items (stale build output, leftover files, local edits, variables) that make the command fail; other "
-            "causes are items it needs. Each experiment runs the command once, so this can "
-            "take minutes: raise the client's tool timeout."),
+            "Find which local-only files, uncommitted changes or selected environment variables cause a build or test "
+            "to pass or fail differently from a fresh checkout of HEAD. Use when CI or an agent's worktree fails but "
+            "your local tree passes, when stale local state breaks a working clean clone, or when both problems coexist. "
+            "Unlike cloneparity_verify (a fast gate), this runs multiple controlled experiments and attempts to reduce "
+            "and confirm the causes. Unlike cloneparity_list, it executes commands and tests whether candidates matter. "
+            "Returns text and structuredContent with status, exit_code, message, confirmed when available, causes and "
+            "suggested fixes when found, warnings and experiment count. Causes with effect 'breaks' identify harmful "
+            "local items; other causes identify required items. A confirmed set is 1-minimal, not necessarily the globally "
+            "smallest set. Fixes are suggestions only, not applied. Status can be 'parity', 'broken', 'baseline_failed' "
+            "or 'inconclusive'; a baseline_failed result may contain a verified breaking or mixed set. Treat unconfirmed "
+            "or inconclusive findings as hypotheses, not proof. Requires a local Git repository and trusted shell command. "
+            "Each experiment can run setup and the command, so increase the client's overall tool timeout for slow tests. "
+            "Secret-looking files may be withheld, and external dependencies or flaky tests can prevent diagnosis. "
+            "Runs in temporary checkouts, not the source checkout, but is not a security sandbox: commands can affect "
+            "the host or network."),
         "inputSchema": {"type": "object", "properties": {
-            **_RUN, "max_experiments": {"type": "integer", "description": "Experiment budget (default 60)."}},
+            **_RUN, "max_experiments": {"type": "integer", "default": 60,
+                                         "description": "Maximum experiment budget for the diagnostic search (default 60). A smaller budget reduces work but can leave the result inconclusive or unconfirmed; increase for larger candidate sets."}},
             "required": ["repo", "command"]},
         "annotations": _RUNS_COMMANDS,
     },
     {
         "name": "cloneparity_list",
-        "title": "List local-only state",
-        "description": ("List what a fresh clone of the repository would not have: ignored, untracked, modified and "
-                        "deleted paths, plus withheld secret-looking files. Runs nothing."),
+        "title": "Inventory local-only Git state without running tests",
+        "description": (
+            "List candidate local state absent from a checkout of HEAD: ignored and untracked paths, modified and "
+            "deleted tracked paths, and optionally environment variable names. Use before running a diagnostic to see "
+            "what could differ, or when you only need an inventory and must not execute a shell command. Does not run "
+            "a build or test, restore files, or prove that candidates are required. Unlike cloneparity_verify, it does "
+            "not test whether a fresh checkout passes; unlike cloneparity_check, it does not identify causal dependencies. "
+            "Requires only a local Git repository with a commit. Returns human-readable text plus structuredContent "
+            "with candidates (kind/path pairs), withheld (path-to-reason mapping for secret-looking files), excluded "
+            "(paths) and skipped (path-to-reason mapping). Environment candidates are names only. The command field "
+            "is not needed. An empty inventory does not rule out external dependencies."),
         "inputSchema": {"type": "object", "properties": _COMMON, "required": ["repo"]},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
