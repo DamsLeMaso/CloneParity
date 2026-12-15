@@ -64,7 +64,8 @@ It reports observed improvement/regression or matching outcomes, not a
 guarantee that a particular edit caused the difference. --repeat 1..3 uses
 independent checkouts by default and reports mixed outcomes as inconclusive.
 
-For short, read-only tests on large repositories, try:
+For small, read-only tests where fingerprinting is inexpensive, an
+optional experiment is:
 
     cloneparity prove --against-head --repeat 2 --reuse-checkout
 
@@ -82,18 +83,22 @@ This is not a reset of arbitrary command side effects, nor a sandbox.
 Repeated runs in this mode may not be independent fresh clones; omit
 the flag for final independent acceptance. The report records created,
 reused and rejected checkouts, reuse-check time, and final cleanup status.
-For independent fresh checkouts, `--copy-objects` copies the private Git
-object store and shallow boundary instead of invoking Git's pack transport.
+By default, independent fresh checkouts copy the private Git object
+store and shallow boundary instead of invoking Git's pack transport.
+`--copy-objects` explicitly selects the same strategy;
+`--transport-checkout` forces the historical transport for comparisons
+or compatibility testing.
 Tags, including annotated tags, are carried over for version discovery.
 Each checkout has its own files and objects, with no alternates or hardlinks
 to the seed. Unsupported layouts or failed copies fall back to the original
 transport after removing the partial checkout. JSON records the creation
-method and reuse rejection reasons. This is opt-in pending performance
-validation across large real repositories; it does not imply a speed
-guarantee. On one Windows Syphal pilot, copy-only was faster than transport
-(42.74 vs 78.92 seconds, four independent checkouts, one sequential run
-per mode); unrestricted full-tree reuse checks were slower. Prefer
-`--copy-objects` alone for this workload.
+method and reuse rejection reasons. This does not imply a speed
+guarantee across repositories. On one Windows Syphal pilot, copy-only was
+faster than transport (42.74 vs 78.92 seconds, four independent checkouts,
+one sequential run per mode). A subsequent revision measured 45.42 seconds
+for copy-only and 46.24 seconds for bounded reuse; both reuse attempts
+exceeded their time budget and fell back to fresh copies. Keep reuse off
+unless measurements on your own workload justify it.
 
 No persistent cache is created: at most one experiment checkout plus the
 private seed are retained during a run, and both are removed on normal

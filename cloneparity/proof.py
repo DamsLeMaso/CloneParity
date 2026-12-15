@@ -161,7 +161,10 @@ def _private_seed(root, work, commit):
     seed = work / "seed.git"
     # --no-local prevents sharing objects or alternates with the source.
     git(["clone", "--quiet", "--bare", "--no-local", str(root), str(seed)], work)
-    git(["fetch", "--quiet", str(root), "HEAD"], seed)
+    # The clone normally already contains the exact requested HEAD. Fetch
+    # only when its HEAD differs (e.g. a detached linked worktree).
+    if git(["rev-parse", "--verify", "--quiet", "HEAD"], seed, check=False).strip() != commit:
+        git(["fetch", "--quiet", str(root), "HEAD"], seed)
     git(["update-ref", "refs/heads/cloneparity-proof", commit], seed)
     git(["remote", "remove", "origin"], seed, check=False)
     return seed

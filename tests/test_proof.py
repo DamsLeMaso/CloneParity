@@ -175,7 +175,30 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(data["checkout_reuse"],
                          {"enabled": False, "created": 2, "reused": 0, "rejected": 0})
+        self.assertEqual(data["checkout_creation"]["object_copy"], 2)
         self.assertTrue(data["cleanup_ok"])
+
+    def test_explicit_transport_checkout(self):
+        self.good_candidate()
+        code, data, err = self.invoke("--transport-checkout", "--against-head", "--repeat", "2")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(data["comparison"], "observed_improvement")
+        self.assertEqual(data["checkout_creation"]["transport"], 4)
+        self.assertEqual(data["checkout_reuse"]["reused"], 0)
+        self.assertTrue(data["cleanup_ok"])
+
+    def test_private_seed_does_not_fetch_identical_head_twice(self):
+        from unittest.mock import patch
+        from cloneparity.proof import _private_seed
+        from cloneparity.gitutil import git
+        work = self.root.parent / "seed-work"
+        work.mkdir()
+        head = self.git("rev-parse", "HEAD")
+        with patch("cloneparity.proof.git", wraps=git) as calls:
+            seed = _private_seed(self.root, work, head)
+        self.assertFalse(any(c.args[0][0] == "fetch" for c in calls.call_args_list))
+        self.assertEqual(git(["rev-parse", "refs/heads/cloneparity-proof"], seed).strip(), head)
+        self.assertEqual(git(["remote"], seed).strip(), "")
 
     def test_reuse_fingerprint_refuses_link_and_byte_budget(self):
         from unittest.mock import patch
