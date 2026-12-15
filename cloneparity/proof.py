@@ -225,8 +225,10 @@ def _copy_checkout_objects(seed, dest, commit):
                     or not name.startswith("refs/tags/")
                     or "\ufffd" in name or any(c.isspace() for c in name)):
                 raise ValueError("unsupported tag reference")
-            updates.append("create " + name + " " + oid + "\n")
-        git(["update-ref", "--stdin"], dest, input="".join(updates))
+            # NUL framing prevents Python's Windows text-mode stdin from
+            # translating LF to CRLF, which update-ref rejects as extra input.
+            updates.append("create " + name + "\0" + oid + "\0")
+        git(["update-ref", "--stdin", "-z"], dest, input="".join(updates))
     git(["checkout", "--quiet", "--detach", commit], dest)
 
 
