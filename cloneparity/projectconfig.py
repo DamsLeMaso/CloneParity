@@ -30,7 +30,10 @@ HEAD passed but uncommitted changes remain, or that evidence is inconclusive.
 Do not commit, push, discard files, copy secrets, change permissions, or
 apply suggested fixes without the user's authorization. If the user has not
 authorized committing, test the actual working tree normally and explicitly
-distinguish that result from the fresh-HEAD result. Run this only for relevant
+distinguish that result from the fresh-HEAD result. If available, cloneparity prove
+checks a working snapshot without requiring a commit; use --against-head when
+comparing a change with its previous state. Do not equate that with committed
+HEAD or a future clone. Run this only for relevant
 code changes, not for every conversation. Review all commands before execution.
 CloneParity isolates Git state, not the operating system.
 <!-- cloneparity:end -->"""

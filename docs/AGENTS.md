@@ -30,6 +30,15 @@ Run `cloneparity init --dry-run`, review the command, then `cloneparity init`.
 Use `--plan` for a no-execution preview. This is opt-in guidance, not a
 mandatory Stop hook. Do not commit or change agent permissions automatically.
 
+### Verify working changes without committing (unreleased)
+
+When the user has not authorized a commit, use `cloneparity prove --plan`
+then `cloneparity prove` to test the captured working changes without ignored
+untracked state. Use `--against-head --repeat 2` to compare against the old
+commit, and `--report` to retain the evidence. Keep this verdict separate from
+fresh committed-HEAD verification. Do not infer correctness or portability
+from a passing command alone.
+
 ### Optional guided gate (unreleased)
 
 In a source checkout with the experimental workflow commands, use

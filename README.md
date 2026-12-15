@@ -54,6 +54,7 @@ cloneparity init               # write cloneparity.json (no tests run)
 cloneparity run --plan          # review the configured command
 cloneparity run                # test fresh HEAD, diagnose if broken
 cloneparity agents --install   # opt-in AGENTS.md / CLAUDE.md guidance
+cloneparity prove --against-head # test current changes before committing
 ```
 
 Explicit commands still work without configuration:
@@ -66,7 +67,7 @@ cloneparity compare /path/to/first /path/to/second
 cloneparity gui                 # optional read-only desktop interface
 ```
 
-[Guided workflows and setup verification](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/WORKFLOWS.md). Review detected commands before executing. The new workflows are CLI-first.
+[Product roadmap](docs/ROADMAP.md) · [Guided workflows and setup verification](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/WORKFLOWS.md). Review detected commands before executing. The new workflows are CLI-first.
 
 ## What it finds
 

@@ -43,6 +43,96 @@ encourage a completion check but do not enforce it as a runtime hook.
 Commit configuration and guidance only when authorized; a dirty tree remains
 an unverified acceptance result even if the old HEAD passes.
 
+## Prove current changes before committing (experimental)
+
+    cloneparity prove --plan
+    cloneparity prove
+    cloneparity prove --against-head --repeat 2
+    cloneparity prove --report /path/outside/repo/proof.json
+
+This addresses a common coding-agent gap: an old HEAD may pass even when
+the uncommitted fix is broken. prove tests a private checkout of HEAD with
+the working bytes of changed tracked files and non-ignored untracked files,
+including deletions. It does not commit, stage, stash or push source changes.
+Ignored untracked state is not copied. The source index and changed bytes
+are checked before and after each run; a changed source invalidates the
+verdict. The SHA-256 identifies the captured HEAD and change manifest, not
+an OS environment or a signed security attestation.
+
+--against-head separately runs the same command on unchanged HEAD.
+It reports observed improvement/regression or matching outcomes, not a
+guarantee that a particular edit caused the difference. --repeat 1..3 uses
+independent checkouts by default and reports mixed outcomes as inconclusive.
+
+For small, read-only tests where fingerprinting is inexpensive, an
+optional experiment is:
+
+    cloneparity prove --against-head --repeat 2 --reuse-checkout
+
+This optional mode reuses a checkout only within the same snapshot group
+and only if a bounded fingerprint of its entire regular tree (including
+private Git metadata and ignored files) is unchanged. Links, reparse
+points, hardlinks, unstable reads, more than 100000 entries or more than
+2 GiB of files disable reuse. Scanning is limited to approximately two
+seconds per fingerprint and four seconds in total per proof (checked
+between filesystem operations; a blocking I/O call may overrun the budget).
+On budget exhaustion, fresh checkouts are used instead.
+Changed or inconclusive checkouts are
+discarded; candidate and HEAD never reuse one another's checkout.
+This is not a reset of arbitrary command side effects, nor a sandbox.
+Repeated runs in this mode may not be independent fresh clones; omit
+the flag for final independent acceptance. The report records created,
+reused and rejected checkouts, reuse-check time, and final cleanup status.
+By default, independent fresh checkouts copy the private Git object
+store and shallow boundary instead of invoking Git's pack transport.
+`--copy-objects` explicitly selects the same strategy;
+`--transport-checkout` forces the historical transport for comparisons
+or compatibility testing.
+Tags, including annotated tags, are carried over for version discovery.
+Each checkout has its own files and objects, with no alternates or hardlinks
+to the seed. Unsupported layouts or failed copies fall back to the original
+transport after removing the partial checkout. JSON records the creation
+method and reuse rejection reasons. This does not imply a speed
+guarantee across repositories. On one Windows Syphal pilot, copy-only was
+faster than transport (42.74 vs 78.92 seconds, four independent checkouts,
+one sequential run per mode). A subsequent revision measured 45.42 seconds
+for copy-only and 46.24 seconds for bounded reuse; both reuse attempts
+exceeded their time budget and fell back to fresh copies. Keep reuse off
+unless measurements on your own workload justify it.
+
+No persistent cache is created: at most one experiment checkout plus the
+private seed are retained during a run, and both are removed on normal
+completion or handled failure. An abrupt process or OS termination may
+leave temporary directories; no automatic deletion of other runs occurs.
+Exit 0 means the captured candidate passed; 1 means it failed; 2 means
+inconclusive or the source changed; 4 is an unsupported or invalid request.
+An inconclusive baseline also makes a requested comparison inconclusive.
+A failed setup is inconclusive rather than a failed test: the requested
+command never ran. The JSON report includes cumulative wall-clock
+`timing_seconds` for initial capture, seed creation, checkout, overlay,
+execution (including setup), source revalidation, cleanup and total.
+These are measurements, not performance guarantees; the total also includes
+unclassified orchestration overhead.
+
+--plan reads the change manifest but executes no project command.
+Use --plan --expect-snapshot SHA256 to check whether an old report still
+identifies the current working changes without running the build again.
+Without --plan, --expect-snapshot refuses to execute if the snapshot changed.
+A matching fingerprint does not establish that the environment is unchanged.
+--json emits the full evidence; --report saves it in one execution.
+The report includes redacted command output, so review before sharing.
+The maximum changed-file budget defaults to 512 MiB and 10000 paths.
+Increase --max-mib explicitly if appropriate. It never silently drops
+large or secret-looking changed files. Links, directory transitions, sparse
+or assume-unchanged indexes, merge conflicts, submodules and Git LFS are
+not supported by this initial workflow.
+
+This is not a clean committed-HEAD check: Git filters, mode handling and
+future staging can alter a commit. Use run or verify again after an
+authorized commit. Inherited environment and external state are not fully
+isolated; --isolate-env narrows environment inheritance but is not a sandbox.
+Commands must be trusted, and passing tests do not guarantee correctness.
+
 ## Doctor: discover before running
 
     cloneparity doctor --repo .

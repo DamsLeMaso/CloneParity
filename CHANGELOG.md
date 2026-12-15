@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Experimental `prove` command tests an uncommitted working snapshot without committing or copying ignored untracked state; optional independent HEAD comparison, repeated runs, and SHA-256 evidence report. Rejects unsupported or unsafe snapshots rather than silently dropping changes.
+
 - Configure a reviewed test command once with `init`, preview it with `run --plan`, and get a concise acceptance verdict with `run` (or JSON with `--json`).
 - Preview or explicitly install idempotent project-local agent guidance; no global configuration or mandatory hooks changed.
 - Optional human-readable doctor and comparison summaries.
