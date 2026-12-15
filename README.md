@@ -2,7 +2,7 @@
 
 <!-- mcp-name: io.github.DamsLeMaso/cloneparity -->
 
-[![PyPI](https://img.shields.io/pypi/v/cloneparity)](https://pypi.org/project/cloneparity/) [![Python](https://img.shields.io/pypi/pyversions/cloneparity)](https://pypi.org/project/cloneparity/) [![CI](https://github.com/DamsLeMaso/CloneParity/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/DamsLeMaso/CloneParity/actions/workflows/ci.yml) [![HOL Plugin Scanner](https://github.com/DamsLeMaso/CloneParity/actions/workflows/hol-plugin-scanner.yml/badge.svg?branch=main&event=push)](https://github.com/DamsLeMaso/CloneParity/actions/workflows/hol-plugin-scanner.yml)
+[![PyPI](https://img.shields.io/pypi/v/cloneparity)](https://pypi.org/project/cloneparity/) [![Python](https://img.shields.io/pypi/pyversions/cloneparity)](https://pypi.org/project/cloneparity/) [![CI](https://github.com/DamsLeMaso/CloneParity/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/DamsLeMaso/CloneParity/actions/workflows/ci.yml) [![HOL Plugin Scanner](https://github.com/DamsLeMaso/CloneParity/actions/workflows/hol-plugin-scanner.yml/badge.svg?branch=main&event=push)](https://github.com/DamsLeMaso/CloneParity/actions/workflows/hol-plugin-scanner.yml) [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/damslemaso/cloneparity) [![Glama MCP server score](https://glama.ai/mcp/servers/DamsLeMaso/CloneParity/badges/score.svg)](https://glama.ai/mcp/servers/DamsLeMaso/CloneParity)
 
 **Tests pass locally but fail in CI, a fresh clone, or an AI coding agent's Git worktree?**
 
