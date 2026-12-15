@@ -203,21 +203,35 @@ def _execute(command, setup, cwd, env, timeout, log_dir):
             phase = "command"
     if phase == "command":
         result = run_command(command, cwd, env, timeout, log_dir / "command.log", 8)
+    # A setup failure means the requested test did not run. Do not compare
+    # infrastructure/setup failures with actual command failures.
     status = "passed" if result.passed else (
-        "inconclusive" if result.timed_out or result.error or result.returncode is None else "failed")
+        "inconclusive" if phase == "setup" or result.timed_out or result.error
+        or result.returncode is None else "failed")
     return {"status": status, "phase": phase, "exit_code": result.returncode,
             "timed_out": result.timed_out, "duration_seconds": round(time.monotonic() - start, 3),
             "error": clean_text(result.error), "output_tail": clean_text(result.output_tail)}
 
 
+def _timed(timings, key, fn, *args):
+    start = time.monotonic()
+    try:
+        return fn(*args)
+    finally:
+        timings[key] += time.monotonic() - start
+
+
 def prove(args, command, setup):
+    started = time.monotonic()
+    timings = dict.fromkeys(("capture", "seed", "checkout", "overlay", "execution",
+                            "revalidation", "cleanup"), 0.0)
     root = repo_root(args.repo)
     if not 1 <= args.max_mib <= 8192:
         raise UsageError("--max-mib must be between 1 and 8192")
     if not 1 <= args.repeat <= 3:
         raise UsageError("--repeat must be between 1 and 3")
     limit = args.max_mib * 1024 * 1024
-    snapshot = _capture(root, limit)
+    snapshot = _timed(timings, "capture", _capture, root, limit)
     env = without_git_locals(dict(os.environ))
     if args.isolate_env:
         allowed = {name.upper() for name in BASE_ENV}
@@ -247,6 +261,10 @@ def prove(args, command, setup):
                 "Secret detection is heuristic; review reports before sharing.",
                 "Source check compares HEAD, index entries and captured working changes, not all host state.",
                 "No automatic test coverage or flakiness guarantee."]}
+    def finish_timing():
+        data["timing_seconds"] = {key: round(value, 6) for key, value in timings.items()}
+        data["timing_seconds"]["total"] = round(time.monotonic() - started, 6)
+
     if args.expect_snapshot is not None:
         expected = args.expect_snapshot.lower()
         if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
@@ -254,39 +272,42 @@ def prove(args, command, setup):
         data["expected_snapshot_matches"] = expected == snapshot.fingerprint
         if not data["expected_snapshot_matches"]:
             data["snapshot_status"] = "stale_evidence"
+            finish_timing()
             return data, 2
     if args.plan:
+        finish_timing()
         return data, 0
     work = Path(tempfile.mkdtemp(prefix="cp-proof-")).resolve()
     if work.is_relative_to(root):
         work.rmdir()
         raise UsageError("temporary proof directory must be outside the repository")
     try:
-        seed = _private_seed(root, work, snapshot.head)
+        seed = _timed(timings, "seed", _private_seed, root, work, snapshot.head)
         for label in (["candidate", "head"] if args.against_head else ["candidate"]):
             for i in range(args.repeat):
                 dest = work / f"{label}-{i + 1}"
-                _checkout(seed, dest, snapshot.head)
+                _timed(timings, "checkout", _checkout, seed, dest, snapshot.head)
                 if label == "candidate":
-                    _overlay(root, dest, snapshot)
-                if _capture(root, limit) != snapshot:
+                    _timed(timings, "overlay", _overlay, root, dest, snapshot)
+                if _timed(timings, "revalidation", _capture, root, limit) != snapshot:
                     data["snapshot_status"] = "source_changed"
                     data["source_unchanged"] = False
                     return data, 2
                 log_dir = work / f"log-{label}-{i + 1}"
                 log_dir.mkdir()
-                outcome = _execute(command, setup, dest, env, args.timeout, log_dir)
+                outcome = _timed(timings, "execution", _execute,
+                                 command, setup, dest, env, args.timeout, log_dir)
                 data["candidate_runs" if label == "candidate" else "head_runs"].append(outcome)
                 # Revalidate working bytes and staging after every command.
                 try:
-                    stable = _capture(root, limit) == snapshot
+                    stable = _timed(timings, "revalidation", _capture, root, limit) == snapshot
                 except (UsageError, OSError):
                     stable = False
                 if not stable:
                     data["snapshot_status"] = "source_changed"
                     data["source_unchanged"] = False
                     return data, 2
-                if not remove_tree(dest):
+                if not _timed(timings, "cleanup", remove_tree, dest):
                     raise UsageError("could not remove a disposable proof checkout")
         data["source_unchanged"] = True
         def combined(runs):
@@ -306,5 +327,8 @@ def prove(args, command, setup):
                 return data, 2
         return data, {"passed": 0, "failed": 1, "inconclusive": 2}[status]
     finally:
-        if not remove_tree(work):
-            data["cleanup_warning"] = "Could not fully remove the private proof directory; inspect temporary files."
+        try:
+            if not _timed(timings, "cleanup", remove_tree, work):
+                data["cleanup_warning"] = "Could not fully remove the private proof directory; inspect temporary files."
+        finally:
+            finish_timing()

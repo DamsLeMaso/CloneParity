@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -99,6 +100,44 @@ class ProofTests(unittest.TestCase):
         code, data, err = self.invoke("--against-head")
         self.assertEqual(code, 1, err)
         self.assertEqual(data["comparison"], "observed_regression")
+
+    def test_failed_setup_is_inconclusive_not_code_improvement(self):
+        self.write("setup_probe.py", "raise SystemExit(1)\n")
+        self.git("add", "setup_probe.py")
+        self.git("commit", "-qm", "broken setup")
+        self.write("setup_probe.py", "raise SystemExit(0)\n")
+        self.write("probe.py", "raise SystemExit(0)\n")
+        argv = [sys.executable, "setup_probe.py"]
+        setup = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+        code, data, err = self.invoke("--against-head", "--setup", setup)
+        self.assertEqual(code, 2, err)
+        self.assertEqual(data["comparison"], "inconclusive")
+        self.assertEqual(data["candidate_runs"][0]["status"], "passed")
+        self.assertEqual(data["head_runs"][0]["status"], "inconclusive")
+        self.assertEqual(data["head_runs"][0]["phase"], "setup")
+
+    def test_failed_candidate_setup_is_inconclusive(self):
+        code, data, err = self.invoke("--setup", "exit 1")
+        self.assertEqual(code, 2, err)
+        self.assertEqual(data["snapshot_status"], "inconclusive")
+        self.assertEqual(data["candidate_runs"][0]["phase"], "setup")
+
+    def test_timing_separates_checkout_and_execution(self):
+        self.good_candidate()
+        code, data, err = self.invoke("--against-head")
+        self.assertEqual(code, 0, err)
+        timings = data["timing_seconds"]
+        self.assertEqual(set(timings), {"capture", "seed", "checkout", "overlay",
+                                       "execution", "revalidation", "cleanup", "total"})
+        self.assertTrue(all(value >= 0 for value in timings.values()))
+        self.assertGreater(timings["checkout"], 0)
+        self.assertGreater(timings["execution"], 0)
+        self.assertLessEqual(sum(value for key, value in timings.items() if key != "total"),
+                             timings["total"] + 0.001)
+        code, plan, err = self.invoke("--plan")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(plan["timing_seconds"]["execution"], 0)
+        self.assertEqual(plan["timing_seconds"]["checkout"], 0)
 
     def test_plan_never_runs_and_fingerprint_changes(self):
         self.write("new.txt", "first")

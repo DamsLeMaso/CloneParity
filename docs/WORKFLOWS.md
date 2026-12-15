@@ -66,6 +66,12 @@ independent checkouts and reports mixed outcomes as inconclusive.
 Exit 0 means the captured candidate passed; 1 means it failed; 2 means
 inconclusive or the source changed; 4 is an unsupported or invalid request.
 An inconclusive baseline also makes a requested comparison inconclusive.
+A failed setup is inconclusive rather than a failed test: the requested
+command never ran. The JSON report includes cumulative wall-clock
+`timing_seconds` for initial capture, seed creation, checkout, overlay,
+execution (including setup), source revalidation, cleanup and total.
+These are measurements, not performance guarantees; the total also includes
+unclassified orchestration overhead.
 
 --plan reads the change manifest but executes no project command.
 Use --plan --expect-snapshot SHA256 to check whether an old report still
