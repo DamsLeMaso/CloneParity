@@ -216,12 +216,22 @@ class ProofTests(unittest.TestCase):
         self.assertIsNone(_reuse_fingerprint(tree))
 
     def test_copy_objects_preserves_shallow_history_and_independent_objects(self):
-        from cloneparity.proof import _make_checkout, _private_seed
+        from cloneparity.proof import _copy_checkout_objects, _private_seed
+        from cloneparity.gitutil import git
+        from unittest.mock import patch
         self.write("old.txt", "second version")
         self.git("add", "old.txt")
         self.git("commit", "-qm", "second")
         self.git("tag", "-a", "v2", "-m", "version two")
+        self.git("tag", "lightweight")
         head = self.git("rev-parse", "HEAD")
+        # Simulate Windows text-mode newline conversion on all CI platforms.
+        # Calling the copy primitive directly also exposes the underlying Git
+        # exception instead of masking it behind the transport fallback.
+        def windows_stdin(args, cwd, **kwargs):
+            if kwargs.get("input") is not None:
+                kwargs["input"] = kwargs["input"].replace("\n", "\r\n")
+            return git(args, cwd, **kwargs)
         for shallow in (False, True):
             with self.subTest(shallow=shallow):
                 work = self.root.parent / ("shallow" if shallow else "full")
@@ -234,7 +244,8 @@ class ProofTests(unittest.TestCase):
                 seed = _private_seed(source, work, head)
                 a, b = work / "a", work / "b"
                 for dest in (a, b):
-                    self.assertEqual(_make_checkout(seed, dest, head, True), "object_copy")
+                    with patch("cloneparity.proof.git", side_effect=windows_stdin):
+                        _copy_checkout_objects(seed, dest, head)
                     def at(*args):
                         return subprocess.check_output(["git", *args], cwd=dest, text=True).strip()
                     self.assertEqual(at("status", "--porcelain"), "")
@@ -242,8 +253,9 @@ class ProofTests(unittest.TestCase):
                     self.assertEqual(at("rev-parse", "--is-shallow-repository"), str(shallow).lower())
                     self.assertEqual(len(at("log", "--format=%H").splitlines()), 1 if shallow else 2)
                     self.assertEqual(at("remote"), "")
-                    self.assertEqual(at("describe", "--tags", "--exact-match"), "v2")
+                    self.assertEqual(at("describe", "--exact-match"), "v2")
                     self.assertEqual(at("cat-file", "-t", "refs/tags/v2"), "tag")
+                    self.assertEqual(at("rev-parse", "refs/tags/lightweight"), head)
                     self.assertFalse((dest / ".git/objects/info/alternates").exists())
                 for obj in (a / ".git/objects").rglob("*"):
                     if obj.is_file():
