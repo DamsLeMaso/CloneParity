@@ -197,6 +197,7 @@ class ProofTests(unittest.TestCase):
         self.write("old.txt", "second version")
         self.git("add", "old.txt")
         self.git("commit", "-qm", "second")
+        self.git("tag", "-a", "v2", "-m", "version two")
         head = self.git("rev-parse", "HEAD")
         for shallow in (False, True):
             with self.subTest(shallow=shallow):
@@ -218,6 +219,8 @@ class ProofTests(unittest.TestCase):
                     self.assertEqual(at("rev-parse", "--is-shallow-repository"), str(shallow).lower())
                     self.assertEqual(len(at("log", "--format=%H").splitlines()), 1 if shallow else 2)
                     self.assertEqual(at("remote"), "")
+                    self.assertEqual(at("describe", "--tags", "--exact-match"), "v2")
+                    self.assertEqual(at("cat-file", "-t", "refs/tags/v2"), "tag")
                     self.assertFalse((dest / ".git/objects/info/alternates").exists())
                 for obj in (a / ".git/objects").rglob("*"):
                     if obj.is_file():
@@ -246,6 +249,23 @@ class ProofTests(unittest.TestCase):
             code, data, err = self.invoke("--copy-objects")
         self.assertEqual(code, 0, err)
         self.assertEqual(data["checkout_creation"]["transport_fallback"], 1)
+        self.assertTrue(data["cleanup_ok"])
+
+    def test_reuse_time_budget_falls_back_to_fresh_checkouts(self):
+        from unittest.mock import patch
+        from cloneparity.proof import _reuse_fingerprint
+        reasons = []
+        self.assertIsNone(_reuse_fingerprint(self.root, reasons, 0))
+        self.assertEqual(reasons, ["reuse time budget exceeded"])
+        self.good_candidate()
+        with patch("cloneparity.proof.REUSE_TOTAL_SECONDS", 0):
+            code, data, err = self.invoke("--copy-objects", "--reuse-checkout",
+                                          "--against-head", "--repeat", "2")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(data["comparison"], "observed_improvement")
+        self.assertEqual(data["checkout_reuse"]["created"], 4)
+        self.assertEqual(data["checkout_reuse"]["reused"], 0)
+        self.assertIn("reuse time budget exceeded", data["reuse_rejections"])
         self.assertTrue(data["cleanup_ok"])
 
     def test_plan_never_runs_and_fingerprint_changes(self):

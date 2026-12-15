@@ -72,7 +72,11 @@ This optional mode reuses a checkout only within the same snapshot group
 and only if a bounded fingerprint of its entire regular tree (including
 private Git metadata and ignored files) is unchanged. Links, reparse
 points, hardlinks, unstable reads, more than 100000 entries or more than
-2 GiB of files disable reuse. Changed or inconclusive checkouts are
+2 GiB of files disable reuse. Scanning is limited to approximately two
+seconds per fingerprint and four seconds in total per proof (checked
+between filesystem operations; a blocking I/O call may overrun the budget).
+On budget exhaustion, fresh checkouts are used instead.
+Changed or inconclusive checkouts are
 discarded; candidate and HEAD never reuse one another's checkout.
 This is not a reset of arbitrary command side effects, nor a sandbox.
 Repeated runs in this mode may not be independent fresh clones; omit
@@ -80,11 +84,16 @@ the flag for final independent acceptance. The report records created,
 reused and rejected checkouts, reuse-check time, and final cleanup status.
 For independent fresh checkouts, `--copy-objects` copies the private Git
 object store and shallow boundary instead of invoking Git's pack transport.
+Tags, including annotated tags, are carried over for version discovery.
 Each checkout has its own files and objects, with no alternates or hardlinks
 to the seed. Unsupported layouts or failed copies fall back to the original
 transport after removing the partial checkout. JSON records the creation
 method and reuse rejection reasons. This is opt-in pending performance
-validation on large real repositories; it does not imply a speed guarantee.
+validation across large real repositories; it does not imply a speed
+guarantee. On one Windows Syphal pilot, copy-only was faster than transport
+(42.74 vs 78.92 seconds, four independent checkouts, one sequential run
+per mode); unrestricted full-tree reuse checks were slower. Prefer
+`--copy-objects` alone for this workload.
 
 No persistent cache is created: at most one experiment checkout plus the
 private seed are retained during a run, and both are removed on normal

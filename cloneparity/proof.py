@@ -29,6 +29,8 @@ CHUNK = 1024 * 1024
 # A run-local reuse check must not hash an arbitrarily large checkout.
 REUSE_MAX_BYTES = 2 * 1024 ** 3
 REUSE_MAX_ENTRIES = 100000
+REUSE_SCAN_SECONDS = 2.0
+REUSE_TOTAL_SECONDS = 4.0
 RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
     prefix + str(i) for prefix in ("COM", "LPT") for i in range(1, 10)
 }
@@ -208,6 +210,20 @@ def _copy_checkout_objects(seed, dest, commit):
         shutil.copy2(shallow, metadata / "shallow")
     git(["symbolic-ref", "HEAD", "refs/heads/cloneparity-proof"], dest)
     git(["update-ref", "refs/heads/cloneparity-proof", commit], dest)
+    # A transport clone also carries tags. Preserve them (including annotated
+    # tag objects) for version discovery such as git describe.
+    tags = git(["for-each-ref", "--format=%(objectname) %(refname)", "refs/tags"], seed)
+    if tags:
+        updates = []
+        for line in tags.splitlines():
+            oid, sep, name = line.partition(" ")
+            if (not sep or len(oid) not in (40, 64)
+                    or any(c not in "0123456789abcdef" for c in oid)
+                    or not name.startswith("refs/tags/")
+                    or "\ufffd" in name or any(c.isspace() for c in name)):
+                raise ValueError("unsupported tag reference")
+            updates.append("create " + name + " " + oid + "\n")
+        git(["update-ref", "--stdin"], dest, input="".join(updates))
     git(["checkout", "--quiet", "--detach", commit], dest)
 
 
@@ -225,7 +241,7 @@ def _make_checkout(seed, dest, commit, copy_objects):
     return "transport"
 
 
-def _reuse_fingerprint(root, diagnostics=None):
+def _reuse_fingerprint(root, diagnostics=None, max_seconds=REUSE_SCAN_SECONDS):
     """Fingerprint a disposable checkout, including its private Git directory.
 
     Only reuse an unchanged regular tree. Refuse links, hardlinks, special
@@ -235,6 +251,11 @@ def _reuse_fingerprint(root, diagnostics=None):
     digest = hashlib.sha256()
     remaining = REUSE_MAX_BYTES
     count = 0
+    deadline = time.monotonic() + max_seconds
+
+    def check_time():
+        if time.monotonic() >= deadline:
+            raise ValueError("reuse time budget exceeded")
 
     def stamp(st):
         return (st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
@@ -250,6 +271,7 @@ def _reuse_fingerprint(root, diagnostics=None):
 
     def visit(path, relative):
         nonlocal remaining, count
+        check_time()
         count += 1
         if count > REUSE_MAX_ENTRIES:
             raise ValueError("reuse entry limit")
@@ -262,6 +284,7 @@ def _reuse_fingerprint(root, diagnostics=None):
             with os.scandir(path) as entries:
                 names = []
                 for entry in entries:
+                    check_time()
                     if count + len(names) >= REUSE_MAX_ENTRIES:
                         raise ValueError("reuse entry limit")
                     names.append(entry.name)
@@ -276,6 +299,7 @@ def _reuse_fingerprint(root, diagnostics=None):
                 if open_stamp(os.fstat(stream.fileno())) != open_stamp(before):
                     raise ValueError("checkout file changed")
                 while True:
+                    check_time()
                     block = stream.read(CHUNK)
                     if not block:
                         break
@@ -296,6 +320,7 @@ def _reuse_fingerprint(root, diagnostics=None):
 
     try:
         visit(root, "")
+        check_time()
     except (OSError, ValueError, RecursionError) as exc:
         if diagnostics is not None:
             # Never include paths or arbitrary OS exception text.
@@ -392,6 +417,7 @@ def prove(args, command, setup):
             "cleanup_ok": None,
             "checkout_creation": {"object_copy": 0, "transport": 0, "transport_fallback": 0},
             "reuse_rejections": [],
+            "reuse_time_budget_seconds": REUSE_TOTAL_SECONDS,
             "limitations": [
                 "Unsigned report of a working snapshot, not a certificate or proof of a future Git commit.",
                 "Starts from HEAD plus regular changed and non-ignored untracked files; ignored untracked state is not copied.",
@@ -427,6 +453,16 @@ def prove(args, command, setup):
     try:
         seed = _timed(timings, "seed", _private_seed, root, work, snapshot.head)
         stats = data["checkout_reuse"]
+
+        def fingerprint_checkout(dest):
+            # The entire proof gets one budget, not one per experiment.
+            # A slow filesystem must not make reuse much more costly than
+            # simply creating another independent checkout.
+            budget = min(REUSE_SCAN_SECONDS,
+                         max(0.0, REUSE_TOTAL_SECONDS - timings["reuse_check"]))
+            return _timed(timings, "reuse_check", _reuse_fingerprint, dest,
+                          data["reuse_rejections"], budget)
+
         for label in (["candidate", "head"] if args.against_head else ["candidate"]):
             dest = None
             fingerprint = None
@@ -434,8 +470,7 @@ def prove(args, command, setup):
                 reused = False
                 if dest is not None:
                     reasons = data["reuse_rejections"]
-                    current = (_timed(timings, "reuse_check", _reuse_fingerprint, dest, reasons)
-                               if fingerprint is not None else None)
+                    current = fingerprint_checkout(dest) if fingerprint is not None else None
                     if fingerprint is not None and current == fingerprint:
                         reused = True
                         stats["reused"] += 1
@@ -456,8 +491,7 @@ def prove(args, command, setup):
                     if label == "candidate":
                         _timed(timings, "overlay", _overlay, root, dest, snapshot)
                     if args.reuse_checkout and i + 1 < args.repeat:
-                        fingerprint = _timed(timings, "reuse_check", _reuse_fingerprint, dest,
-                                             data["reuse_rejections"])
+                        fingerprint = fingerprint_checkout(dest)
                 if _timed(timings, "revalidation", _capture, root, limit) != snapshot:
                     data["snapshot_status"] = "source_changed"
                     data["source_unchanged"] = False
