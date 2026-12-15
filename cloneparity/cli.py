@@ -85,6 +85,8 @@ def _parser() -> argparse.ArgumentParser:
     _common(lst)
     lst.add_argument("--json", action="store_true", help="print the list as JSON")
     sub.add_parser("mcp", help="run the Model Context Protocol server on stdio")
+    from .workflow import add_parsers
+    add_parsers(sub, _seconds)
     return p
 
 
@@ -223,6 +225,9 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(args) -> int:
     try:
+        if args.action in {"doctor", "compare", "gate", "verify-fix", "gui"}:
+            from .workflow import run
+            return run(args)
         if args.action == "list":
             found = Analyzer(args.repo, options_from(args)).discover()
             if args.json:

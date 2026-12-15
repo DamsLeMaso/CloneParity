@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Experimental guided CLI workflows: read-only `doctor`, project detection, `compare` for two worktree inventories, `gate` for verify-then-diagnose, and `verify-fix` for repeated clean-checkout setup verification.
+- Portability preflight reports submodules, checkout-specific configuration, tool availability and potentially expensive local candidates without executing project commands.
+- Optional Tkinter GUI for read-only inspection and worktree comparison; no new runtime package dependencies.
+
 ## 1.2.0 - 2026-12-14
 
 - `--sibling NAME[=PATH]` (MCP: `siblings`): each checkout gets a clean clone

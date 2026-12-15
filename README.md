@@ -43,6 +43,18 @@ cloneparity check --write-worktreeinclude -- pytest
 
 Reports: Markdown, JSON and HTML. See [all CLI options and exit codes](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/CLI.md).
 
+## Guided diagnostics (experimental)
+
+```bash
+cloneparity doctor              # inspect; no tests run
+cloneparity doctor --run        # explicitly run a uniquely detected project
+cloneparity gate -- npm test    # verify, then diagnose failures
+cloneparity compare /path/to/first /path/to/second
+cloneparity gui                 # optional read-only desktop interface
+```
+
+[Guided workflows and setup verification](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/WORKFLOWS.md). Review detected commands before executing. The new workflows are CLI-first.
+
 ## What it finds
 
 | Local state | Example | Suggested fix |

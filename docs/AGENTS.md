@@ -21,6 +21,15 @@ reports (commit the file, add the setup step, or add the printed line to
 `.worktreeinclude`) before finishing. Exit 3 means the tests fail anyway.
 ```
 
+### Optional guided gate (unreleased)
+
+In a source checkout with the experimental workflow commands, use
+`cloneparity gate --setup "<setup command>" -- <test command>` instead.
+It performs verify and, when needed, diagnosis. A fresh pass with uncommitted
+work returns 2: the passing HEAD must not be mistaken for tested local changes.
+`cloneparity doctor` discovers possible commands without executing them.
+The gate never commits or applies a fix for the agent.
+
 ## 2. Skill
 
 [`skills/cloneparity/SKILL.md`](https://github.com/DamsLeMaso/CloneParity/blob/main/skills/cloneparity/SKILL.md) follows the
