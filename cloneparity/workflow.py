@@ -519,6 +519,8 @@ def add_parsers(sub, seconds):
     p.add_argument("--repeat", type=int, default=1, help="runs per snapshot (1 to 3); fresh clones by default")
     p.add_argument("--reuse-checkout", action="store_true",
                    help="reuse an unchanged private checkout for repeats (not independent fresh clones)")
+    p.add_argument("--copy-objects", action="store_true",
+                   help="copy private Git objects instead of repacking (fresh independent checkouts)")
     p.add_argument("--against-head", action="store_true", help="also test unchanged HEAD separately")
     p.add_argument("--expect-snapshot", metavar="SHA256", help="refuse to run if current working snapshot differs from previous evidence")
     p.add_argument("--isolate-env", action="store_true")

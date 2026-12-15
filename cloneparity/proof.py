@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 
 from . import __version__
 from .engine import BASE_ENV, UsageError
-from .gitutil import changed_paths, git, gitlinks, head_commit, remove_tree, repo_root, uses_lfs, without_git_locals
+from .gitutil import GitError, changed_paths, git, gitlinks, head_commit, remove_tree, repo_root, uses_lfs, without_git_locals
 from .process import run_command
 from .report import clean_text
 from .secretscan import MAX_SCAN_BYTES, is_secret_name, scan_bytes, secret_env_values
@@ -174,7 +174,58 @@ def _checkout(seed, dest, commit):
     git(["remote", "remove", "origin"], dest)
 
 
-def _reuse_fingerprint(root):
+def _copy_checkout_objects(seed, dest, commit):
+    """Create an independent repository without repacking the private seed.
+
+    Git's local clone transport is disabled for shallow repositories. Copying
+    the private object directory and shallow boundary avoids that transport.
+    No hardlinks or external alternate object stores are used.
+    """
+    objects = seed / "objects"
+    if is_link(objects) or not objects.is_dir():
+        raise ValueError("unsupported seed object directory")
+    for name in ("alternates", "http-alternates"):
+        if os.path.lexists(objects / "info" / name):
+            raise ValueError("external object store")
+    def walk_error(exc):
+        raise exc
+    for folder, dirs, files in os.walk(objects, followlinks=False, onerror=walk_error):
+        for name in dirs + files:
+            path = Path(folder) / name
+            mode = path.lstat().st_mode
+            if is_link(path) or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                raise ValueError("unsupported seed object entry")
+    fmt = git(["rev-parse", "--show-object-format"], seed).strip()
+    if fmt not in {"sha1", "sha256"}:
+        raise ValueError("unsupported object format")
+    git(["init", "--quiet", "--object-format=" + fmt, str(dest)], seed.parent)
+    metadata = dest / ".git"
+    shutil.copytree(objects, metadata / "objects", dirs_exist_ok=True)
+    shallow = seed / "shallow"
+    if os.path.lexists(shallow):
+        if is_link(shallow) or not shallow.is_file():
+            raise ValueError("unsupported shallow boundary")
+        shutil.copy2(shallow, metadata / "shallow")
+    git(["symbolic-ref", "HEAD", "refs/heads/cloneparity-proof"], dest)
+    git(["update-ref", "refs/heads/cloneparity-proof", commit], dest)
+    git(["checkout", "--quiet", "--detach", commit], dest)
+
+
+def _make_checkout(seed, dest, commit, copy_objects):
+    if copy_objects:
+        try:
+            _copy_checkout_objects(seed, dest, commit)
+            return "object_copy"
+        except (OSError, ValueError, GitError):
+            if not remove_tree(dest):
+                raise UsageError("could not remove incomplete object-copy checkout")
+            _checkout(seed, dest, commit)
+            return "transport_fallback"
+    _checkout(seed, dest, commit)
+    return "transport"
+
+
+def _reuse_fingerprint(root, diagnostics=None):
     """Fingerprint a disposable checkout, including its private Git directory.
 
     Only reuse an unchanged regular tree. Refuse links, hardlinks, special
@@ -188,6 +239,14 @@ def _reuse_fingerprint(root):
     def stamp(st):
         return (st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
                 st.st_ino, st.st_dev, st.st_nlink, getattr(st, "st_file_attributes", 0))
+
+    def open_stamp(st):
+        # Windows fstat may omit fields available via lstat (notably file
+        # attributes). Keep the full path stamp before/after, but compare
+        # only portable handle fields on Windows.
+        if os.name == "nt":
+            return (stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns)
+        return stamp(st)
 
     def visit(path, relative):
         nonlocal remaining, count
@@ -214,7 +273,7 @@ def _reuse_fingerprint(root):
             h = hashlib.sha256()
             size = 0
             with path.open("rb") as stream:
-                if stamp(os.fstat(stream.fileno())) != stamp(before):
+                if open_stamp(os.fstat(stream.fileno())) != open_stamp(before):
                     raise ValueError("checkout file changed")
                 while True:
                     block = stream.read(CHUNK)
@@ -224,7 +283,7 @@ def _reuse_fingerprint(root):
                     if size > before.st_size:
                         raise ValueError("checkout file changed")
                     h.update(block)
-                if stamp(os.fstat(stream.fileno())) != stamp(before):
+                if open_stamp(os.fstat(stream.fileno())) != open_stamp(before):
                     raise ValueError("checkout file changed")
             if size != before.st_size:
                 raise ValueError("checkout file changed")
@@ -237,7 +296,11 @@ def _reuse_fingerprint(root):
 
     try:
         visit(root, "")
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, RecursionError) as exc:
+        if diagnostics is not None:
+            # Never include paths or arbitrary OS exception text.
+            diagnostics.append(str(exc) if isinstance(exc, ValueError)
+                               else type(exc).__name__)
         return None
     return digest.hexdigest()
 
@@ -327,6 +390,8 @@ def prove(args, command, setup):
             "checkout_reuse": {"enabled": args.reuse_checkout, "created": 0,
                                "reused": 0, "rejected": 0},
             "cleanup_ok": None,
+            "checkout_creation": {"object_copy": 0, "transport": 0, "transport_fallback": 0},
+            "reuse_rejections": [],
             "limitations": [
                 "Unsigned report of a working snapshot, not a certificate or proof of a future Git commit.",
                 "Starts from HEAD plus regular changed and non-ignored untracked files; ignored untracked state is not copied.",
@@ -368,24 +433,31 @@ def prove(args, command, setup):
             for i in range(args.repeat):
                 reused = False
                 if dest is not None:
-                    if (fingerprint is not None and
-                            _timed(timings, "reuse_check", _reuse_fingerprint, dest) == fingerprint):
+                    reasons = data["reuse_rejections"]
+                    current = (_timed(timings, "reuse_check", _reuse_fingerprint, dest, reasons)
+                               if fingerprint is not None else None)
+                    if fingerprint is not None and current == fingerprint:
                         reused = True
                         stats["reused"] += 1
                     else:
                         stats["rejected"] += 1
+                        if fingerprint is not None and current is not None:
+                            reasons.append("checkout fingerprint changed")
                         if not _timed(timings, "cleanup", remove_tree, dest):
                             raise UsageError("could not remove a disposable proof checkout")
                         dest = None
                         fingerprint = None
                 if dest is None:
                     dest = work / f"{label}-{i + 1}"
-                    _timed(timings, "checkout", _checkout, seed, dest, snapshot.head)
+                    method = _timed(timings, "checkout", _make_checkout, seed, dest,
+                                    snapshot.head, args.copy_objects)
+                    data["checkout_creation"][method] += 1
                     stats["created"] += 1
                     if label == "candidate":
                         _timed(timings, "overlay", _overlay, root, dest, snapshot)
                     if args.reuse_checkout and i + 1 < args.repeat:
-                        fingerprint = _timed(timings, "reuse_check", _reuse_fingerprint, dest)
+                        fingerprint = _timed(timings, "reuse_check", _reuse_fingerprint, dest,
+                                             data["reuse_rejections"])
                 if _timed(timings, "revalidation", _capture, root, limit) != snapshot:
                     data["snapshot_status"] = "source_changed"
                     data["source_unchanged"] = False

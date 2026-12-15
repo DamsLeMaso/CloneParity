@@ -192,6 +192,62 @@ class ProofTests(unittest.TestCase):
             self.skipTest("hardlinks unavailable")
         self.assertIsNone(_reuse_fingerprint(tree))
 
+    def test_copy_objects_preserves_shallow_history_and_independent_objects(self):
+        from cloneparity.proof import _make_checkout, _private_seed
+        self.write("old.txt", "second version")
+        self.git("add", "old.txt")
+        self.git("commit", "-qm", "second")
+        head = self.git("rev-parse", "HEAD")
+        for shallow in (False, True):
+            with self.subTest(shallow=shallow):
+                work = self.root.parent / ("shallow" if shallow else "full")
+                work.mkdir()
+                source = self.root
+                if shallow:
+                    source = work / "source"
+                    subprocess.check_call(["git", "clone", "--quiet", "--depth=1",
+                                           "--no-local", str(self.root), str(source)])
+                seed = _private_seed(source, work, head)
+                a, b = work / "a", work / "b"
+                for dest in (a, b):
+                    self.assertEqual(_make_checkout(seed, dest, head, True), "object_copy")
+                    def at(*args):
+                        return subprocess.check_output(["git", *args], cwd=dest, text=True).strip()
+                    self.assertEqual(at("status", "--porcelain"), "")
+                    self.assertEqual(at("rev-parse", "HEAD"), head)
+                    self.assertEqual(at("rev-parse", "--is-shallow-repository"), str(shallow).lower())
+                    self.assertEqual(len(at("log", "--format=%H").splitlines()), 1 if shallow else 2)
+                    self.assertEqual(at("remote"), "")
+                    self.assertFalse((dest / ".git/objects/info/alternates").exists())
+                for obj in (a / ".git/objects").rglob("*"):
+                    if obj.is_file():
+                        relative = obj.relative_to(a / ".git/objects")
+                        for peer in (seed / "objects" / relative, b / ".git/objects" / relative):
+                            if peer.exists():
+                                self.assertFalse(os.path.samefile(obj, peer))
+                # Changing one experiment's Git store cannot corrupt the next.
+                from cloneparity.gitutil import remove_tree
+                self.assertTrue(remove_tree(a / ".git/objects"))
+                self.assertEqual(subprocess.check_output(
+                    ["git", "cat-file", "-t", head], cwd=b, text=True).strip(), "commit")
+                self.assertEqual(subprocess.check_output(
+                    ["git", "cat-file", "-t", head], cwd=seed, text=True).strip(), "commit")
+
+    def test_copy_objects_proof_and_fallback(self):
+        from unittest.mock import patch
+        self.good_candidate()
+        code, data, err = self.invoke("--copy-objects", "--against-head", "--repeat", "2")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(data["comparison"], "observed_improvement")
+        self.assertEqual(data["checkout_creation"]["object_copy"], 4)
+        self.assertEqual(data["checkout_reuse"]["reused"], 0)
+        self.assertTrue(data["cleanup_ok"])
+        with patch("cloneparity.proof._copy_checkout_objects", side_effect=ValueError("fixture")):
+            code, data, err = self.invoke("--copy-objects")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(data["checkout_creation"]["transport_fallback"], 1)
+        self.assertTrue(data["cleanup_ok"])
+
     def test_plan_never_runs_and_fingerprint_changes(self):
         self.write("new.txt", "first")
         code, a, err = self.invoke("--plan", command=[sys.executable, "-c", "raise SystemExit(99)"])

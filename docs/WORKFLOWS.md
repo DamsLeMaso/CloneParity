@@ -78,6 +78,14 @@ This is not a reset of arbitrary command side effects, nor a sandbox.
 Repeated runs in this mode may not be independent fresh clones; omit
 the flag for final independent acceptance. The report records created,
 reused and rejected checkouts, reuse-check time, and final cleanup status.
+For independent fresh checkouts, `--copy-objects` copies the private Git
+object store and shallow boundary instead of invoking Git's pack transport.
+Each checkout has its own files and objects, with no alternates or hardlinks
+to the seed. Unsupported layouts or failed copies fall back to the original
+transport after removing the partial checkout. JSON records the creation
+method and reuse rejection reasons. This is opt-in pending performance
+validation on large real repositories; it does not imply a speed guarantee.
+
 No persistent cache is created: at most one experiment checkout plus the
 private seed are retained during a run, and both are removed on normal
 completion or handled failure. An abrupt process or OS termination may
