@@ -536,11 +536,16 @@ def add_parsers(sub, seconds):
     p.add_argument("--repo", default=".")
     p.add_argument("--target", choices=["codex", "claude", "both"], default="both")
     p.add_argument("--install", action="store_true", help="explicitly authorize writing AGENTS.md or CLAUDE.md")
+    from .advanced import add_parsers as add_advanced_parsers
+    add_advanced_parsers(sub, seconds)
     p = sub.add_parser("gui", help="open an optional local graphical preflight and comparison")
     p.add_argument("--repo", default=".")
 
 
 def run(args):
+    if args.action in {"guardian", "guardian-hook", "verify-patch", "battle"}:
+        from .advanced import run as run_advanced
+        return run_advanced(args)
     if args.action == "init":
         cmd, setup = _command(args, use_config=False)
         data = initialize(repo_root(args.repo), cmd, setup, args.dry_run)
