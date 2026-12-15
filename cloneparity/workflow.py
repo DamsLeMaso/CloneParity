@@ -394,6 +394,27 @@ def _line(value):
 
 
 def _summary(data):
+    if "snapshot_status" in data:
+        lines = ["CloneParity working snapshot: " + data["snapshot_status"].upper(),
+                 "HEAD: " + data["source_head"][:12],
+                 "Snapshot SHA-256: " + data["snapshot_sha256"],
+                 "Changed paths: " + str(len(data["captured_files"]))]
+        if data.get("expected_snapshot_matches") is not None:
+            lines.append("Previous snapshot matches: " + str(data["expected_snapshot_matches"]))
+        if data["comparison"]:
+            lines.append("Comparison: " + data["comparison"].replace("_", " "))
+        for group in ("candidate_runs", "head_runs"):
+            for i, result in enumerate(data[group], 1):
+                lines.append(group + " " + str(i) + ": " + result["status"] +
+                             " (" + str(result["duration_seconds"]) + "s; " + result["phase"] + ")")
+        if data["source_unchanged"] is False:
+            lines.append("Source changed during verification; do not treat this report as acceptance.")
+        if data["environment_names_pointing_into_source"]:
+            lines.append("Warning: environment points into the source tree; portability is not proven.")
+        if data.get("cleanup_warning"):
+            lines.append(data["cleanup_warning"])
+        lines.append("Scope: working snapshot, not a future commit or an OS sandbox.")
+        return "\n".join(_line(line) for line in lines)
     if "verify" in data:
         report = data["diagnosis"] or data["verify"]
         lines = ["CloneParity: " + data["acceptance"].replace("_", " ").upper(),
@@ -482,6 +503,20 @@ def add_parsers(sub, seconds):
     p.add_argument("--report", metavar="PATH", help="also save JSON to a new file outside the repository")
     exec_args(p)
     p.add_argument("command", nargs=argparse.REMAINDER)
+    p = sub.add_parser("prove", help="test current uncommitted changes in an independent clean checkout")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--project", help="select a detected project ID")
+    p.add_argument("--setup", help="trusted setup shell command")
+    p.add_argument("--timeout", type=seconds, default=600)
+    p.add_argument("--max-mib", type=int, default=512, help="cap changed file bytes (default 512 MiB)")
+    p.add_argument("--repeat", type=int, default=1, help="independent runs per snapshot (1 to 3)")
+    p.add_argument("--against-head", action="store_true", help="also test unchanged HEAD separately")
+    p.add_argument("--expect-snapshot", metavar="SHA256", help="refuse to run if current working snapshot differs from previous evidence")
+    p.add_argument("--isolate-env", action="store_true")
+    p.add_argument("--plan", action="store_true", help="inspect and fingerprint without executing tests")
+    p.add_argument("--json", action="store_true", help="machine-readable report")
+    p.add_argument("--report", metavar="PATH", help="save JSON to a new file outside the repository")
+    p.add_argument("command", nargs=argparse.REMAINDER)
     p = sub.add_parser("agents", help="preview or install optional project-level agent instructions")
     p.add_argument("--repo", default=".")
     p.add_argument("--target", choices=["codex", "claude", "both"], default="both")
@@ -514,14 +549,18 @@ def run(args):
         from .gui import launch
         return launch(args.repo)
     report_path = None
-    if args.action == "run" and args.report:
+    if args.action in {"run", "prove"} and args.report:
         target = Path(args.report).absolute()
         if target.is_symlink() or target.exists():
             raise UsageError("--report must name a new file; no existing file is overwritten")
         report_path = target.resolve()
         if report_path.is_relative_to(repo_root(args.repo)) or not report_path.parent.is_dir():
             raise UsageError("--report requires an existing parent outside the repository")
-    if args.action == "compare":
+    if args.action == "prove":
+        from .proof import prove
+        cmd, setup = _command(args)
+        data, code = prove(args, cmd, setup)
+    elif args.action == "compare":
         data, code = compare(args.left, args.right), 0
     elif args.action == "doctor" and not args.run:
         if args.command:
@@ -537,7 +576,7 @@ def run(args):
             json.dump(data, f, indent=2, ensure_ascii=True)
             f.write("\n")
         print("Saved report: " + clean_text(str(report_path)), file=sys.stderr)
-    if getattr(args, "summary", False) or (args.action == "run" and not args.json):
+    if getattr(args, "summary", False) or (args.action in {"run", "prove"} and not args.json):
         print(_summary(data))
     else:
         print(json.dumps(data, indent=2, ensure_ascii=True))
