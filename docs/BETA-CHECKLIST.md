@@ -13,8 +13,10 @@ publication is changed here. A beta is not a stable release.
   improvement by replaying the patch, compare two same-base candidates
   with fixed tests, verify source remains unchanged and temporary files removed.
 - [ ] Review docs/ADVANCED.md and existing CLI/MCP compatibility.
-- [ ] Align version metadata in package, plugin and registry manifests,
-  regenerate lockfile, build and test wheel and sdist in fresh environments.
+- [ ] Align version metadata in package, plugin and registry manifests and
+  regenerate lockfile. Check prerelease version syntax for each registry.
+- [ ] Candidate packaging CI: build and install wheel and sdist into fresh
+  environments using scripts/smoke-package.py. No upload or publication.
 - [ ] Review release notes and publish an explicitly prerelease artifact.
 
 ## Release limitations
