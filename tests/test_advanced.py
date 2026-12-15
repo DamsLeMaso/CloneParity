@@ -108,6 +108,41 @@ class AdvancedTests(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertEqual(self.git("rev-parse", "HEAD"), self.head)
 
+    def test_repair_missing_generates_only_verified_patch(self):
+        (self.root / ".gitignore").write_text("missing.txt\n", encoding="utf-8")
+        (self.root / "probe.py").write_text(
+            "from pathlib import Path\nassert Path('missing.txt').read_text() == 'needed'\n",
+            encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "missing dependency")
+        head = self.git("rev-parse", "HEAD")
+        (self.root / "missing.txt").write_text("needed", encoding="utf-8")
+        target = self.root.parent / "repair.patch"
+        args = ("repair-missing", "--repo", str(self.root), "--base", head,
+                "--path", "missing.txt", "--repeat", "1")
+        code, data, err = self.invoke(*args, "--plan")
+        self.assertEqual(code, 0, err)
+        selection = data["selection_sha256"]
+        self.assertFalse(target.exists())
+        code, data, err = self.invoke(*args, "--expect-selection", selection,
+                                      "--output", str(target), "--", sys.executable, "probe.py")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(data["patch_written"])
+        self.assertTrue(data["source_unchanged"])
+        self.assertTrue(data["cleanup_ok"])
+        self.assertEqual(data["patch_sha256"], hashlib.sha256(target.read_bytes()).hexdigest())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual((self.root / "missing.txt").read_text(), "needed")
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+
+    def test_repair_missing_refuses_tracked_and_secret_files(self):
+        for name in ("probe.py", ".env"):
+            if name == ".env":
+                (self.root / name).write_text("fixture", encoding="utf-8")
+            code, _, _ = self.invoke("repair-missing", "--repo", str(self.root),
+                                     "--base", self.head, "--path", name, "--plan")
+            self.assertEqual(code, 4)
+
     def test_battle_same_base_and_no_false_winner(self):
         right = self.root.parent / "right"
         self.git("worktree", "add", "--detach", str(right), self.head)

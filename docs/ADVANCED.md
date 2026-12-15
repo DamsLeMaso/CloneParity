@@ -57,8 +57,27 @@ independent candidate and baseline checkouts. Default two runs per group.
 Only consistent candidate passes and baseline failures count as verified
 improvement. Source changes and cleanup errors invalidate acceptance.
 A patch that changes tests may produce misleading evidence; review changes
-and coverage independently. No automatic patch generation or application
-to the source is implemented.
+and coverage independently. No automatic application to the source is implemented.
+
+### Automatic repair for a confirmed missing file
+
+After diagnosis, review the exact missing file(s) and whether committing
+them is appropriate. The first automatic repair strategy generates a Git
+patch containing only those explicitly selected regular files absent from
+HEAD (including ignored files). No model or arbitrary code synthesis.
+
+    cloneparity repair-missing --base FULL_HEAD --path relative/file --plan
+    cloneparity repair-missing --base FULL_HEAD --path relative/file --expect-selection SHA256 --output /outside/source/fix.patch -- python -m unittest discover
+
+Review the selection fingerprint from the preview. The tool copies the
+selected files privately, generates a binary-safe patch, replays that exact
+patch against HEAD and tests it through the verified patch workflow.
+Only a demonstrated improvement, unchanged source/selected bytes and
+successful cleanup produce the new patch file. Existing output is never
+overwritten. Review the patch; nothing stages or commits the real source.
+Maximum 16 files, 8 MiB total selected bytes and 8 MiB patch. Secret-like
+files and unsupported paths are rejected; secret scanning is heuristic.
+This does not fix arbitrary logic defects or replace agent review.
 
 ## Agent Battle
 

@@ -225,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(args) -> int:
     try:
-        if args.action in {"doctor", "compare", "gate", "verify-fix", "gui", "init", "run", "agents", "prove", "guardian", "guardian-hook", "verify-patch", "battle"}:
+        if args.action in {"doctor", "compare", "gate", "verify-fix", "gui", "init", "run", "agents", "prove", "guardian", "guardian-hook", "verify-patch", "repair-missing", "battle"}:
             from .workflow import run
             return run(args)
         if args.action == "list":

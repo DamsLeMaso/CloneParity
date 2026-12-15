@@ -10,15 +10,17 @@ import json
 import os
 import re
 import stat
+import subprocess
+import shutil
 import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
 from .engine import UsageError
-from .gitutil import GitError, git, head_commit, remove_tree, repo_root
+from .gitutil import GitError, _env, git, head_commit, remove_tree, repo_root
 from .projectconfig import load_config
-from .proof import _capture, _make_checkout, _private_seed, prove
+from .proof import _capture, _file_info, _make_checkout, _path, _private_seed, prove
 from .workspace import is_link
 
 PATCH_LIMIT = 8 * 1024 * 1024
@@ -177,6 +179,109 @@ def verify_patch(args, command, setup):
     return data, code
 
 
+def _repair_selection(root, paths, base):
+    if not 1 <= len(paths) <= 16 or len(set(paths)) != len(paths):
+        raise UsageError("select 1 to 16 distinct exact file paths")
+    entries = []
+    remaining = PATCH_LIMIT
+    for name in sorted(paths):
+        path = _path(root, name)
+        # Exact paths only, no Git pathspec expansion. Do not repair a path
+        # already present in the committed tree (including a directory).
+        if git(["--literal-pathspecs", "ls-tree", "-z", base, "--", name], root):
+            raise UsageError("repair-missing only accepts files absent from HEAD")
+        size, digest, executable = _file_info(path, name, remaining)
+        entries.append([name, size, digest, executable])
+        remaining -= size
+    return entries
+
+
+def repair_missing(args, command, setup):
+    root = repo_root(args.repo)
+    before = _capture(root, SNAPSHOT_LIMIT)
+    if args.base != before.head:
+        return {"status": "stale_base", "base": before.head}, 2
+    entries = _repair_selection(root, args.path, before.head)
+    selection = _hash([before.head, entries])
+    data = {"repair_schema": 1, "base": before.head,
+            "selection_sha256": selection, "paths": [e[0] for e in entries],
+            "status": "planned", "patch_sha256": None, "patch_written": False,
+            "applied_to_source": False, "source_unchanged": None,
+            "cleanup_ok": None, "verification": None,
+            "limitations": ["Only explicitly selected missing regular files; no AI synthesis.",
+                            "Secret detection is heuristic; review the resulting patch.",
+                            "A passing test does not establish that committing a file is the right design."]}
+    if args.expect_selection is not None and args.expect_selection != selection:
+        data["status"] = "stale_selection"
+        return data, 2
+    if args.plan:
+        return data, 0
+    if not args.expect_selection or not args.output:
+        raise UsageError("execution requires --expect-selection and --output")
+    output = Path(args.output).absolute()
+    if (os.path.lexists(output) or not output.parent.is_dir()
+            or output.resolve().is_relative_to(root)):
+        raise UsageError("output must be a new file in an existing folder outside the source")
+    work = Path(tempfile.mkdtemp(prefix="cp-repair-")).resolve()
+    if work.is_relative_to(root):
+        work.rmdir()
+        raise UsageError("temporary repair directory must be outside the repository")
+    raw = None
+    code = 2
+    try:
+        seed = _private_seed(root, work, before.head)
+        dest = work / "candidate"
+        _make_checkout(seed, dest, before.head, True)
+        for name, size, digest, executable in entries:
+            src, target = _path(root, name), _path(dest, name)
+            if _file_info(src, name, size) != (size, digest, executable):
+                raise UsageError("selected file changed during repair")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target, follow_symlinks=False)
+            if _file_info(target, name, size) != (size, digest, executable):
+                raise UsageError("selected file copy could not be verified")
+        git(["--literal-pathspecs", "add", "-f", "--", *data["paths"]], dest)
+        staged = _capture(dest, SNAPSHOT_LIMIT)
+        if {e.path for e in staged.entries} != set(data["paths"]):
+            raise UsageError("repair staged unexpected paths")
+        # Preserve patch bytes exactly, including binary patches and line endings.
+        result = subprocess.run(["git", "diff", "--cached", "--binary", "--full-index",
+                                 "--no-ext-diff", "--no-textconv", "HEAD", "--"],
+                                cwd=dest, env=_env(), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        if result.returncode or not result.stdout or len(result.stdout) > PATCH_LIMIT:
+            raise UsageError("generated patch is empty, oversized or unavailable")
+        raw = result.stdout
+        patchfile = work / "candidate.patch"
+        patchfile.write_bytes(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+        data["patch_sha256"] = digest
+        evidence, code = verify_patch(SimpleNamespace(repo=str(root), patch=str(patchfile),
+                                      base=before.head, expect_patch=digest, plan=False,
+                                      repeat=args.repeat, timeout=args.timeout), command, setup)
+        data["verification"] = evidence
+        data["status"] = evidence["status"]
+        try:
+            stable = (_capture(root, SNAPSHOT_LIMIT) == before
+                      and _repair_selection(root, args.path, before.head) == entries)
+        except (UsageError, GitError, OSError):
+            stable = False
+        data["source_unchanged"] = stable
+        if not stable:
+            data["status"], code = "source_changed", 2
+    finally:
+        data["cleanup_ok"] = remove_tree(work)
+    if not data["cleanup_ok"]:
+        data["status"], code = "cleanup_failed", 2
+    if code == 0 and data["status"] == "verified_improvement":
+        if output.resolve().is_relative_to(root):
+            raise UsageError("output location changed during repair")
+        with output.open("xb") as stream:
+            stream.write(raw)
+        data["patch_written"] = True
+    return data, code
+
+
 def battle(args, command, setup):
     roots = [repo_root(args.left), repo_root(args.right)]
     if roots[0] == roots[1]:
@@ -242,6 +347,13 @@ def add_parsers(sub, seconds):
     p.add_argument("--base", required=True, help="exact full HEAD object ID")
     p.add_argument("--expect-patch", help="reviewed patch SHA-256, mandatory for execution")
     _execution_args(p, seconds)
+    p = sub.add_parser("repair-missing", help="generate and verify a patch for selected missing files")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--base", required=True, help="exact full HEAD object ID")
+    p.add_argument("--path", action="append", required=True, help="exact missing file path, repeatable")
+    p.add_argument("--expect-selection", help="reviewed selection fingerprint, mandatory for execution")
+    p.add_argument("--output", help="new patch file outside the source, written only on verified improvement")
+    _execution_args(p, seconds)
     p = sub.add_parser("battle", help="compare two same-HEAD worktrees under one explicit test contract")
     p.add_argument("--left", required=True)
     p.add_argument("--right", required=True)
@@ -266,7 +378,8 @@ def run(args):
         if not cmd and not args.plan:
             raise UsageError("provide a reviewed explicit test command after --")
         command = cmd[0] if len(cmd) == 1 else cmd
-        fn = verify_patch if args.action == "verify-patch" else battle
+        fn = {"verify-patch": verify_patch, "repair-missing": repair_missing,
+              "battle": battle}[args.action]
         data, code = fn(args, command, args.setup)
     print(json.dumps(_redact(data), indent=2, ensure_ascii=True))
     return code

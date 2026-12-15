@@ -543,7 +543,7 @@ def add_parsers(sub, seconds):
 
 
 def run(args):
-    if args.action in {"guardian", "guardian-hook", "verify-patch", "battle"}:
+    if args.action in {"guardian", "guardian-hook", "verify-patch", "repair-missing", "battle"}:
         from .advanced import run as run_advanced
         return run_advanced(args)
     if args.action == "init":
