@@ -411,6 +411,13 @@ def _summary(data):
             lines.append("Source changed during verification; do not treat this report as acceptance.")
         if data["environment_names_pointing_into_source"]:
             lines.append("Warning: environment points into the source tree; portability is not proven.")
+        reuse = data.get("checkout_reuse", {})
+        if reuse.get("enabled"):
+            lines.append("Checkouts: " + str(reuse["created"]) + " created, " +
+                         str(reuse["reused"]) + " reused, " + str(reuse["rejected"]) +
+                         " reuse attempts rejected; repeats may not be independent fresh clones.")
+        if data.get("cleanup_ok") is True:
+            lines.append("Temporary proof directory removed.")
         if data.get("cleanup_warning"):
             lines.append(data["cleanup_warning"])
         lines.append("Scope: working snapshot, not a future commit or an OS sandbox.")
@@ -509,7 +516,9 @@ def add_parsers(sub, seconds):
     p.add_argument("--setup", help="trusted setup shell command")
     p.add_argument("--timeout", type=seconds, default=600)
     p.add_argument("--max-mib", type=int, default=512, help="cap changed file bytes (default 512 MiB)")
-    p.add_argument("--repeat", type=int, default=1, help="independent runs per snapshot (1 to 3)")
+    p.add_argument("--repeat", type=int, default=1, help="runs per snapshot (1 to 3); fresh clones by default")
+    p.add_argument("--reuse-checkout", action="store_true",
+                   help="reuse an unchanged private checkout for repeats (not independent fresh clones)")
     p.add_argument("--against-head", action="store_true", help="also test unchanged HEAD separately")
     p.add_argument("--expect-snapshot", metavar="SHA256", help="refuse to run if current working snapshot differs from previous evidence")
     p.add_argument("--isolate-env", action="store_true")

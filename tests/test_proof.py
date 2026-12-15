@@ -128,7 +128,7 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         timings = data["timing_seconds"]
         self.assertEqual(set(timings), {"capture", "seed", "checkout", "overlay",
-                                       "execution", "revalidation", "cleanup", "total"})
+                                       "execution", "revalidation", "reuse_check", "cleanup", "total"})
         self.assertTrue(all(value >= 0 for value in timings.values()))
         self.assertGreater(timings["checkout"], 0)
         self.assertGreater(timings["execution"], 0)
@@ -138,6 +138,59 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(plan["timing_seconds"]["execution"], 0)
         self.assertEqual(plan["timing_seconds"]["checkout"], 0)
+
+    def test_reuse_unchanged_checkout_separately_for_candidate_and_head(self):
+        self.good_candidate()
+        code, data, err = self.invoke("--against-head", "--repeat", "2", "--reuse-checkout")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(data["comparison"], "observed_improvement")
+        self.assertEqual(data["checkout_reuse"],
+                         {"enabled": True, "created": 2, "reused": 2, "rejected": 0})
+        for group in ("candidate_runs", "head_runs"):
+            self.assertEqual([x["checkout_reused"] for x in data[group]], [False, True])
+        self.assertTrue(data["cleanup_ok"])
+        self.assertTrue(data["source_unchanged"])
+
+    def test_reuse_rejects_ignored_output_and_git_metadata_changes(self):
+        for script in (
+            "from pathlib import Path; p=Path('local.cache'); "
+            "assert not p.exists(); p.write_text('contamination')",
+            "from pathlib import Path; p=Path('.git/info/proof-marker'); "
+            "assert not p.exists(); p.write_text('contamination')",
+            "from pathlib import Path; import os; p=Path('old.txt'); "
+            "s=p.stat(); assert p.read_text()=='remove me\\n'; "
+            "p.write_text('changed!!'); os.utime(p, ns=(s.st_atime_ns,s.st_mtime_ns))",
+        ):
+            with self.subTest(script=script):
+                code, data, err = self.invoke("--repeat", "2", "--reuse-checkout",
+                                              command=[sys.executable, "-c", script])
+                self.assertEqual(code, 0, err)
+                self.assertEqual(data["checkout_reuse"],
+                                 {"enabled": True, "created": 2, "reused": 0, "rejected": 1})
+                self.assertTrue(data["cleanup_ok"])
+
+    def test_default_does_not_reuse(self):
+        self.good_candidate()
+        code, data, err = self.invoke("--repeat", "2")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(data["checkout_reuse"],
+                         {"enabled": False, "created": 2, "reused": 0, "rejected": 0})
+        self.assertTrue(data["cleanup_ok"])
+
+    def test_reuse_fingerprint_refuses_link_and_byte_budget(self):
+        from unittest.mock import patch
+        from cloneparity.proof import _reuse_fingerprint
+        tree = self.root.parent / "fingerprint"
+        tree.mkdir()
+        (tree / "a").write_bytes(b"abc")
+        self.assertIsNotNone(_reuse_fingerprint(tree))
+        with patch("cloneparity.proof.REUSE_MAX_BYTES", 2):
+            self.assertIsNone(_reuse_fingerprint(tree))
+        try:
+            os.link(tree / "a", tree / "b")
+        except OSError:
+            self.skipTest("hardlinks unavailable")
+        self.assertIsNone(_reuse_fingerprint(tree))
 
     def test_plan_never_runs_and_fingerprint_changes(self):
         self.write("new.txt", "first")

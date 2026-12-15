@@ -26,6 +26,9 @@ from .workspace import is_link
 
 MAX_FILES = 10000
 CHUNK = 1024 * 1024
+# A run-local reuse check must not hash an arbitrarily large checkout.
+REUSE_MAX_BYTES = 2 * 1024 ** 3
+REUSE_MAX_ENTRIES = 100000
 RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
     prefix + str(i) for prefix in ("COM", "LPT") for i in range(1, 10)
 }
@@ -171,6 +174,74 @@ def _checkout(seed, dest, commit):
     git(["remote", "remove", "origin"], dest)
 
 
+def _reuse_fingerprint(root):
+    """Fingerprint a disposable checkout, including its private Git directory.
+
+    Only reuse an unchanged regular tree. Refuse links, hardlinks, special
+    files, reparse points, unstable reads and oversized trees. This is a
+    conservative optimization for trusted commands, not a sandbox.
+    """
+    digest = hashlib.sha256()
+    remaining = REUSE_MAX_BYTES
+    count = 0
+
+    def stamp(st):
+        return (st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
+                st.st_ino, st.st_dev, st.st_nlink, getattr(st, "st_file_attributes", 0))
+
+    def visit(path, relative):
+        nonlocal remaining, count
+        count += 1
+        if count > REUSE_MAX_ENTRIES:
+            raise ValueError("reuse entry limit")
+        before = path.lstat()
+        if stat.S_ISLNK(before.st_mode) or getattr(before, "st_file_attributes", 0) & 0x400:
+            raise ValueError("linked checkout entry")
+        digest.update(json.dumps([relative, stamp(before)], ensure_ascii=True,
+                                 separators=(",", ":")).encode() + b"\0")
+        if stat.S_ISDIR(before.st_mode):
+            with os.scandir(path) as entries:
+                names = []
+                for entry in entries:
+                    if count + len(names) >= REUSE_MAX_ENTRIES:
+                        raise ValueError("reuse entry limit")
+                    names.append(entry.name)
+            for name in sorted(names):
+                visit(path / name, relative + "/" + name)
+        elif stat.S_ISREG(before.st_mode) and before.st_nlink == 1:
+            if before.st_size > remaining:
+                raise ValueError("reuse byte limit")
+            h = hashlib.sha256()
+            size = 0
+            with path.open("rb") as stream:
+                if stamp(os.fstat(stream.fileno())) != stamp(before):
+                    raise ValueError("checkout file changed")
+                while True:
+                    block = stream.read(CHUNK)
+                    if not block:
+                        break
+                    size += len(block)
+                    if size > before.st_size:
+                        raise ValueError("checkout file changed")
+                    h.update(block)
+                if stamp(os.fstat(stream.fileno())) != stamp(before):
+                    raise ValueError("checkout file changed")
+            if size != before.st_size:
+                raise ValueError("checkout file changed")
+            remaining -= size
+            digest.update(h.digest())
+        else:
+            raise ValueError("unsupported checkout entry")
+        if stamp(path.lstat()) != stamp(before):
+            raise ValueError("checkout changed during fingerprint")
+
+    try:
+        visit(root, "")
+    except (OSError, ValueError, RecursionError):
+        return None
+    return digest.hexdigest()
+
+
 def _overlay(root, dest, snapshot):
     # File/directory transitions, links and special files fail closed.
     for e in snapshot.entries:
@@ -224,7 +295,7 @@ def _timed(timings, key, fn, *args):
 def prove(args, command, setup):
     started = time.monotonic()
     timings = dict.fromkeys(("capture", "seed", "checkout", "overlay", "execution",
-                            "revalidation", "cleanup"), 0.0)
+                            "revalidation", "reuse_check", "cleanup"), 0.0)
     root = repo_root(args.repo)
     if not 1 <= args.max_mib <= 8192:
         raise UsageError("--max-mib must be between 1 and 8192")
@@ -253,6 +324,9 @@ def prove(args, command, setup):
             "snapshot_status": "planned", "source_unchanged": None, "candidate_runs": [],
             "head_runs": [], "comparison": None, "repeat": args.repeat,
             "isolate_env": args.isolate_env, "environment_names_pointing_into_source": leaks,
+            "checkout_reuse": {"enabled": args.reuse_checkout, "created": 0,
+                               "reused": 0, "rejected": 0},
+            "cleanup_ok": None,
             "limitations": [
                 "Unsigned report of a working snapshot, not a certificate or proof of a future Git commit.",
                 "Starts from HEAD plus regular changed and non-ignored untracked files; ignored untracked state is not copied.",
@@ -261,6 +335,10 @@ def prove(args, command, setup):
                 "Secret detection is heuristic; review reports before sharing.",
                 "Source check compares HEAD, index entries and captured working changes, not all host state.",
                 "No automatic test coverage or flakiness guarantee."]}
+    if args.reuse_checkout:
+        data["limitations"].append(
+            "Repeated runs may reuse an unchanged checkout; they are not independent fresh clones. "
+            "Reuse checks regular file bytes and metadata, not external state or every filesystem attribute.")
     def finish_timing():
         data["timing_seconds"] = {key: round(value, 6) for key, value in timings.items()}
         data["timing_seconds"]["total"] = round(time.monotonic() - started, 6)
@@ -283,12 +361,31 @@ def prove(args, command, setup):
         raise UsageError("temporary proof directory must be outside the repository")
     try:
         seed = _timed(timings, "seed", _private_seed, root, work, snapshot.head)
+        stats = data["checkout_reuse"]
         for label in (["candidate", "head"] if args.against_head else ["candidate"]):
+            dest = None
+            fingerprint = None
             for i in range(args.repeat):
-                dest = work / f"{label}-{i + 1}"
-                _timed(timings, "checkout", _checkout, seed, dest, snapshot.head)
-                if label == "candidate":
-                    _timed(timings, "overlay", _overlay, root, dest, snapshot)
+                reused = False
+                if dest is not None:
+                    if (fingerprint is not None and
+                            _timed(timings, "reuse_check", _reuse_fingerprint, dest) == fingerprint):
+                        reused = True
+                        stats["reused"] += 1
+                    else:
+                        stats["rejected"] += 1
+                        if not _timed(timings, "cleanup", remove_tree, dest):
+                            raise UsageError("could not remove a disposable proof checkout")
+                        dest = None
+                        fingerprint = None
+                if dest is None:
+                    dest = work / f"{label}-{i + 1}"
+                    _timed(timings, "checkout", _checkout, seed, dest, snapshot.head)
+                    stats["created"] += 1
+                    if label == "candidate":
+                        _timed(timings, "overlay", _overlay, root, dest, snapshot)
+                    if args.reuse_checkout and i + 1 < args.repeat:
+                        fingerprint = _timed(timings, "reuse_check", _reuse_fingerprint, dest)
                 if _timed(timings, "revalidation", _capture, root, limit) != snapshot:
                     data["snapshot_status"] = "source_changed"
                     data["source_unchanged"] = False
@@ -297,6 +394,7 @@ def prove(args, command, setup):
                 log_dir.mkdir()
                 outcome = _timed(timings, "execution", _execute,
                                  command, setup, dest, env, args.timeout, log_dir)
+                outcome["checkout_reused"] = reused
                 data["candidate_runs" if label == "candidate" else "head_runs"].append(outcome)
                 # Revalidate working bytes and staging after every command.
                 try:
@@ -307,8 +405,14 @@ def prove(args, command, setup):
                     data["snapshot_status"] = "source_changed"
                     data["source_unchanged"] = False
                     return data, 2
-                if not _timed(timings, "cleanup", remove_tree, dest):
-                    raise UsageError("could not remove a disposable proof checkout")
+                # Never reuse after an execution failure of uncertain origin.
+                # A normal nonzero test exit is eligible if the tree is unchanged.
+                if (not args.reuse_checkout or i + 1 == args.repeat
+                        or outcome["status"] == "inconclusive"):
+                    if not _timed(timings, "cleanup", remove_tree, dest):
+                        raise UsageError("could not remove a disposable proof checkout")
+                    dest = None
+                    fingerprint = None
         data["source_unchanged"] = True
         def combined(runs):
             values = {r["status"] for r in runs}
@@ -328,7 +432,8 @@ def prove(args, command, setup):
         return data, {"passed": 0, "failed": 1, "inconclusive": 2}[status]
     finally:
         try:
-            if not _timed(timings, "cleanup", remove_tree, work):
+            data["cleanup_ok"] = _timed(timings, "cleanup", remove_tree, work)
+            if not data["cleanup_ok"]:
                 data["cleanup_warning"] = "Could not fully remove the private proof directory; inspect temporary files."
         finally:
             finish_timing()

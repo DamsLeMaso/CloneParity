@@ -59,10 +59,29 @@ are checked before and after each run; a changed source invalidates the
 verdict. The SHA-256 identifies the captured HEAD and change manifest, not
 an OS environment or a signed security attestation.
 
---against-head independently runs the same command on unchanged HEAD.
+--against-head separately runs the same command on unchanged HEAD.
 It reports observed improvement/regression or matching outcomes, not a
 guarantee that a particular edit caused the difference. --repeat 1..3 uses
-independent checkouts and reports mixed outcomes as inconclusive.
+independent checkouts by default and reports mixed outcomes as inconclusive.
+
+For short, read-only tests on large repositories, try:
+
+    cloneparity prove --against-head --repeat 2 --reuse-checkout
+
+This optional mode reuses a checkout only within the same snapshot group
+and only if a bounded fingerprint of its entire regular tree (including
+private Git metadata and ignored files) is unchanged. Links, reparse
+points, hardlinks, unstable reads, more than 100000 entries or more than
+2 GiB of files disable reuse. Changed or inconclusive checkouts are
+discarded; candidate and HEAD never reuse one another's checkout.
+This is not a reset of arbitrary command side effects, nor a sandbox.
+Repeated runs in this mode may not be independent fresh clones; omit
+the flag for final independent acceptance. The report records created,
+reused and rejected checkouts, reuse-check time, and final cleanup status.
+No persistent cache is created: at most one experiment checkout plus the
+private seed are retained during a run, and both are removed on normal
+completion or handled failure. An abrupt process or OS termination may
+leave temporary directories; no automatic deletion of other runs occurs.
 Exit 0 means the captured candidate passed; 1 means it failed; 2 means
 inconclusive or the source changed; 4 is an unsupported or invalid request.
 An inconclusive baseline also makes a requested comparison inconclusive.
