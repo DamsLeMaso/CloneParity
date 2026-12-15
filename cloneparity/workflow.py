@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 from pathlib import Path
 
 from .engine import Analyzer, Options, UsageError
@@ -18,6 +19,7 @@ from .gitutil import git, gitlinks, head_commit, is_linked_worktree, is_shallow,
 from .report import clean_text, to_dict
 from .engine import stderr_logger
 from .workspace import is_link, safe_rel
+from .projectconfig import initialize, install_guidance, load_config
 
 MANIFEST_LIMIT = 1024 * 1024
 COMPARE_LIMIT = 8 * 1024 * 1024
@@ -284,16 +286,23 @@ def compare(left, right):
                             "Committed and local differences are separate; external state is not compared."]}
 
 
-def _command(args, plan=None):
+def _command(args, use_config=True):
     cmd = list(getattr(args, "command", []) or [])
     if cmd and cmd[0] == "--":
         cmd.pop(0)
     if cmd:
         return (cmd[0] if len(cmd) == 1 else cmd), args.setup
-    plans = detect_projects(repo_root(args.repo))
+    root = repo_root(args.repo)
+    if use_config and not args.project:
+        config = load_config(root)
+        if config is not None:
+            return config["command"], args.setup if args.setup is not None else config["setup"]
+    plans = detect_projects(root)
     selected = [p for p in plans if not args.project or p["id"] == args.project]
     if len(selected) != 1:
-        raise UsageError("choose a unique detected project with --project or provide a trusted command after --")
+        names = ", ".join(p["id"] for p in plans) or "none"
+        raise UsageError("choose a unique detected project with --project or provide a trusted command after -- "
+                         f"(detected: {names})")
     plan = selected[0]
     return plan["command"], args.setup if args.setup is not None else plan["setup"]
 
@@ -380,6 +389,57 @@ def _redact(value):
     return clean_text(value) if isinstance(value, str) else value
 
 
+def _line(value):
+    return "".join(ch if ch.isprintable() else " " for ch in str(value))
+
+
+def _summary(data):
+    if "verify" in data:
+        report = data["diagnosis"] or data["verify"]
+        lines = ["CloneParity: " + data["acceptance"].replace("_", " ").upper(),
+                 report["status"].upper() + ": " + report["message"]]
+        for cause in report.get("causes", [])[:10]:
+            lines.append("  " + str(cause.get("kind", "")) + " " + str(cause.get("path", "")) +
+                         " (suggested fix: " + str(cause.get("fix", "?")) + ")")
+        if report.get("causes"):
+            lines.append("Cause verification: " + ("confirmed" if report.get("confirmed") else "not confirmed"))
+        if report.get("warnings"):
+            lines.extend("Warning: " + str(note) for note in report["warnings"][:5])
+        if data.get("uncommitted_or_untracked"):
+            lines.append("Commit only if authorized; an old passing HEAD does not validate uncommitted work.")
+        fixes = report.get("fixes") or {}
+        if fixes:
+            lines.append("Suggested actions (not automatically applied or verified):")
+            for key, items in fixes.items():
+                lines.extend("  " + key + ": " + str(item) for item in items[:5])
+        lines.append("Use --report PATH to save JSON while keeping this summary on future runs.")
+        return "\n".join(_line(line) for line in lines)
+    if "projects" in data:
+        lines = ["CloneParity doctor: no tests executed."]
+        for project in data["projects"]:
+            lines.append("  " + project["id"] + ": " + json.dumps(project["command"]))
+            if project["setup"]:
+                lines.append("    setup: " + project["setup"])
+        if not data["projects"]:
+            lines.append("No conventional root-level test command detected.")
+        lines.append("Local candidates: " + str(len(data["inventory"]["candidates"])))
+        for key, value in data["portability"].items():
+            if value:
+                lines.append("  " + key + ": " + _line(json.dumps(value)))
+        lines.append("Next: cloneparity init --dry-run (select --project or supply a command if needed).")
+        return "\n".join(_line(line) for line in lines)
+    if "same_head" in data:
+        lines = ["CloneParity compare: " + ("same HEAD" if data["same_head"] else "different HEAD"),
+                 "No project commands executed; differences are not proven causes."]
+        for key in ("committed_differences", "local_only_left", "local_only_right",
+                    "local_same_path_different", "local_same_path_uncompared"):
+            paths = data[key]
+            lines.append(key.replace("_", " ") + ": " + str(len(paths)))
+            lines.extend("  " + str(path) for path in paths[:10])
+        return "\n".join(_line(line) for line in lines)
+    return json.dumps(data, indent=2, ensure_ascii=True)
+
+
 def add_parsers(sub, seconds):
     def exec_args(p):
         p.add_argument("--project", help="select a detected project ID")
@@ -393,11 +453,13 @@ def add_parsers(sub, seconds):
     p = sub.add_parser("doctor", help="inspect project, local state and portability; no execution by default")
     p.add_argument("--repo", default=".")
     p.add_argument("--run", action="store_true", help="explicitly authorize running the chosen project command")
+    p.add_argument("--summary", action="store_true", help="human-readable overview rather than JSON")
     exec_args(p)
     p.add_argument("command", nargs=argparse.REMAINDER)
     p = sub.add_parser("compare", help="compare two worktree inventories and committed trees without executing tests")
     p.add_argument("left")
     p.add_argument("right")
+    p.add_argument("--summary", action="store_true", help="short human-readable comparison")
     p = sub.add_parser("gate", help="run a fresh-checkout gate, diagnose failures automatically")
     p.add_argument("--repo", default=".")
     exec_args(p)
@@ -407,14 +469,58 @@ def add_parsers(sub, seconds):
     exec_args(p)
     p.add_argument("--proposed-setup", required=True)
     p.add_argument("command", nargs=argparse.REMAINDER)
+    p = sub.add_parser("init", help="save a reviewed project test command; no tests are executed")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--project", help="select a detected project ID")
+    p.add_argument("--setup", help="trusted setup shell command")
+    p.add_argument("--dry-run", action="store_true", help="preview without writing configuration")
+    p.add_argument("command", nargs=argparse.REMAINDER)
+    p = sub.add_parser("run", help="run the configured gate with a readable verdict")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--plan", action="store_true", help="show the chosen command without executing")
+    p.add_argument("--json", action="store_true", help="machine-readable report")
+    p.add_argument("--report", metavar="PATH", help="also save JSON to a new file outside the repository")
+    exec_args(p)
+    p.add_argument("command", nargs=argparse.REMAINDER)
+    p = sub.add_parser("agents", help="preview or install optional project-level agent instructions")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--target", choices=["codex", "claude", "both"], default="both")
+    p.add_argument("--install", action="store_true", help="explicitly authorize writing AGENTS.md or CLAUDE.md")
     p = sub.add_parser("gui", help="open an optional local graphical preflight and comparison")
     p.add_argument("--repo", default=".")
 
 
 def run(args):
+    if args.action == "init":
+        cmd, setup = _command(args, use_config=False)
+        data = initialize(repo_root(args.repo), cmd, setup, args.dry_run)
+        print(json.dumps(_redact(data), indent=2, ensure_ascii=True))
+        print("Review the configuration; run cloneparity run --plan before executing.", file=sys.stderr)
+        return 0
+    if args.action == "agents":
+        targets = {"codex": ["AGENTS.md"], "claude": ["CLAUDE.md"],
+                   "both": ["AGENTS.md", "CLAUDE.md"]}[args.target]
+        data = install_guidance(repo_root(args.repo), targets, args.install)
+        print(json.dumps(_redact(data), indent=2, ensure_ascii=True))
+        return 0
+    if args.action == "run" and args.plan:
+        if args.report:
+            raise UsageError("--report is only available for execution, not --plan")
+        cmd, setup = _command(args)
+        print(json.dumps(_redact({"command": cmd, "setup": setup, "executed": False}),
+                         indent=2, ensure_ascii=True))
+        return 0
     if args.action == "gui":
         from .gui import launch
         return launch(args.repo)
+    report_path = None
+    if args.action == "run" and args.report:
+        target = Path(args.report).absolute()
+        if target.is_symlink() or target.exists():
+            raise UsageError("--report must name a new file; no existing file is overwritten")
+        report_path = target.resolve()
+        if report_path.is_relative_to(repo_root(args.repo)) or not report_path.parent.is_dir():
+            raise UsageError("--report requires an existing parent outside the repository")
     if args.action == "compare":
         data, code = compare(args.left, args.right), 0
     elif args.action == "doctor" and not args.run:
@@ -425,5 +531,14 @@ def run(args):
         if args.max_experiments < 2:
             raise UsageError("--max-experiments must be at least 2")
         data, code = verify_fix(args) if args.action == "verify-fix" else gate(args)
-    print(json.dumps(_redact(data), indent=2, ensure_ascii=True))
+    data = _redact(data)
+    if report_path is not None:
+        with report_path.open("x", encoding="utf-8", newline="\n") as f:
+            json.dump(data, f, indent=2, ensure_ascii=True)
+            f.write("\n")
+        print("Saved report: " + clean_text(str(report_path)), file=sys.stderr)
+    if getattr(args, "summary", False) or (args.action == "run" and not args.json):
+        print(_summary(data))
+    else:
+        print(json.dumps(data, indent=2, ensure_ascii=True))
     return code

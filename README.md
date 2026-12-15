@@ -43,7 +43,20 @@ cloneparity check --write-worktreeinclude -- pytest
 
 Reports: Markdown, JSON and HTML. See [all CLI options and exit codes](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/CLI.md).
 
-## Guided diagnostics (experimental)
+## Guided diagnostics (experimental, unreleased)
+
+Configure once, then reuse the reviewed test command:
+
+```bash
+cloneparity doctor --summary
+cloneparity init --dry-run      # preview detected configuration
+cloneparity init               # write cloneparity.json (no tests run)
+cloneparity run --plan          # review the configured command
+cloneparity run                # test fresh HEAD, diagnose if broken
+cloneparity agents --install   # opt-in AGENTS.md / CLAUDE.md guidance
+```
+
+Explicit commands still work without configuration:
 
 ```bash
 cloneparity doctor              # inspect; no tests run

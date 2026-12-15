@@ -21,6 +21,15 @@ reports (commit the file, add the setup step, or add the printed line to
 `.worktreeinclude`) before finishing. Exit 3 means the tests fail anyway.
 ```
 
+### Optional project setup (unreleased)
+
+Run `cloneparity init --dry-run`, review the command, then `cloneparity init`.
+`cloneparity agents` previews the repository instructions; `cloneparity agents
+--install --target both` installs them without replacing existing guidance.
+`cloneparity run` uses the saved command and prints a readable verdict.
+Use `--plan` for a no-execution preview. This is opt-in guidance, not a
+mandatory Stop hook. Do not commit or change agent permissions automatically.
+
 ### Optional guided gate (unreleased)
 
 In a source checkout with the experimental workflow commands, use

@@ -4,6 +4,45 @@ The workflow commands are opt-in. They do not change the behavior of
 check, verify, list or MCP. Use trusted commands only: the temporary
 checkouts are not an OS sandbox.
 
+## Configure once, run repeatedly
+
+    cloneparity doctor --summary
+    cloneparity init --dry-run
+    cloneparity init
+    cloneparity run --plan
+    cloneparity run
+
+For a project with an unusual build or test command:
+
+    cloneparity init --setup "npm ci" -- npm test
+
+init saves a root-level cloneparity.json with schema 1, command (a direct
+argument array or a trusted shell string) and optional setup (shell string).
+It does not execute anything, does not overwrite existing configuration, and
+refuses linked configuration files. Review it before committing. Do not store
+credentials in commands; the secret check is heuristic, not exhaustive.
+
+run uses this configuration if neither an explicit command nor --project
+is given. Explicit arguments take precedence; --setup overrides the saved
+setup. If no config exists, a single detected project can be selected.
+--plan executes nothing. run produces a short verdict by default;
+run --json returns the structured report (without command output tails).
+Use run --report PATH to save JSON and keep the concise terminal verdict in
+one execution; PATH must be a new file outside the repository.
+Existing gate and doctor JSON
+defaults are unchanged. Only run trusted commands in trusted repositories.
+
+    cloneparity agents
+    cloneparity agents --install --target both
+
+The first command previews repository-level instructions. The second explicitly
+installs an idempotent marked block in AGENTS.md and CLAUDE.md. Existing text
+is retained, linked files refused, and no global agent settings are changed.
+Use --target codex or --target claude for only one file. These instructions
+encourage a completion check but do not enforce it as a runtime hook.
+Commit configuration and guidance only when authorized; a dirty tree remains
+an unverified acceptance result even if the old HEAD passes.
+
 ## Doctor: discover before running
 
     cloneparity doctor --repo .

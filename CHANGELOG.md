@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Configure a reviewed test command once with `init`, preview it with `run --plan`, and get a concise acceptance verdict with `run` (or JSON with `--json`).
+- Preview or explicitly install idempotent project-local agent guidance; no global configuration or mandatory hooks changed.
+- Optional human-readable doctor and comparison summaries.
+
 - Experimental guided CLI workflows: read-only `doctor`, project detection, `compare` for two worktree inventories, `gate` for verify-then-diagnose, and `verify-fix` for repeated clean-checkout setup verification.
 - Portability preflight reports submodules, checkout-specific configuration, tool availability and potentially expensive local candidates without executing project commands.
 - Optional Tkinter GUI for read-only inspection and worktree comparison; no new runtime package dependencies.
