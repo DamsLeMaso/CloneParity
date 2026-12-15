@@ -14,6 +14,15 @@ Install this candidate into the same environment as the agent, confirm
     cloneparity init -- python -m unittest discover
     cloneparity guardian
 
+On a project with no existing agent settings file, you can explicitly create
+one after reviewing the preview:
+
+    cloneparity guardian --install --target claude
+    cloneparity guardian --install --target codex
+
+Each command creates only its selected project-local settings file. Running
+it again with identical content is harmless. Different existing settings
+are refused, not overwritten, and hook trust remains a separate user action.
 Inspect the existing configuration and the generated JSON fragment.
 Merge only the reviewed Stop entry into your existing
 `.claude/settings.local.json` or `.codex/hooks.json`. Do not replace unrelated
@@ -36,7 +45,14 @@ No result cache is used.
 
 Runtime references:
 - https://code.claude.com/docs/en/hooks
-- https://developers.openai.com/codex/hooks
+- https://learn.chatgpt.com/docs/hooks
+
+Offline validation (no model, account or quota required):
+
+    python -m unittest discover -s tests -p test_advanced.py -v
+
+This includes real subprocess JSON I/O against simulated Stop events.
+It does not establish that a real agent loads the hook or continues a turn.
 
 End-to-end acceptance: enable on a disposable project with a passing and a
 failing test, observe the actual Stop hook, confirm changed contract is refused,

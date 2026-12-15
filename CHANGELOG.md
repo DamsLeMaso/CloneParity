@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Experimental Guardian Stop-hook preview and explicit new-file installation for Claude Code and Codex. The local adapter is testable without model calls; actual client integration is not yet validated.
+- Experimental `verify-patch`, `repair-missing` and `battle` workflows for scoped test evidence, without applying changes to the source.
+- Independent object-copy checkouts by default with transport fallback; bounded optional reuse checks and phase timing reports. Measured on a private Windows pilot; speedups vary by workload.
+
 - Experimental `prove` command tests an uncommitted working snapshot without committing or copying ignored untracked state; optional independent HEAD comparison, repeated runs, and SHA-256 evidence report. Rejects unsupported or unsafe snapshots rather than silently dropping changes.
 
 - Configure a reviewed test command once with `init`, preview it with `run --plan`, and get a concise acceptance verdict with `run` (or JSON with `--json`).

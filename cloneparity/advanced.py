@@ -1,7 +1,8 @@
 """Experimental evidence workflows; no writes to the original repository.
 
 Commands and patches are trusted user inputs, not an OS sandbox.
-Guardian generates configuration for explicit review, never installs hooks.
+Guardian previews configuration and only writes new project-local hook files
+when explicitly requested. It never trusts a hook or changes permissions.
 """
 from __future__ import annotations
 
@@ -67,6 +68,36 @@ def guardian_preview(repo):
                             "Passing is scoped to the configured test, not correctness."]}
 
 
+def guardian_install(repo, target):
+    """Create one new hook file; never merge, replace or trust existing settings."""
+    root = repo_root(repo)
+    data = guardian_preview(root)
+    config = data[target]
+    path = root / config["path"]
+    payload = (json.dumps(config["fragment"], indent=2, ensure_ascii=True) + "\n").encode()
+    if is_link(path.parent) or is_link(path):
+        raise UsageError("refusing linked Guardian settings path")
+    path.parent.mkdir(exist_ok=True)
+    if is_link(path.parent) or not path.parent.is_dir():
+        raise UsageError("refusing unsafe Guardian settings directory")
+    try:
+        with path.open("xb") as stream:
+            stream.write(payload)
+        status = "created"
+    except FileExistsError:
+        if is_link(path) or not stat.S_ISREG(path.lstat().st_mode):
+            raise UsageError("existing Guardian settings are not a regular file")
+        with path.open("rb") as stream:
+            old = stream.read(len(payload) + 1)
+        if old != payload:
+            raise UsageError("existing settings preserved; manually merge the reviewed preview")
+        status = "already_present"
+    data["installed"] = True
+    data["installation"] = {"target": target, "path": config["path"], "status": status,
+                            "runtime_trust_granted": False}
+    return data
+
+
 def _hook_notice(reason, active=False):
     message = "CloneParity Guardian: " + reason
     if active:
@@ -84,7 +115,8 @@ def guardian_event(event, expected, cwd=None):
     if type(active) is not bool:
         return {"systemMessage": "CloneParity Guardian: missing continuation flag; not verified."}
     try:
-        if not isinstance(event.get("cwd"), str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+        if (not isinstance(event.get("cwd"), str) or not Path(event["cwd"]).is_absolute()
+                or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)):
             return _hook_notice("invalid contract or project.", active)
         root = repo_root(cwd or Path.cwd())
         if repo_root(event["cwd"]) != root:
@@ -102,7 +134,9 @@ def guardian_event(event, expected, cwd=None):
                     + data["snapshot_sha256"] + ". This is scoped working-snapshot evidence."}
         return _hook_notice("working snapshot not accepted ("
                             + str(data.get("snapshot_status", "unknown")) + ").", active)
-    except (UsageError, GitError, OSError, ValueError):
+    except Exception:
+        # A failed adapter must never emit a success verdict, nor leak arbitrary
+        # exception details into the agent context. Do not swallow interrupts.
         return _hook_notice("verification unavailable; inspect the local configuration and run prove manually.", active)
 
 
@@ -337,8 +371,10 @@ def _execution_args(parser, seconds):
 
 
 def add_parsers(sub, seconds):
-    p = sub.add_parser("guardian", help="preview a pinned, opt-in Stop-hook configuration")
+    p = sub.add_parser("guardian", help="preview or explicitly install a pinned project Stop hook")
     p.add_argument("--repo", default=".")
+    p.add_argument("--install", action="store_true", help="create a new settings file only; never overwrite")
+    p.add_argument("--target", choices=("claude", "codex"), help="required for --install")
     p = sub.add_parser("guardian-hook", help="read a Claude/Codex Stop event on stdin")
     p.add_argument("--contract", required=True)
     p = sub.add_parser("verify-patch", help="verify a reviewed patch against its exact base privately")
@@ -363,7 +399,10 @@ def add_parsers(sub, seconds):
 def run(args):
     from .workflow import _redact
     if args.action == "guardian":
-        data, code = guardian_preview(args.repo), 0
+        if args.install and not args.target:
+            raise UsageError("Guardian installation requires --target claude or --target codex")
+        data = guardian_install(args.repo, args.target) if args.install else guardian_preview(args.repo)
+        code = 0
     elif args.action == "guardian-hook":
         try:
             raw = sys.stdin.read(EVENT_LIMIT + 1)

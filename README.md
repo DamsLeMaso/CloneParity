@@ -69,6 +69,19 @@ cloneparity gui                 # optional read-only desktop interface
 
 [Product roadmap](docs/ROADMAP.md) · [Guided workflows and setup verification](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/WORKFLOWS.md). Review detected commands before executing. The new workflows are CLI-first.
 
+## Advanced workflows (experimental, unreleased)
+
+- `cloneparity guardian`: preview a reviewed Stop hook for Claude Code or Codex.
+  Use `--install --target claude` or `--install --target codex` to create a
+  new project-local settings file, never overwrite one.
+- `cloneparity verify-patch`: test a reviewed patch against its exact base.
+- `cloneparity repair-missing`: produce a verified patch for explicitly selected missing files.
+- `cloneparity battle`: compare two working snapshots against one test contract.
+
+See [advanced workflows](docs/ADVANCED.md) for the approval steps, limits and
+offline validation. No model quota is required for these local CLI commands;
+real-client Stop-hook behavior is not yet validated.
+
 ## What it finds
 
 | Local state | Example | Suggested fix |

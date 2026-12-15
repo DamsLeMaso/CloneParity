@@ -82,6 +82,84 @@ class AdvancedTests(unittest.TestCase):
             self.assertIn("not verified", result["systemMessage"])
             run.assert_not_called()
 
+    def test_guardian_install_is_explicit_idempotent_and_preserves_settings(self):
+        self.config()
+        args = ("guardian", "--repo", str(self.root))
+        code, data, err = self.invoke(*args, "--install")
+        self.assertEqual(code, 4)
+        self.assertFalse((self.root / ".codex").exists())
+        code, data, err = self.invoke(*args, "--install", "--target", "codex")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(data["installation"]["status"], "created")
+        self.assertFalse(data["installation"]["runtime_trust_granted"])
+        path = self.root / ".codex/hooks.json"
+        original = path.read_bytes()
+        code, data, err = self.invoke(*args, "--install", "--target", "codex")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(data["installation"]["status"], "already_present")
+        self.assertEqual(path.read_bytes(), original)
+        self.config(1)
+        code, data, err = self.invoke(*args, "--install", "--target", "codex")
+        self.assertEqual(code, 4)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse((self.root / ".claude").exists())
+
+    def test_guardian_install_refuses_linked_directory(self):
+        self.config()
+        outside = self.root.parent / "outside"
+        outside.mkdir()
+        try:
+            (self.root / ".claude").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest("directory symlinks unavailable")
+        code, _, _ = self.invoke("guardian", "--repo", str(self.root),
+                                 "--install", "--target", "claude")
+        self.assertEqual(code, 4)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_guardian_refuses_invalid_project_and_unavailable_proof(self):
+        self.config()
+        digest = guardian_preview(self.root)["contract_sha256"]
+        with patch("cloneparity.advanced.prove") as run:
+            for cwd in (".", "", str(self.root.parent)):
+                event = dict(self.event(), cwd=cwd)
+                self.assertEqual(guardian_event(event, digest, self.root)["decision"], "block")
+            run.assert_not_called()
+        for result in (
+                ({"snapshot_status": "passed", "source_unchanged": True, "cleanup_ok": False}, 0),
+                ({"snapshot_status": "passed", "source_unchanged": False, "cleanup_ok": True}, 0)):
+            with patch("cloneparity.advanced.prove", return_value=result):
+                self.assertEqual(guardian_event(self.event(), digest, self.root)["decision"], "block")
+        with patch("cloneparity.advanced.prove", side_effect=RuntimeError("private error")):
+            response = guardian_event(self.event(), digest, self.root)
+            self.assertEqual(response["decision"], "block")
+            self.assertNotIn("private error", str(response))
+
+    def test_guardian_contract_changes_during_proof(self):
+        self.config()
+        digest = guardian_preview(self.root)["contract_sha256"]
+        def change(*args):
+            self.config(1)
+            return {"snapshot_status": "passed", "source_unchanged": True,
+                    "cleanup_ok": True, "snapshot_sha256": "0" * 64}, 0
+        with patch("cloneparity.advanced.prove", side_effect=change):
+            self.assertEqual(guardian_event(self.event(), digest, self.root)["decision"], "block")
+
+    def test_guardian_stdio_real_process_without_agent(self):
+        import os
+        self.config(1)
+        digest = guardian_preview(self.root)["contract_sha256"]
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+        argv = [sys.executable, "-m", "cloneparity", "guardian-hook", "--contract", digest]
+        for event, expected in ((self.event(), "block"), (self.event(True), None), ("{", None)):
+            raw = event if isinstance(event, str) else json.dumps(event)
+            proc = subprocess.run(argv, cwd=self.root, env=env, input=raw,
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            response = json.loads(proc.stdout)
+            self.assertEqual(response.get("decision"), expected)
+            self.assertNotIn("configured test passed", str(response))
+
     def test_patch_plan_stale_and_verified_without_source_changes(self):
         source_file = self.root / "probe.py"
         source_file.write_text("raise SystemExit(0)\n", encoding="utf-8")
@@ -142,6 +220,40 @@ class AdvancedTests(unittest.TestCase):
             code, _, _ = self.invoke("repair-missing", "--repo", str(self.root),
                                      "--base", self.head, "--path", name, "--plan")
             self.assertEqual(code, 4)
+
+    def test_repair_stale_selection_never_writes_output(self):
+        (self.root / "missing.txt").write_text("first", encoding="utf-8")
+        target = self.root.parent / "repair.patch"
+        args = ("repair-missing", "--repo", str(self.root), "--base", self.head,
+                "--path", "missing.txt")
+        code, data, err = self.invoke(*args, "--plan")
+        self.assertEqual(code, 0, err)
+        (self.root / "missing.txt").write_text("changed", encoding="utf-8")
+        with patch("cloneparity.advanced._private_seed") as seed:
+            code, result, err = self.invoke(*args, "--expect-selection", data["selection_sha256"],
+                                            "--output", str(target), "--", sys.executable, "probe.py")
+            self.assertEqual(code, 2, err)
+            self.assertEqual(result["status"], "stale_selection")
+            seed.assert_not_called()
+        self.assertFalse(target.exists())
+
+    def test_battle_different_base_refused_and_setup_not_a_win(self):
+        right = self.root.parent / "right"
+        self.git("worktree", "add", "--detach", str(right), self.head)
+        self.addCleanup(lambda: self.git("worktree", "remove", "--force", str(right)))
+        args = ("battle", "--left", str(self.root), "--right", str(right),
+                "--repeat", "1")
+        (self.root / "probe.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+        code, data, err = self.invoke(*args, "--setup", "exit 1", "--",
+                                      sys.executable, "probe.py")
+        self.assertEqual(code, 2, err)
+        self.assertEqual(data["status"], "inconclusive")
+        self.assertIsNone(data["winner"])
+        subprocess.check_call(["git", "-c", "user.name=Fixture", "-c",
+                               "user.email=fixture@example.invalid", "commit",
+                               "--allow-empty", "-qm", "different base"], cwd=right)
+        code, _, err = self.invoke(*args, "--plan")
+        self.assertEqual(code, 4)
 
     def test_battle_same_base_and_no_false_winner(self):
         right = self.root.parent / "right"
