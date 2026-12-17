@@ -105,7 +105,12 @@ source bytes, host/runtime identity, process environment values (keyed
 digest only) and external manifest bytes participate in invalidation.
 The key, manifest and environment identity are checked again before reuse
 or storage. A receipt is never generated for partial, failed or inconclusive
-runs. Unauthenticated or foreign cache files are preserved, not replaced;
+runs. A fresh attempt with the same cache and identity invalidates the
+old pass before execution, even if the run later fails or is interrupted.
+Use one serialized caller per private cache directory; concurrent writers,
+untracked runs without the cache options and rollback of the host clock
+or cache files are outside this trust contract.
+Unauthenticated or foreign cache files are preserved, not replaced;
 delete the one receipt manually to clear it.
 
 This is authentication against accidental corruption and parties who do

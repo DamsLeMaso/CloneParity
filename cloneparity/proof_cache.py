@@ -92,6 +92,23 @@ def lookup(directory, key, expected, ttl, now=None):
         return "unavailable", None
 
 
+def invalidate(directory, key, expected):
+    """Remove an authenticated matching receipt before a fresh attempt."""
+    path = Path(directory) / FILENAME
+    try:
+        data = _envelope(path)
+        body = data["body"]
+        if (isinstance(body, dict) and body.get("identity") == expected
+                and isinstance(data["mac"], str)
+                and hmac.compare_digest(mac(key, body), data["mac"])):
+            path.unlink()
+        return True
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError):
+        return False
+
+
 def store(directory, key, expected, ttl, now=None):
     """Store only after caller verified a fresh full pass and stable inputs."""
     now = int(time.time()) if now is None else now

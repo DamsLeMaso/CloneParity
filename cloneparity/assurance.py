@@ -159,10 +159,17 @@ def assure(args):
                     or _cache_inputs(args, root, identity) != cache):
                 data["acceptance"] = "stale_evidence"
                 return data, 2
-            data["source_unchanged"] = True
-            data["acceptance"] = "cached_full_pass"
-            data["proof_cache"]["reused"] = True
-            return data, 0
+            if proof_cache.lookup(directory, key, fingerprint, args.cache_ttl) == ("hit", created):
+                data["source_unchanged"] = True
+                data["acceptance"] = "cached_full_pass"
+                data["proof_cache"]["reused"] = True
+                return data, 0
+        # A fresh attempt must not leave an old pass for the same identity
+        # available if the new execution fails or is interrupted.
+        invalidated = proof_cache.invalidate(directory, key, fingerprint)
+        if not invalidated and cache_status == "hit":
+            raise UsageError("cannot invalidate prior matching proof before fresh execution")
+        data["proof_cache"]["prior_invalidated"] = invalidated
     for command in commands:
         if _load(root, args.policy)[1] != policy_hash:
             data["acceptance"] = "stale_policy"

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from cloneparity.proof_cache import FILENAME, identity, lookup, store, _regular
+from cloneparity.proof_cache import FILENAME, identity, lookup, store, _regular, invalidate
 
 
 class ProofCacheTests(unittest.TestCase):
@@ -38,6 +38,15 @@ class ProofCacheTests(unittest.TestCase):
             path.write_text('foreign user file')
             self.assertFalse(store(d, key, 'b', 60, now=101))
             self.assertEqual(path.read_text(), 'foreign user file')
+
+    def test_fresh_attempt_invalidates_matching_receipt(self):
+        key = bytes(range(32))
+        with tempfile.TemporaryDirectory() as d:
+            self.assertTrue(store(d, key, 'a', 60, now=100))
+            self.assertTrue(invalidate(d, key, 'b'))
+            self.assertEqual(lookup(d, key, 'a', 60, now=101)[0], 'hit')
+            self.assertTrue(invalidate(d, key, 'a'))
+            self.assertEqual(lookup(d, key, 'a', 60, now=101)[0], 'miss')
 
     def test_identity_binds_environment_manifest_and_policy(self):
         key = bytes(range(32))

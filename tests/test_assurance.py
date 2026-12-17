@@ -209,6 +209,17 @@ class AssuranceTests(unittest.TestCase):
             self.assertEqual(reused["acceptance"], "cached_full_pass")
             self.assertFalse(reused["executed"])
             run.assert_not_called()
+        with patch("cloneparity.assurance.prove", return_value=({
+                "snapshot_sha256": plan["snapshot_sha256"], "snapshot_status": "failed",
+                "cleanup_ok": True, "source_unchanged": True, "candidate_runs": [{
+                    "status": "failed", "exit_code": 1, "duration_seconds": 0.1}]}, 1)):
+            code, failed, err = self.invoke("assure", *args, *pin, *opts)
+            self.assertEqual(code, 1, err)
+            self.assertEqual(failed["acceptance"], "failed")
+        code, retried, err = self.invoke("assure", *args, *pin, *opts, "--reuse-proof")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(retried["executed"])
+        self.assertEqual(retried["proof_cache"]["status"], "miss")
         manifest.write_text("different environment", encoding="utf-8")
         code, fresh, err = self.invoke("assure", *args, *pin, *opts, "--reuse-proof")
         self.assertEqual(code, 0, err)
