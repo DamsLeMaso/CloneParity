@@ -142,3 +142,23 @@ controller, executable and runner. No independent penetration testing is
 claimed. Never expose signing keys or write credentials to the candidate.
 The OCI CI job uses a controlled fixture and tests actual restrictions
 and cleanup. Mocked daemon tests do not establish kernel isolation.
+
+## Scale measurement and complete-chain acceptance
+
+The reproducible `benchmarks/commit_gate_scale.py` benchmark creates a real
+bare Git repository with a generated tree of up to one million tracked
+paths and verifies every returned changed path against known ground truth.
+Run `python benchmarks/commit_gate_scale.py --files 1000000 --runs 5`.
+Local Linux / Python 3.13.5 / Git 2.47.3 results (five measured runs per
+case, one excluded warmup): median 9.714 ms for one changed file, 8.852 ms
+for 100, and 15.932 ms for 1,000. These measure **committed delta extraction
+only**, not working tree capture, checkout, dependency analysis or builds.
+Generated files share two tiny blobs; this is not a real enterprise workload.
+The benchmark executes no project tests.
+
+The dedicated Docker CI fixture now additionally exercises the complete
+commit-gate CLI through an actual successful isolated command, signs and
+verifies its actual report, then checks a failing committed candidate and a
+blocked committed evaluator modification. The package smoke test includes the
+enterprise CLI and modules. This is a controlled end-to-end fixture, not a
+production security certification.
