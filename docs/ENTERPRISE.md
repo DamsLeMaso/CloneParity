@@ -30,8 +30,11 @@ contains exact commit and policy identities and compact result counts.
 Build/dependency inputs and policy global inputs also require independent
 review, not just files explicitly marked protected. Legitimate protected
 edits need a newly approved base/policy; the gate does not approve changes
-itself. Git delta output is bounded; local Git preparation is not a hard
-deadline and should be covered by the CI runner timeout.
+itself. Git delta output is bounded at 8 MiB, and each delta Git subprocess
+has a 30-second read/wait deadline. Timeout and oversize output are
+inconclusive. Other Git preparation and OS-level cleanup still require
+an outer CI runner timeout. Diff settings cannot suppress a removed
+gitlink or turn a protected rename into an unreported deletion.
 
 ## Trust boundary
 
@@ -162,3 +165,9 @@ verifies its actual report, then checks a failing committed candidate and a
 blocked committed evaluator modification. The package smoke test includes the
 enterprise CLI and modules. This is a controlled end-to-end fixture, not a
 production security certification.
+
+After the bounded-reader and explicit diff-option fix, the same generated
+million-path benchmark was rerun on Linux: 10.847 / 10.658 / 20.643 ms
+median for 1 / 100 / 1000 changes, respectively (five measurements per case,
+one warmup excluded). All 18 comparisons matched the expected paths.
+This is a robustness trade-off, not a claimed performance improvement.

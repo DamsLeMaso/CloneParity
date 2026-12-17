@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import os
+import queue
 import re
+import signal
 import subprocess
+import threading
+import time
 
 MAX_DELTA_BYTES = 8 * 1024 * 1024
 MAX_CHANGES = 10000
@@ -46,21 +50,68 @@ def parse_delta(raw):
     return sorted(result)
 
 
+def _capture_bounded(command, root, env, timeout=30, limit=MAX_DELTA_BYTES):
+    """Bound the output and the read/wait time, even when Git emits no bytes.
+
+    This is for trusted local Git commands, not arbitrary candidate code.
+    A separate CI runner timeout remains necessary for host failures.
+    """
+    deadline = time.monotonic() + timeout
+    proc = subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            start_new_session=(os.name != "nt"))
+    results = queue.Queue(maxsize=1)
+
+    def reader():
+        try:
+            with proc.stdout as stream:
+                raw = stream.read(limit + 1)
+            results.put((raw, None))
+        except (OSError, ValueError) as exc:
+            results.put((None, exc))
+
+    worker = threading.Thread(target=reader, daemon=True)
+    worker.start()
+    complete = False
+    try:
+        try:
+            raw, error = results.get(timeout=max(0, deadline - time.monotonic()))
+        except queue.Empty as exc:
+            raise DeltaError("Git output read timed out") from exc
+        if error is not None:
+            raise DeltaError("Git output unavailable") from error
+        if len(raw) > limit:
+            raise DeltaError("Git output exceeds byte budget")
+        try:
+            code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired as exc:
+            raise DeltaError("Git process timed out") from exc
+        complete = True
+        return code, raw
+    finally:
+        if not complete:
+            # POSIX also closes pipes inherited by descendants in the session.
+            if os.name != "nt":
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        # Never block the caller on an escaped descendant retaining the pipe.
+        worker.join(timeout=1)
+
+
 def _run(root, env, args, check=True):
     env = dict(env, GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
                GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
-    # Read a bounded output stream rather than allocating unbounded diff output.
-    with subprocess.Popen(["git", *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
-        try:
-            raw = proc.stdout.read(MAX_DELTA_BYTES + 1)
-            if len(raw) > MAX_DELTA_BYTES:
-                raise DeltaError("Git output exceeds byte budget")
-            code = proc.wait(timeout=30)
-        except BaseException:
-            proc.kill()
-            proc.wait()
-            raise
+    code, raw = _capture_bounded(["git", *args], root, env)
     if check and code:
         raise DeltaError("Git could not establish the requested commit evidence")
     return code, raw
@@ -88,5 +139,6 @@ def committed_delta(root, env, base, candidate):
     if rc:
         raise DeltaError("approved base is not a proven ancestor; fetch complete history or rebase")
     _, raw = _run(root, env, ["diff", "--raw", "--no-abbrev", "--no-renames",
-                             "--no-ext-diff", "--no-textconv", "-z", base, candidate, "--"])
+                             "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                             "--no-relative", "--no-color", "-z", base, candidate, "--"])
     return parse_delta(raw)
