@@ -42,7 +42,8 @@ def main():
             subprocess.check_call([str(python), "-c",
                                    "import cloneparity.advanced, cloneparity.proof, cloneparity.assurance, "
                                    "cloneparity.proof_cache, cloneparity.infer_workflow, cloneparity.harness_audit, "
-                                   "cloneparity.commit_gate, cloneparity.attestation, cloneparity.oci_executor"],
+                                   "cloneparity.commit_gate, cloneparity.attestation, cloneparity.oci_executor, "
+                                   "cloneparity.ci_policy"],
                                   cwd=work, env=env)
             print("PASS:", artifact.name, actual, flush=True)
 

@@ -1,5 +1,8 @@
 # Enterprise pilot: committed-change gate
 
+For centrally reviewed templates and CI deployment examples, see
+[Enterprise CI integration](ENTERPRISE-CI.md).
+
 An agent's local report is not an independent authorization to merge.
 Run this pilot from a separate, trusted CI workflow with a pinned
 CloneParity distribution, an independently managed policy, and a disposable

@@ -62,6 +62,7 @@ class LiveOCITests(unittest.TestCase):
     def test_committed_candidate_to_signed_evidence(self):
         from cloneparity import __version__
         from cloneparity.attestation import canonical, key_id, pins, sign, verify
+        from cloneparity.ci_policy import bind
         docker = shutil.which('docker')
         openssl = shutil.which('openssl')
         self.assertIsNotNone(docker)
@@ -84,8 +85,9 @@ class LiveOCITests(unittest.TestCase):
             git('commit', '-qm', 'approved failing baseline')
             base = git('rev-parse', 'HEAD')
             policy = parent/'policy.json'
-            policy.write_text(json.dumps(dict(schema=1, base=base, full=['python', 'probe.py'],
-                                              components={}, protected=['probe.py'], executor=config)))
+            template = json.dumps(dict(schema=1, full=['python', 'probe.py'],
+                                       components={}, protected=['probe.py'], executor=config)).encode()
+            policy.write_bytes(bind(template, hashlib.sha256(template).hexdigest(), base))
             policy_pin = hashlib.sha256(policy.read_bytes()).hexdigest()
             (root/'app.txt').write_text('good')
             git('add', 'app.txt')
