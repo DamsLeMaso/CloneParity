@@ -117,6 +117,8 @@ def _cache_inputs(args, root, evidence_identity):
 
 def assure(args):
     root, snapshot, policy, policy_hash, impact = inspect_policy(args.repo, args.policy)
+    if "executor" in policy:
+        raise UsageError("executor policies require commit-gate; assure must not run them on the host")
     scope = "affected" if args.affected and impact["scope"] == "affected" else "full"
     commands = impact["commands"] if scope == "affected" else [policy["full"]]
     identity = digest([__version__, snapshot.fingerprint, policy_hash, scope, commands,
@@ -329,7 +331,11 @@ def run(args):
     report = _external(root, args.report) if args.report else None
     if report is not None and (os.path.lexists(report) or not report.parent.is_dir()):
         raise UsageError("report must be a new file in an existing external directory")
-    data, code = assure(args) if args.action == "assure" else _experiment(args)
+    if args.action == "commit-gate":
+        from .commit_gate import evaluate
+        data, code = evaluate(args)
+    else:
+        data, code = assure(args) if args.action == "assure" else _experiment(args)
     data = _redact(data)
     if report is not None:
         if _external(root, report) != report:

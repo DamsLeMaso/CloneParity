@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "full": [
+    "/opt/evaluator/check"
+  ],
+  "components": {},
+  "protected": [
+    "qa/"
+  ],
+  "global_inputs": [
+    "build/"
+  ],
+  "executor": {
+    "kind": "docker-linux",
+    "image": "registry.example/ci/evaluator@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "docker_path": "/usr/bin/docker",
+    "memory_mib": 2048,
+    "work_mib": 512,
+    "cpus": 2,
+    "pids": 128
+  }
+}
