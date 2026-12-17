@@ -156,6 +156,21 @@ TOOLS.append({
     }, "required": ["repo", "argv"], "additionalProperties": False},
     "annotations": _RUNS_COMMANDS,
 })
+TOOLS.append({
+    "name": "cloneparity_coverage_plan",
+    "title": "Prioritize tests from reviewed baseline coverage",
+    "description": ("Read pinned external pytest coverage and test inventory, compare exact committed "
+                    "candidate against independently reviewed policy base, and return a bounded list "
+                    "of priority test IDs and uncertainty reasons. No execution or acceptance. Full "
+                    "validation remains required; never omit tests based on this plan."),
+    "inputSchema": {"type": "object", "properties": {
+        **{name: {"type": "string"} for name in
+           ("repo", "candidate", "policy", "expect_policy", "coverage", "manifest", "expect_manifest")},
+        "max_tests": {"type": "integer", "minimum": 1, "maximum": 512, "default": 128}
+    }, "required": ["repo", "candidate", "policy", "expect_policy", "coverage", "manifest", "expect_manifest"],
+        "additionalProperties": False},
+    "annotations": {"readOnlyHint": True, "openWorldHint": False}
+})
 _TOOL_NAMES = {t["name"] for t in TOOLS}
 
 
@@ -213,6 +228,20 @@ def call_tool(name: str, args: dict, log=None, cancel=None) -> dict:
     repo = args.get("repo")
     if not isinstance(repo, str) or not repo:
         raise InvalidParams("'repo' is required")
+    if name == "cloneparity_coverage_plan":
+        from types import SimpleNamespace
+        from .test_impact import inspect
+        fields = ("repo", "candidate", "policy", "expect_policy", "coverage", "manifest", "expect_manifest")
+        if args.keys() - set(fields) - {"max_tests"}:
+            raise InvalidParams("unknown coverage plan argument")
+        values = {key: _get(args, key, str) for key in fields}
+        if not all(values.values()):
+            raise InvalidParams("all reviewed coverage inputs are required")
+        data = inspect(SimpleNamespace(**values, max_tests=_get(args, "max_tests", int, 128)), cancel=cancel)
+        # Keep the prose compact; structured content retains exact bounded IDs.
+        return {"content": [{"type": "text", "text": "Observed tests: " + str(data["observed_test_count"]) +
+                 "; full validation required. See structuredContent for priority IDs and limitations."}],
+                "structuredContent": data, "isError": False}
     if name == "cloneparity_prove":
         from .mcp_proof import call_proof
         return call_proof(repo, args, log, cancel)

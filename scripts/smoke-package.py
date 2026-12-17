@@ -36,7 +36,7 @@ def main():
             if actual != "cloneparity " + expected:
                 raise RuntimeError("installed version mismatch: " + actual)
             for name in ("prove", "guardian", "verify-patch", "repair-missing", "battle",
-                         "assure", "hunt", "perf", "infer", "mcp", "commit-gate"):
+                         "assure", "hunt", "perf", "infer", "mcp", "commit-gate", "coverage-plan"):
                 subprocess.check_call([str(cli), name, "--help"], cwd=work, env=env,
                                       stdout=subprocess.DEVNULL)
             subprocess.check_call([str(python), "-c",

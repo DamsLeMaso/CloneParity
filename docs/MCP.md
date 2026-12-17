@@ -211,3 +211,13 @@ The response contains compact evidence and timings, without output tails.
 Cancellation propagates to the existing process-tree runner during tests;
 Git preparation and snapshot scanning remain cooperative boundaries, not
 hard-cancelled subprocesses. No operating-system isolation is claimed.
+
+## Observed test impact
+
+`cloneparity_coverage_plan` accepts a local repository, exact candidate
+commit, reviewed external policy and its hash, external coverage report
+and pinned baseline inventory. The structured response contains at most
+128 priority test IDs by default (maximum 512), counts and uncertainty
+reasons; it deliberately does not duplicate that list in prose. No command
+runs and no acceptance is established. See [coverage impact](COVERAGE-IMPACT.md).
+Cancellation is cooperative before and after the bounded planning call.
