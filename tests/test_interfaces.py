@@ -125,7 +125,7 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(len(replies), 7)  # no reply to the notification
         self.assertEqual(by_id[1]["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual({t["name"] for t in by_id[2]["result"]["tools"]},
-                         {"cloneparity_check", "cloneparity_list", "cloneparity_verify", "cloneparity_assurance_plan", "cloneparity_infer", "cloneparity_prove"})
+                         {"cloneparity_check", "cloneparity_list", "cloneparity_verify", "cloneparity_assurance_plan", "cloneparity_infer", "cloneparity_prove", "cloneparity_coverage_plan"})
         self.assertTrue(stdout.getvalue().isascii())
         self.assertIn("ignored: local", by_id[3]["result"]["content"][0]["text"])
         check = by_id[4]["result"]

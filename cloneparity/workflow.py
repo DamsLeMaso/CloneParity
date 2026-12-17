@@ -544,11 +544,16 @@ def add_parsers(sub, seconds):
     add_infer_parser(sub)
     from .commit_gate import add_parser as add_commit_gate_parser
     add_commit_gate_parser(sub, seconds)
+    from .test_impact import add_parser as add_coverage_parser
+    add_coverage_parser(sub)
     p = sub.add_parser("gui", help="open an optional local graphical preflight and comparison")
     p.add_argument("--repo", default=".")
 
 
 def run(args):
+    if args.action == "coverage-plan":
+        from .test_impact import run as run_coverage
+        return run_coverage(args)
     if args.action == "commit-gate":
         from .assurance import run as run_assurance
         return run_assurance(args)

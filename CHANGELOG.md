@@ -4,6 +4,8 @@
 
 - Extended advisory Python harness review with new tautologies, identical operands, swallowed exceptions, broad exception checks, mock overrides and unreachable direct checks; exact committed-blob audit on protected gate refusals.
 
+- Experimental coverage-plan: pinned baseline pytest contexts, bounded test prioritization for early feedback, and a reproducible controlled NetworkX benchmark. Full acceptance remains mandatory.
+
 - Opt-in authenticated local full-test receipt cache with explicit reuse, expiry and environment/policy/snapshot invalidation. Cached results are distinct from fresh passes; trust in external inputs and key is required.
 
 - Incremental Python syntax-fact reuse on graph misses, with fresh resolution, bounded storage and randomized differential tests.
