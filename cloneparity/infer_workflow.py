@@ -72,7 +72,7 @@ def infer(repo, language, source_roots=None, include_graph=False, cancel=None):
         direct, unknown, ambiguous = changed & files.keys(), changed - files.keys(), []
     else:
         graph = dotnet_graph(files)
-        direct, unknown, ambiguous = owners(files, changed - deleted)
+        direct, unknown, ambiguous = owners(files, changed - deleted, graph.linked_inputs)
         unknown = set(unknown) | deleted
     data = describe(graph, direct, unknown, ambiguous, include_graph)
     if language == "python":
@@ -80,6 +80,9 @@ def infer(repo, language, source_roots=None, include_graph=False, cancel=None):
             p for p in data["affected"] if PurePosixPath(p).name.startswith("test_")
             or p.endswith("_test.py") or any(part in {"test", "tests"} for part in PurePosixPath(p).parts[:-1])]
     else:
+        data["linked_input_count"] = sum(map(len, graph.linked_inputs.values()))
+        if include_graph:
+            data["linked_inputs"] = {p: sorted(v) for p, v in graph.linked_inputs.items()}
         data["changed_shared_build_inputs"] = sorted(p for p in changed
             if p.lower().endswith((".props", ".targets", ".sln", ".slnx"))
             or PurePosixPath(p).name.lower() in {"global.json", "nuget.config", "packages.lock.json"})

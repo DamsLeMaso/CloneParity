@@ -108,13 +108,19 @@ default Python import roots are "." and "src"; specify the actual import
 roots for a nonstandard layout. Python test paths are conventional naming
 hints, not test-discovery results.
 
-The .NET adapter extracts literal ProjectReference paths in C#, F# and VB
-project files, including backslashes and conditional references as a union.
-Ownership is inferred by project-directory ancestry; overlapping projects
-are reported. Conditions, imports, custom targets, nonliteral references,
-missing references and shared build files require review. This is not an
-evaluated MSBuild graph: linked Compile items, generated code and external
-props/targets may introduce other edges. No test command is inferred.
+The .NET adapter extracts literal and simple wildcard ProjectReference
+paths in C#, F# and VB project files, including backslashes and conditional
+references as a union. It also recognizes explicit cross-directory Compile,
+Content, None, EmbeddedResource, AdditionalFiles and Analyzer inputs. For
+wildcard file inputs, the literal directory prefix is conservatively included
+without evaluating exclusions. Overlapping owners are reported. This covers
+patterns found in Dapper's traversal and StrongName project files.
+Conditions, imports, custom targets, nonliteral references, missing
+references and shared build files require review. This is not an evaluated
+MSBuild graph: generated code and external props/targets may introduce
+other edges. No test command is inferred. Glob expansion and linked inputs
+have separate hard count limits (2 million candidate checks and 20,000
+ownership hints).
 
 Both adapters compute reverse transitive reachability, report missing paths
 and keep full validation mandatory, even if no issues are found. Limits:
@@ -130,6 +136,18 @@ References: [Pants inference limitations](https://www.pantsbuild.org/stable/docs
 [MSBuild static graph](https://github.com/dotnet/msbuild/blob/main/documentation/specs/static-graph.md).
 Future coverage/evaluated-build adapters should supplement, not overclaim,
 this static evidence.
+
+## Initial public-code measurement
+
+On Linux/Python 3.13, the 18 Python modules of Requests 2.32.5 were read from
+its installed distribution and every Git blob hash matched the upstream
+`v2.32.5` tree. Graph construction found 72 edges and two dynamic-import
+warnings. A hypothetical change to models.py affected all 18 modules
+through package initialization/import dependencies: no test-saving claim.
+Median parser time 31.418 ms across 20 measured runs after one warmup
+(28.217–81.059 ms range). This excludes file I/O, Git and test execution.
+The earlier static parser and the current parser share identical Python
+inference logic. See [Requests](https://github.com/psf/requests/tree/v2.32.5).
 
 ## Next acceptance gates
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import fnmatch
 import posixpath
 import re
 import xml.etree.ElementTree as ET
@@ -13,10 +14,12 @@ MAX_BYTES = 64 * 1024 * 1024
 MAX_FILE_BYTES = 1024 * 1024
 MAX_ISSUES = 100
 MAX_EDGES = 500000
+MAX_GLOB_CHECKS = 2000000
+MAX_LINKED_INPUTS = 20000
 
 
 def _below(path, root):
-    return root == '.' or path.startswith(root + '/')
+    return root == '.' or path == root or path.startswith(root + '/')
 
 
 def _module(path, root):
@@ -35,6 +38,7 @@ class Graph:
         self.issues = []
         self.issue_count = 0
         self.edge_count = 0
+        self.linked_inputs = defaultdict(set)
 
     def issue(self, path, reason):
         self.issue_count += 1
@@ -127,9 +131,41 @@ def python_graph(files, roots):
     return graph
 
 
+def _msbuild_path(project, include):
+    if (not include or len(include) > 1024 or any(c in include for c in '$@%:;[]')
+            or include.startswith(('/', '\\'))):
+        return None
+    parts = include.replace('\\', '/').split('/')
+    wildcard = False
+    for part in parts:
+        if part == '..' and wildcard:
+            return None
+        wildcard |= '*' in part or '?' in part
+    target = posixpath.normpath(posixpath.join(posixpath.dirname(project), '/'.join(parts)))
+    return None if target == '..' or target.startswith('../') else target
+
+
+def _glob_match(path, pattern):
+    """Segment-wise union for simple MSBuild globs; ** includes zero directories."""
+    parts = path.casefold().split('/')
+    states = {0}
+    for token in pattern.casefold().split('/'):
+        if not states:
+            return False
+        if token == '**':
+            states = set(range(min(states), len(parts) + 1))
+        else:
+            states = {i + 1 for i in states if i < len(parts) and fnmatch.fnmatchcase(parts[i], token)}
+    return len(parts) in states
+
+
 def dotnet_graph(files):
-    """Extract literal ProjectReference edges; union conditional edges, never evaluate MSBuild."""
+    """Extract static ProjectReference edges and external file ownership hints."""
     graph = Graph(files)
+    folded = defaultdict(list)
+    for path in files:
+        folded[path.casefold()].append(path)
+    checks = linked = 0
     for path, raw in sorted(files.items()):
         # ElementTree does not need DTDs or entities for project manifests.
         if b'\x00' in raw or re.search(br'<!\s*(?:DOCTYPE|ENTITY)', raw, re.I):
@@ -149,31 +185,66 @@ def dotnet_graph(files):
                 graph.issue(path, 'conditional MSBuild evaluation not performed')
             if tag in {'Import', 'ImportGroup', 'Choose', 'Target', 'UsingTask'}:
                 graph.issue(path, 'MSBuild evaluation required: ' + tag)
-            if tag != 'ProjectReference':
-                continue
-            include = node.get('Include')
-            if not include or any(c in include for c in '$@%*?;:') or include.startswith(('/', '\\')):
-                graph.issue(path, 'nonliteral or external ProjectReference')
-                continue
-            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), include.replace('\\', '/')))
-            if target == '..' or target.startswith('../') or target not in files:
-                graph.issue(path, 'unresolved ProjectReference')
-                continue
-            graph.link(path, target)
+            if tag == 'ProjectReference':
+                target = _msbuild_path(path, node.get('Include'))
+                if target is None:
+                    graph.issue(path, 'nonliteral or external ProjectReference')
+                    continue
+                if '*' in target or '?' in target:
+                    checks += len(files)
+                    if checks > MAX_GLOB_CHECKS:
+                        raise ValueError('project-reference glob budget exceeded')
+                    matches = [p for p in files if _glob_match(p, target)]
+                    graph.issue(path, 'static ProjectReference glob; evaluation not performed')
+                else:
+                    matches = folded.get(target.casefold(), [])
+                    if matches and matches != [target]:
+                        graph.issue(path, 'case-ambiguous ProjectReference')
+                if not matches:
+                    graph.issue(path, 'unresolved ProjectReference')
+                for match in matches:
+                    graph.link(path, match)
+            elif tag in {'Compile', 'Content', 'None', 'EmbeddedResource', 'AdditionalFiles', 'Analyzer'}:
+                include = node.get('Include')
+                if not include:
+                    continue
+                target = _msbuild_path(path, include)
+                if target is None:
+                    graph.issue(path, 'nonliteral or external ' + tag + ' input')
+                    continue
+                # Explicit includes outside a project directory can make a
+                # different project own the same source file (e.g. StrongName).
+                # For globs use the literal directory prefix conservatively.
+                parts = target.split('/')
+                first_glob = next((i for i, p in enumerate(parts) if '*' in p or '?' in p), None)
+                hint = (('/'.join(parts[:first_glob]) or '.', True) if first_glob is not None
+                        else (target, False))
+                if not _below(hint[0], str(PurePosixPath(path).parent)):
+                    if hint not in graph.linked_inputs[path]:
+                        linked += 1
+                        if linked > MAX_LINKED_INPUTS:
+                            raise ValueError('linked input budget exceeded')
+                        graph.linked_inputs[path].add(hint)
+                    graph.issue(path, 'cross-directory ' + tag + ' input; conservative ownership')
     return graph
 
 
-def owners(projects, changed):
+def owners(projects, changed, linked_inputs=None):
     result, unknown, ambiguous = set(), [], []
-    by_directory = defaultdict(list)
+    by_directory, by_file = defaultdict(set), defaultdict(set)
     for project in projects:
-        by_directory[str(PurePosixPath(project).parent)].append(project)
+        by_directory[str(PurePosixPath(project).parent).casefold()].add(project)
+    for project, hints in (linked_inputs or {}).items():
+        for path, directory in hints:
+            (by_directory if directory else by_file)[path.casefold()].add(project)
     for path in sorted(changed):
-        matches = [p for parent in PurePosixPath(path).parents for p in by_directory[str(parent)]]
+        matches = set(by_file[path.casefold()])
+        for parent in PurePosixPath(path).parents:
+            matches.update(by_directory[str(parent).casefold()])
         if not matches:
             unknown.append(path)
         else:
-            result.update(matches)  # include nested/overlapping project directories conservatively
+            result.update(matches)
             if len(matches) > 1:
                 ambiguous.append(path)
     return result, unknown, ambiguous

@@ -38,6 +38,21 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual(g.issue_count, 2)
         self.assertEqual(sum(map(len, g.edges.values())), 0)
 
+    def test_dotnet_glob_traversal_and_linked_code(self):
+        files = {'Build.csproj': b'<Project><ProjectReference Include="Core*/*.csproj"/><ProjectReference Include="tests/**/*.csproj"/></Project>',
+                 'Core/Core.csproj': b'<Project/>',
+                 'Core.Strong/Core.Strong.csproj': b'<Project><Compile Include="../Core/**/*.cs"/></Project>',
+                 'tests/T.csproj': b'<Project><ProjectReference Include="../Core/Core.csproj"/></Project>',
+                 'tests/nested/T.csproj': b'<Project/>'}
+        graph = dotnet_graph(files)
+        self.assertEqual(graph.edges['Build.csproj'], set(files) - {'Build.csproj'})
+        direct, unknown, ambiguous = owners(files, ['Core/a.cs'], graph.linked_inputs)
+        self.assertIn('Core.Strong/Core.Strong.csproj', direct)
+        self.assertIn('Core/Core.csproj', direct)
+        self.assertEqual(ambiguous, ['Core/a.cs'])
+        self.assertEqual(unknown, [])
+        self.assertIn('tests/T.csproj', graph.affected(direct))
+
     def test_random_reverse_closure(self):
         rng = random.Random(20261217)
         for _ in range(1000):
