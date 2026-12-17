@@ -51,3 +51,53 @@ attestations, immutable executor inputs, branch/merge-queue integration,
 public benchmark corpus with measured missed failures and cost, operational
 documentation and versioned report schemas. No SLSA certification or
 enterprise adoption is claimed.
+
+## Offline signed attestations (pilot)
+
+An optional adapter wraps a trusted commit-gate full-pass report in an
+in-toto Statement v1 with a **CloneParity-specific predicate**, signed
+using DSSE pre-authentication encoding and Ed25519 via OpenSSL.
+The Python core remains dependency-free; this adapter requires a trusted
+OpenSSL 3.x executable. It supports a single pinned public key, not
+Sigstore keyless identity, a transparency log, KMS or HSM integration.
+
+The controller must transfer its **own authenticated run result** to a
+separate signer. Never sign a JSON file supplied by candidate code or
+give the candidate access to the private key. Schema validation cannot
+establish report origin. The signer trusts its runtime, filesystem,
+clock and report transport. The run ID and subject are independently
+supplied by the controller, not discovered from the report. Freshness
+bounds time since signing, not time since the command actually ran.
+A signature does not establish sandboxing or complete correctness.
+
+Generate an Ed25519 key in the trusted signing environment (example only):
+
+    openssl genpkey -algorithm ED25519 -out private.pem
+    chmod 600 private.pem
+    openssl pkey -in private.pem -pubout -out public.pem
+    openssl pkey -pubin -in public.pem -outform DER | openssl dgst -sha256
+
+Keep the private key outside the candidate runner; use the hexadecimal
+SHA-256 of the public DER key as the independently distributed key ID.
+The module uses an unencrypted PEM key in a private temporary directory,
+removing it on completion; use only a trusted signer host and its
+filesystem permissions. It does not promise secure erasure.
+
+Sign with:
+
+    python -m cloneparity.attestation sign --input evidence.json --key private.pem --key-id KEY_SHA256 --subject REPOSITORY_ID --base BASE_OID --candidate CANDIDATE_OID --policy POLICY_SHA256 --run-id TRUSTED_RUN_ID --version EXPECTED_VERSION > envelope.json
+
+Verify on another trusted host with the same independently supplied
+identity pins, public.pem instead of private.pem and the verify action:
+
+    python -m cloneparity.attestation verify --input envelope.json --key public.pem --key-id KEY_SHA256 --subject REPOSITORY_ID --base BASE_OID --candidate CANDIDATE_OID --policy POLICY_SHA256 --run-id TRUSTED_RUN_ID --version EXPECTED_VERSION --max-age 3600
+
+A verification failure exits 2. A verified predicate contains the digest
+of the original report, not its contents. Retain the report if audit
+requires checking that digest. Verify all pins from the controller,
+never derive them from the envelope itself. No automatic trust,
+key rotation or revocation distribution is provided.
+
+References: [in-toto Statement](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md),
+[DSSE protocol](https://github.com/secure-systems-lab/dsse/blob/master/protocol.md),
+[OpenSSL pkeyutl](https://docs.openssl.org/3.3/man1/openssl-pkeyutl/).
