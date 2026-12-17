@@ -35,11 +35,13 @@ def main():
             actual = subprocess.check_output([str(cli), "--version"], cwd=work, env=env, text=True).strip()
             if actual != "cloneparity " + expected:
                 raise RuntimeError("installed version mismatch: " + actual)
-            for name in ("prove", "guardian", "verify-patch", "repair-missing", "battle"):
+            for name in ("prove", "guardian", "verify-patch", "repair-missing", "battle",
+                         "assure", "hunt", "perf", "infer", "mcp"):
                 subprocess.check_call([str(cli), name, "--help"], cwd=work, env=env,
                                       stdout=subprocess.DEVNULL)
             subprocess.check_call([str(python), "-c",
-                                   "import cloneparity.advanced, cloneparity.proof"],
+                                   "import cloneparity.advanced, cloneparity.proof, cloneparity.assurance, "
+                                   "cloneparity.proof_cache, cloneparity.infer_workflow, cloneparity.harness_audit"],
                                   cwd=work, env=env)
             print("PASS:", artifact.name, actual, flush=True)
 

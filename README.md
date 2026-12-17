@@ -12,6 +12,15 @@ CloneParity finds the local files, directories and environment variables a comma
 
 ## Install
 
+> **2.0 beta candidate:** this source tree contains the experimental 2.0.0b1
+> release. Until that prerelease is published and validated, the unversioned
+> install below continues to select the stable release. After publication,
+> explicitly opt in with `pip install cloneparity==2.0.0b1` or
+> `uvx --from cloneparity==2.0.0b1 cloneparity --help`.
+> The beta plugin manifest pins the beta package and requires it to exist
+> on PyPI. The public MCP registry listing stays on the stable release.
+> See the [beta checklist](docs/BETA-CHECKLIST.md) for validation limits.
+
 Run from the root of your Git repository with [uv](https://docs.astral.sh/uv/):
 
 ```bash
@@ -82,13 +91,16 @@ See [advanced workflows](docs/ADVANCED.md) for the approval steps, limits and
 offline validation. No model quota is required for these local CLI commands;
 real-client Stop-hook behavior is not yet validated.
 
-## Assurance research preview (unreleased)
+## Assurance research preview (2.0 beta candidate)
 
 `assure` plans affected tests from a reviewed external dependency policy,
 blocks changes to protected harness paths and distinguishes full from partial
 evidence. `hunt` experimentally reduces a failing working snapshot;
 `perf` compares paired command timings. See [assurance design and limitations](docs/ASSURANCE.md).
-No AI API or runtime dependency is needed. None of these commands is a sandbox.
+The optional authenticated proof cache can reuse a recent full pass only
+under an explicitly trusted external environment contract. Default validation
+always runs fresh. No AI API or runtime dependency is needed. None of these
+commands is a sandbox.
 
 Automatic dependency discovery is available as `cloneparity infer --language python`,
 `dotnet`, `typescript` or `rust` (Rust requires Python 3.11+). It is read-only and advisory;

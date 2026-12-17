@@ -1,7 +1,7 @@
 # 2.0 beta candidate checklist
 
-Status: preparation only. No package version, release tag or registry
-publication is changed here. A beta is not a stable release.
+Status: 2.0.0b1 candidate metadata prepared. No release tag or registry
+publication is performed by this branch. A beta is not a stable release.
 
 ## Before publishing
 
@@ -13,8 +13,9 @@ publication is changed here. A beta is not a stable release.
   improvement by replaying the patch, compare two same-base candidates
   with fixed tests, verify source remains unchanged and temporary files removed.
 - [ ] Review docs/ADVANCED.md and existing CLI/MCP compatibility.
-- [ ] Align version metadata in package, plugin and registry manifests and
-  regenerate lockfile. Check prerelease version syntax for each registry.
+- [x] Align Python version 2.0.0b1 with SemVer 2.0.0-beta.1 in the plugin
+  and server manifests, pin the beta plugin runtime and update the
+  dependency-free lockfile. Registry publication is stable-only.
 - [ ] Candidate packaging CI: build and install wheel and sdist into fresh
   environments using scripts/smoke-package.py. No upload or publication.
 - [ ] Review release notes and publish an explicitly prerelease artifact.
@@ -43,3 +44,14 @@ malicious intent. Authenticated receipt reuse is opt-in and only valid
 under a caller-controlled reproducible-environment contract; it is not
 an adversarial security boundary. These limitations are beta scope, not
 claims of completed automatic semantic analysis for every language.
+
+## Release procedure
+
+After the exact combined candidate has passed all required CI jobs and the
+scanner, review the final release notes and merge. Publish GitHub release
+`v2.0.0b1` marked as prerelease, at the validated commit (or identical
+merged tree). The release workflow checks tag/package consistency and
+refuses a prerelease package marked as stable. PyPI receives an opt-in
+prerelease; the stable MCP registry entry is not changed. Confirm the PyPI
+artifact and installation after publishing. No public release is created
+until validation has completed.
