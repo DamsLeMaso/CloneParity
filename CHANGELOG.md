@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Incremental Python syntax-fact reuse on graph misses, with fresh resolution, bounded storage and randomized differential tests.
+- Advisory protected Python harness AST comparison: removed tests/checks, skip markers and trivial assertions. Never overrides protected-path refusal.
+
 - Performance Guard collects platform-specific command CPU and memory counters, with an explicit optional resource gate. POSIX max RSS and Windows job peak committed bytes are not interchangeable.
 
 - MCP working-snapshot proof: reviewed command/snapshot contract, explicit execution, compact receipts and cooperative cancellation. Cleanup failure now invalidates an otherwise passing proof verdict.

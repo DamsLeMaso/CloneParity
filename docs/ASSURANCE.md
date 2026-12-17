@@ -64,6 +64,24 @@ full acceptance. Reports can be saved using --report /outside/new.json;
 executes tests again unless --plan. No persistent proof reuse until
 hermetic inputs or a separately trusted execution boundary exist.
 
+### Protected Python harness audit
+
+When an approved-base policy blocks changes to protected Python files,
+the report includes an advisory AST comparison against the exact Git base:
+removed test definitions, removed/changed assertions, reduced check count,
+new skip/xfail markers, new constant-truthy assertions and empty or
+constant-return test definitions. The same compact counts are included in
+the MCP assurance plan. Formatting and Python assert failure-message
+changes alone do not count as predicate changes. Counts are hints, not a
+determination of intent or semantic equivalence. Aliases, runtime test
+discovery, helper behavior and other languages can evade these heuristics;
+legitimate improvements may also be flagged. Unsupported, stale and
+over-budget inputs are explicitly reported. The audit never overrides the
+protected-file block. It executes no project code and exposes no assertion
+expressions. Limits: 16 Python files, 256 KiB per version, 50,000 AST nodes
+and 1,000 check expressions per file. The base is read using literal Git
+paths and the working bytes must match the captured SHA-256.
+
 ## Regression Hunter
 
     cloneparity hunt --plan
@@ -168,6 +186,10 @@ and [Cargo workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html
 An evaluated compiler/Cargo metadata adapter is a separate future step.
 
 ## Opt-in analysis cache
+
+Python cache misses now also reuse per-file syntax facts where possible:
+see [incremental inference](INCREMENTAL-INFERENCE.md). All edges are
+resolved afresh after edits, additions, removals and source-root changes.
 
     cloneparity infer --language python --cache-dir /outside/existing-cache-directory
 

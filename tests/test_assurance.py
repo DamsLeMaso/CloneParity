@@ -184,6 +184,21 @@ class AssuranceTests(unittest.TestCase):
             self.assertEqual(data["acceptance"], "stale_base")
             run.assert_not_called()
 
+    def test_protected_python_audit_explains_but_never_overrides_block(self):
+        self.write("probe.py", "def test_fixture():\n assert True\n")
+        args = self.assure_args()
+        with patch("cloneparity.assurance.prove") as run:
+            code, data, err = self.invoke("assure", *args, "--plan")
+            self.assertEqual(code, 2, err)
+            self.assertEqual(data["acceptance"], "protected_changes_require_review")
+            audit = data["harness_audit"]
+            self.assertTrue(audit["advisory_only"])
+            self.assertEqual(audit["files"][0]["added_constant_truthy_assertions"], 1)
+            reply = call_tool("cloneparity_assurance_plan", {"repo": str(self.root),
+                                                            "policy": str(self.policy_path)})
+            self.assertEqual(reply["structuredContent"]["harness_audit"], audit)
+            run.assert_not_called()
+
     def test_stale_policy_snapshot_and_mcp_preview(self):
         args = self.assure_args()
         code, before, err = self.invoke("assure", *args, "--plan")

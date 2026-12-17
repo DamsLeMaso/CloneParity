@@ -12,10 +12,11 @@ from types import SimpleNamespace
 
 from . import __version__
 from .engine import UsageError
-from .gitutil import repo_root
+from .gitutil import repo_root, _env
 from .policy import MAX_POLICY_BYTES, PolicyError, digest, parse_policy, plan
 from .projectconfig import _credential_check
-from .proof import _capture, prove
+from .proof import _capture, _path, prove
+from .harness_audit import audit_protected
 from .experiments import LIMIT, Session, regression, performance
 from .workspace import is_link
 
@@ -61,12 +62,14 @@ def inspect_policy(repo, policy_path):
 
 
 def preview(repo, policy_path):
-    _, snapshot, policy, policy_hash, impact = inspect_policy(repo, policy_path)
+    root, snapshot, policy, policy_hash, impact = inspect_policy(repo, policy_path)
     status = ("stale_base" if snapshot.head != policy["base"] else
               "protected_changes_require_review" if impact["protected"] else "not_executed")
     return {"schema": 1, "source_head": snapshot.head, "approved_base": policy["base"],
             "snapshot_sha256": snapshot.fingerprint, "policy_sha256": policy_hash,
             "impact": impact, "executed": False, "acceptance": status,
+            "harness_audit": audit_protected(root, snapshot, impact["protected"], _env(), _path)
+            if status == "protected_changes_require_review" else None,
             "limitations": ["Declared dependencies may be incomplete; unknown paths force full tests.",
                             "Protected edits require independent review. This is not a security sandbox."]}
 
@@ -112,6 +115,7 @@ def assure(args):
         return data, 2
     if impact["protected"]:
         data["acceptance"] = "protected_changes_require_review"
+        data["harness_audit"] = audit_protected(root, snapshot, impact["protected"], _env(), _path)
         return data, 2
     if args.plan:
         return data, 0
