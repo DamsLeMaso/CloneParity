@@ -540,11 +540,16 @@ def add_parsers(sub, seconds):
     add_advanced_parsers(sub, seconds)
     from .assurance import add_parsers as add_assurance_parsers
     add_assurance_parsers(sub, seconds)
+    from .infer_workflow import add_parser as add_infer_parser
+    add_infer_parser(sub)
     p = sub.add_parser("gui", help="open an optional local graphical preflight and comparison")
     p.add_argument("--repo", default=".")
 
 
 def run(args):
+    if args.action == "infer":
+        from .infer_workflow import run as run_infer
+        return run_infer(args)
     if args.action in {"assure", "hunt", "perf"}:
         from .assurance import run as run_assurance
         return run_assurance(args)

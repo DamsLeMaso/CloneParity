@@ -120,6 +120,20 @@ TOOLS.append({
     }, "required": ["repo", "policy"], "additionalProperties": False},
     "annotations": {"readOnlyHint": True, "openWorldHint": False}
 })
+TOOLS.append({
+    "name": "cloneparity_infer",
+    "title": "Discover advisory Python or .NET dependency impact",
+    "description": ("Read tracked and non-ignored working files without importing or executing code. "
+                    "Infer Python import edges or literal .NET ProjectReference edges and report "
+                    "reverse-transitive impact, ambiguous and unknown inputs. Advisory only; "
+                    "never skip full validation based on this graph."),
+    "inputSchema": {"type": "object", "properties": {
+        "repo": {"type": "string"},
+        "language": {"type": "string", "enum": ["python", "dotnet"]},
+        "source_roots": {"type": "array", "items": {"type": "string"}}
+    }, "required": ["repo", "language"], "additionalProperties": False},
+    "annotations": {"readOnlyHint": True, "openWorldHint": False}
+})
 _TOOL_NAMES = {t["name"] for t in TOOLS}
 
 
@@ -177,6 +191,13 @@ def call_tool(name: str, args: dict, log=None, cancel=None) -> dict:
     repo = args.get("repo")
     if not isinstance(repo, str) or not repo:
         raise InvalidParams("'repo' is required")
+    if name == "cloneparity_infer":
+        from .infer_workflow import infer
+        from .workflow import _redact
+        data = _redact(infer(repo, _get(args, "language", str),
+                             _get(args, "source_roots", list, []), cancel=cancel))
+        return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=True)}],
+                "structuredContent": data, "isError": False}
     if name == "cloneparity_assurance_plan":
         policy = _get(args, "policy", str)
         if not policy:

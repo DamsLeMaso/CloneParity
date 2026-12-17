@@ -94,6 +94,43 @@ are rejected by a minimum duration. This is a conservative heuristic, not
 a statistical test or a general performance guarantee. CPU/RAM and
 language-specific measurements remain future adapters.
 
+## Automatic dependency discovery (advisory)
+
+    cloneparity infer --language python --source-root . --source-root src
+    cloneparity infer --language dotnet
+    cloneparity infer --language dotnet --graph
+
+This reads tracked and non-ignored changed files only, never imports Python
+modules, evaluates MSBuild or launches project commands. Python AST import
+edges include relative imports, package initializers and all known ambiguous
+module owners; common dynamic import/plugin signals are reported. The
+default Python import roots are "." and "src"; specify the actual import
+roots for a nonstandard layout. Python test paths are conventional naming
+hints, not test-discovery results.
+
+The .NET adapter extracts literal ProjectReference paths in C#, F# and VB
+project files, including backslashes and conditional references as a union.
+Ownership is inferred by project-directory ancestry; overlapping projects
+are reported. Conditions, imports, custom targets, nonliteral references,
+missing references and shared build files require review. This is not an
+evaluated MSBuild graph: linked Compile items, generated code and external
+props/targets may introduce other edges. No test command is inferred.
+
+Both adapters compute reverse transitive reachability, report missing paths
+and keep full validation mandatory, even if no issues are found. Limits:
+20,000 scanned files, 64 MiB total, 1 MiB per scanned file, 500,000 edges;
+only the first 100 issues are included, with the full count. Unsupported
+snapshot layouts and read budgets fail rather than silently omit inputs.
+The CLI can optionally expose the adjacency graph; MCP returns compact
+impact data with `cloneparity_infer`. Source stability is checked using the
+existing working-snapshot mechanism, not a filesystem sandbox or lock.
+
+References: [Pants inference limitations](https://www.pantsbuild.org/stable/docs/using-pants/key-concepts/targets-and-build-files),
+[Testmon runtime coverage](https://www.testmon.org/),
+[MSBuild static graph](https://github.com/dotnet/msbuild/blob/main/documentation/specs/static-graph.md).
+Future coverage/evaluated-build adapters should supplement, not overclaim,
+this static evidence.
+
 ## Next acceptance gates
 
 - Public benchmarks with known affected tests, missing edges, deletions,

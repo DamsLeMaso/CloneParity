@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Advisory, bounded static Python import and literal .NET ProjectReference inference via CLI and read-only MCP. Reports affected paths/projects and uncertainty without running project code or claiming test coverage.
+
 - Research preview: external pinned impact policy, protected-path gate, unsigned evidence matching, bounded regression reduction and paired command performance comparison. No persistent cache can bypass acceptance.
 
 - Experimental Guardian Stop-hook preview and explicit new-file installation for Claude Code and Codex. The local adapter is testable without model calls; actual client integration is not yet validated.

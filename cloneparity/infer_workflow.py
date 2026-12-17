@@ -1,0 +1,111 @@
+"""Repository adapter for advisory static inference."""
+from __future__ import annotations
+
+import json
+import stat
+from pathlib import PurePosixPath
+
+from .engine import UsageError
+from .gitutil import git, repo_root
+from .inference import (MAX_FILES, MAX_BYTES, MAX_FILE_BYTES, python_graph,
+                        dotnet_graph, owners, describe)
+from .proof import _capture, _path, _relative
+from .experiments import LIMIT
+from .workspace import is_link
+
+PROJECT_SUFFIXES = (".csproj", ".fsproj", ".vbproj")
+
+
+def _roots(values):
+    roots = values or [".", "src"]
+    if len(roots) > 8 or len(set(roots)) != len(roots):
+        raise UsageError("specify at most eight distinct source roots")
+    for root in roots:
+        if root != ".":
+            _relative(root)
+    return roots
+
+
+def _read(root, name, remaining):
+    path = _path(root, name)
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_size > min(MAX_FILE_BYTES, remaining):
+        raise UsageError("inference requires regular files within the byte budget")
+    with path.open("rb") as stream:
+        raw = stream.read(min(MAX_FILE_BYTES, remaining) + 1)
+    after = path.lstat()
+    stamp = lambda st: (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_mode)
+    if (len(raw) != before.st_size or stamp(before) != stamp(after) or is_link(path)):
+        raise UsageError("inference input changed during reading")
+    return raw
+
+
+def _cancelled(cancel):
+    if cancel is not None and cancel.is_set():
+        raise UsageError("inference cancelled")
+
+
+def infer(repo, language, source_roots=None, include_graph=False, cancel=None):
+    if language not in {"python", "dotnet"}:
+        raise UsageError("language must be python or dotnet")
+    if language == "dotnet" and source_roots:
+        raise UsageError("source roots apply only to Python")
+    roots = _roots(source_roots) if language == "python" else []
+    root = repo_root(repo)
+    _cancelled(cancel)
+    snapshot = _capture(root, LIMIT)
+    tracked = {p for p in git(["ls-files", "-z"], root).split("\0") if p}
+    changed = {e.path for e in snapshot.entries}
+    deleted = {e.path for e in snapshot.entries if e.kind == "deleted"}
+    suffixes = (".py",) if language == "python" else PROJECT_SUFFIXES
+    paths = sorted(p for p in (tracked | changed) - deleted if p.lower().endswith(suffixes))
+    if len(paths) > MAX_FILES:
+        raise UsageError("inference file budget exceeded")
+    files, remaining = {}, MAX_BYTES
+    for name in paths:
+        _cancelled(cancel)
+        files[name] = _read(root, name, remaining)
+        remaining -= len(files[name])
+    _cancelled(cancel)
+    if language == "python":
+        graph = python_graph(files, roots)
+        direct, unknown, ambiguous = changed & files.keys(), changed - files.keys(), []
+    else:
+        graph = dotnet_graph(files)
+        direct, unknown, ambiguous = owners(files, changed - deleted)
+        unknown = set(unknown) | deleted
+    data = describe(graph, direct, unknown, ambiguous, include_graph)
+    if language == "python":
+        data["affected_test_path_hints"] = [
+            p for p in data["affected"] if PurePosixPath(p).name.startswith("test_")
+            or p.endswith("_test.py") or any(part in {"test", "tests"} for part in PurePosixPath(p).parts[:-1])]
+    else:
+        data["changed_shared_build_inputs"] = sorted(p for p in changed
+            if p.lower().endswith((".props", ".targets", ".sln", ".slnx"))
+            or PurePosixPath(p).name.lower() in {"global.json", "nuget.config", "packages.lock.json"})
+    _cancelled(cancel)
+    if _capture(root, LIMIT) != snapshot:
+        raise UsageError("source snapshot changed during inference; discard the graph")
+    data.update(schema=1, language=language, source_head=snapshot.head,
+                snapshot_sha256=snapshot.fingerprint, source_roots=roots,
+                scanned_bytes=MAX_BYTES - remaining, source_unchanged=True,
+                deleted_paths=sorted(deleted),
+                limitations=["Static graph only; dynamic dependencies and external inputs are not complete.",
+                             "No project commands ran, no tests selected for acceptance, no proof-cache hit.",
+                             "Source stability covers the captured working snapshot, not all host state."])
+    return data
+
+
+def add_parser(sub):
+    p = sub.add_parser("infer", help="discover advisory static Python or .NET dependency impact")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--language", required=True, choices=("python", "dotnet"))
+    p.add_argument("--source-root", action="append", default=[])
+    p.add_argument("--graph", action="store_true", help="include static adjacency lists")
+
+
+def run(args):
+    from .workflow import _redact
+    data = infer(args.repo, args.language, args.source_root, args.graph)
+    print(json.dumps(_redact(data), indent=2, ensure_ascii=True))
+    return 0

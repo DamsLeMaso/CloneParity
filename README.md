@@ -90,6 +90,10 @@ evidence. `hunt` experimentally reduces a failing working snapshot;
 `perf` compares paired command timings. See [assurance design and limitations](docs/ASSURANCE.md).
 No AI API or runtime dependency is needed. None of these commands is a sandbox.
 
+Automatic dependency discovery is available as `cloneparity infer --language python`
+or `cloneparity infer --language dotnet`. It is read-only and advisory;
+it cannot authorize skipping full validation. See [inference limits](docs/ASSURANCE.md).
+
 ## What it finds
 
 | Local state | Example | Suggested fix |
