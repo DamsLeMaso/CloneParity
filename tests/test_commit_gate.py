@@ -121,6 +121,41 @@ class CommitGateTests(unittest.TestCase):
         self.assertEqual(code, 2, err)
         self.assertEqual(data["status"], "stale_or_incomplete_evidence")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux executor")
+    def test_executor_policy_never_executes_host_command_or_setup(self):
+        data = json.loads(self.policy.read_text())
+        data["executor"] = {"kind": "docker-linux", "image": "python@sha256:" + "a"*64,
+                            "docker_path": sys.executable, "memory_mib": 512,
+                            "work_mib": 128, "cpus": 1, "pids": 64}
+        self.policy.write_text(json.dumps(data))
+        pin = hashlib.sha256(self.policy.read_bytes()).hexdigest()
+        with patch("cloneparity.commit_gate.prove") as run:
+            from cloneparity.proof import _capture
+            from cloneparity.experiments import LIMIT
+            snap = _capture(self.root, LIMIT)
+            run.return_value = ({"source_head": self.base, "snapshot_sha256": snap.fingerprint,
+                                 "cleanup_ok": True, "source_unchanged": True, "candidate_runs": [
+                                 {"status": "failed", "phase": "command", "exit_code": 125,
+                                  "duration_seconds": .1}]}, 1)
+            code, result, err = self.invoke(self.base, pin=pin)
+            self.assertEqual(code, 2, err)
+            self.assertEqual(result["status"], "executor_inconclusive")
+            self.assertEqual(result["execution_boundary"], "docker-linux")
+            options, argv, setup = run.call_args.args
+            self.assertEqual(argv[1], "-I")
+            self.assertTrue(argv[2].endswith("oci_executor.py"))
+            self.assertEqual(argv[-2:], data["full"])
+            self.assertIsNone(setup)
+            self.assertGreater(options.timeout, 600)
+        from cloneparity.policy import parse_policy, PolicyError
+        with self.assertRaises(PolicyError):
+            parse_policy(json.dumps(dict(data, setup="echo must not run")).encode())
+        out, err = StringIO(), StringIO()
+        with patch("cloneparity.assurance.prove") as run, redirect_stdout(out), redirect_stderr(err):
+            code = main(["assure", "--repo", str(self.root), "--policy", str(self.policy), "--plan"])
+            self.assertEqual(code, 4)
+            run.assert_not_called()
+
     def test_raw_delta_modes_and_paths(self):
         row = b":100644 100755 " + b"a"*40 + b" " + b"b"*40 + b" M\0path with spaces\0"
         self.assertEqual(parse_delta(row), [("path with spaces", "changed")])

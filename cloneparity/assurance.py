@@ -117,6 +117,8 @@ def _cache_inputs(args, root, evidence_identity):
 
 def assure(args):
     root, snapshot, policy, policy_hash, impact = inspect_policy(args.repo, args.policy)
+    if "executor" in policy:
+        raise UsageError("executor policies require commit-gate; assure must not run them on the host")
     scope = "affected" if args.affected and impact["scope"] == "affected" else "full"
     commands = impact["commands"] if scope == "affected" else [policy["full"]]
     identity = digest([__version__, snapshot.fingerprint, policy_hash, scope, commands,

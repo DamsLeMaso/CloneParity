@@ -9,7 +9,16 @@ from pathlib import Path
 from cloneparity.attestation import canonical, key_id, pae, pins, sign, verify, statement
 
 
-@unittest.skipUnless(shutil.which('openssl'), 'optional OpenSSL executable unavailable')
+def supported_openssl():
+    if not shutil.which('openssl'):
+        return False
+    try:
+        return subprocess.check_output(['openssl', 'version'], timeout=5).startswith(b'OpenSSL 3.')
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+@unittest.skipUnless(supported_openssl(), 'optional OpenSSL 3.x unavailable')
 class AttestationTests(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
@@ -61,7 +70,8 @@ class AttestationTests(unittest.TestCase):
     def test_untrusted_or_nonpassing_report_never_signed(self):
         for key, value in [('status','cached_full_pass'),('executed',False),('cleanup_ok',False),
                            ('protected_paths',['tests/a.py']),('runs',[]),('scope','affected'),
-                           ('run_id','ci:old'),('repository','repo:other')]:
+                           ('run_id','ci:old'),('repository','repo:other'),
+                           ('execution_boundary','docker-linux')]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 sign(canonical(dict(self.report, **{key:value})), self.expected, self.key, self.kid)
         with self.assertRaises(ValueError):

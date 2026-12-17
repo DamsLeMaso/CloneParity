@@ -87,12 +87,12 @@ filesystem permissions. It does not promise secure erasure.
 
 Sign with:
 
-    python -m cloneparity.attestation sign --input evidence.json --key private.pem --key-id KEY_SHA256 --subject REPOSITORY_ID --base BASE_OID --candidate CANDIDATE_OID --policy POLICY_SHA256 --run-id TRUSTED_RUN_ID --version EXPECTED_VERSION > envelope.json
+    python -m cloneparity.attestation sign --input evidence.json --key private.pem --key-id KEY_SHA256 --subject REPOSITORY_ID --base BASE_OID --candidate CANDIDATE_OID --policy POLICY_SHA256 --run-id TRUSTED_RUN_ID --version EXPECTED_VERSION --boundary EXPECTED_BOUNDARY > envelope.json
 
 Verify on another trusted host with the same independently supplied
 identity pins, public.pem instead of private.pem and the verify action:
 
-    python -m cloneparity.attestation verify --input envelope.json --key public.pem --key-id KEY_SHA256 --subject REPOSITORY_ID --base BASE_OID --candidate CANDIDATE_OID --policy POLICY_SHA256 --run-id TRUSTED_RUN_ID --version EXPECTED_VERSION --max-age 3600
+    python -m cloneparity.attestation verify --input envelope.json --key public.pem --key-id KEY_SHA256 --subject REPOSITORY_ID --base BASE_OID --candidate CANDIDATE_OID --policy POLICY_SHA256 --run-id TRUSTED_RUN_ID --version EXPECTED_VERSION --boundary EXPECTED_BOUNDARY --max-age 3600
 
 A verification failure exits 2. A verified predicate contains the digest
 of the original report, not its contents. Retain the report if audit
@@ -103,3 +103,42 @@ key rotation or revocation distribution is provided.
 References: [in-toto Statement](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md),
 [DSSE protocol](https://github.com/secure-systems-lab/dsse/blob/master/protocol.md),
 [OpenSSL pkeyutl](https://docs.openssl.org/3.3/man1/openssl-pkeyutl/).
+
+## Linux OCI executor (experimental pilot)
+
+A reviewed commit-gate policy may include an executor object:
+
+    "executor": {
+      "kind": "docker-linux",
+      "image": "registry.example/ci/python@sha256:FULL_64_HEX_DIGEST",
+      "docker_path": "/usr/bin/docker",
+      "memory_mib": 2048,
+      "work_mib": 512,
+      "cpus": 2,
+      "pids": 128
+    }
+
+This is a policy fragment; keep the other required fields. Review the
+image digest independently and install that image before execution. No
+image is implicitly pulled and no host setup command is allowed. The
+image must contain /bin/sh, cp, the toolchain and required dependencies.
+Images declaring persistent volumes are refused. Requires a modern local
+Linux Docker daemon on the Unix socket, with normal security profiles.
+
+The trusted host wrapper uses an isolated Python interpreter and absolute
+script path. A single read-only bind exposes the private proof checkout,
+not the original repository; submounts are disabled. The candidate runs
+as nonroot with a read-only root filesystem, no network except loopback,
+all capabilities dropped, no-new-privileges, bounded CPU/memory/PIDs and
+ephemeral writable workspace/tmpfs. Host variables are not passed into the
+container. Candidate output is discarded in this pilot; successful daemon
+exit state and removal are required for a passing verdict. Infrastructure
+uncertainty is inconclusive. Timeouts attempt container removal; use a
+disposable runner with external cleanup of pilot-labelled containers after
+hard interruption. Signed evidence pins the execution boundary.
+
+This adapter is not a VM and relies on a trusted daemon, kernel, image,
+controller, executable and runner. No independent penetration testing is
+claimed. Never expose signing keys or write credentials to the candidate.
+The OCI CI job uses a controlled fixture and tests actual restrictions
+and cleanup. Mocked daemon tests do not establish kernel isolation.

@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 import subprocess
+import json
+import sys
+from pathlib import Path
 
 from . import __version__
 from .assurance import _load
@@ -19,12 +22,14 @@ def evaluate(args):
     root = repo_root(args.repo)
     policy, policy_hash = _load(root, args.policy)
     before = _capture(root, LIMIT)
+    executor = policy.get("executor")
+    boundary = "docker-linux" if executor else "host-trusted"
     data = {"schema": 1, "kind": "cloneparity.commit-gate", "version": __version__,
             "base": policy["base"], "candidate": before.head, "policy_sha256": policy_hash,
             "status": "inconclusive", "executed": False, "source_unchanged": None,
-            "cleanup_ok": None, "scope": "full", "runs": [],
+            "cleanup_ok": None, "scope": "full", "runs": [], "execution_boundary": boundary,
             "limitations": ["Unsigned evidence; trust depends on an independently controlled CI runner and policy.",
-                            "No sandbox, no signature, no SLSA compliance claim.",
+                            "No claim of adversarial isolation, signed provenance or SLSA compliance.",
                             "Protected-path rules are structural; tests do not establish complete correctness."]}
     def refuse(reason):
         data["status"] = reason
@@ -40,7 +45,7 @@ def evaluate(args):
             raise UsageError("--subject and --run-id must be supplied together")
         try:
             identity = pins(args.subject, policy["base"], before.head, policy_hash,
-                            args.run_id, __version__)
+                            args.run_id, __version__, boundary)
         except ValueError as exc:
             raise UsageError("invalid run identity") from exc
         data.update(identity)
@@ -63,12 +68,28 @@ def evaluate(args):
         data["status"] = "planned"
         # A preview deliberately cannot satisfy a required CI check.
         return data, 2
-    options = SimpleNamespace(repo=str(root), repeat=args.repeat, timeout=args.timeout,
+    command, setup, timeout = policy["full"], policy["setup"], args.timeout
+    if executor:
+        if not sys.platform.startswith("linux") or timeout is None or not 1 <= timeout <= 86400:
+            return refuse("executor_unavailable")
+        script = Path(__file__).with_name("oci_executor.py").resolve()
+        executable = Path(sys.executable).resolve()
+        docker = Path(executor["docker_path"]).resolve()
+        if any(path.is_relative_to(root) or not path.is_file() for path in (script, executable, docker)):
+            return refuse("executor_unavailable")
+        # Absolute trusted script + isolated Python: no candidate import path.
+        command = [str(executable), "-I", str(script), "--config",
+                   json.dumps(executor, separators=(",", ":")), "--timeout", str(timeout),
+                   "--", *policy["full"]]
+        setup = None
+        timeout += 75
+        data["limitations"].append("OCI relies on the trusted local Docker daemon, kernel, image and disposable runner.")
+    options = SimpleNamespace(repo=str(root), repeat=args.repeat, timeout=timeout,
                               max_mib=512, isolate_env=True, against_head=False, plan=False,
                               copy_objects=True, reuse_checkout=False,
                               expect_snapshot=before.fingerprint)
     data["executed"] = True
-    evidence, code = prove(options, policy["full"], policy["setup"])
+    evidence, code = prove(options, command, setup)
     data["cleanup_ok"] = evidence["cleanup_ok"]
     data["runs"] = [{k: run[k] for k in ("status", "phase", "exit_code", "duration_seconds")}
                     for run in evidence["candidate_runs"]]
@@ -88,6 +109,8 @@ def evaluate(args):
                     and run["exit_code"] == 0 for run in data["runs"])):
         data["status"] = "full_pass"
         return data, 0
+    if executor and any(run["exit_code"] == 125 for run in data["runs"]):
+        return refuse("executor_inconclusive")
     if code == 1:
         data["status"] = "failed"
         return data, 1

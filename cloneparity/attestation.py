@@ -66,13 +66,14 @@ def pae(payload):
     return b'DSSEv1 %d %s %d %s' % (len(kind), kind, len(payload), payload)
 
 
-def pins(subject, base, candidate, policy, run_id, version):
+def pins(subject, base, candidate, policy, run_id, version, boundary="host-trusted"):
     if (not OID.fullmatch(base) or not OID.fullmatch(candidate) or len(base) != len(candidate)
+            or boundary not in {'host-trusted', 'docker-linux'}
             or not SHA.fullmatch(policy) or any(not x or len(x) > 1024 or any(ord(c) < 32 for c in x)
                                                   for x in (subject, run_id, version))):
         raise ValueError('invalid trusted identity pins')
     return {'repository': subject, 'base': base, 'candidate': candidate, 'policy_sha256': policy,
-            'run_id': run_id, 'version': version}
+            'run_id': run_id, 'version': version, 'execution_boundary': boundary}
 
 
 def statement(raw, expected, now):
@@ -174,10 +175,11 @@ def main(argv=None):
     parser.add_argument('action', choices=('sign', 'verify'))
     for name in ('input', 'key', 'key-id', 'subject', 'base', 'candidate', 'policy', 'run-id', 'version'):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--boundary', required=True, choices=('host-trusted', 'docker-linux'))
     parser.add_argument('--max-age', type=int, default=3600)
     args = parser.parse_args(argv)
     try:
-        expected = pins(args.subject, args.base, args.candidate, args.policy, args.run_id, args.version)
+        expected = pins(args.subject, args.base, args.candidate, args.policy, args.run_id, args.version, args.boundary)
         if not SHA.fullmatch(args.key_id):
             raise ValueError('invalid key fingerprint')
         raw = read(args.input)

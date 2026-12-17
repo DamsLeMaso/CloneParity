@@ -81,7 +81,7 @@ def parse_policy(raw):
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs)
     except (UnicodeError, RecursionError, json.JSONDecodeError) as exc:
         raise PolicyError("invalid policy JSON") from exc
-    _keys(data, ("schema", "base", "full", "components"), ("protected", "global_inputs", "setup"))
+    _keys(data, ("schema", "base", "full", "components"), ("protected", "global_inputs", "setup", "executor"))
     if type(data["schema"]) is not int or data["schema"] != SCHEMA:
         raise PolicyError("unsupported policy schema")
     base = data["base"]
@@ -109,8 +109,17 @@ def parse_policy(raw):
                             "command": _argv(item["command"])}
     if len(protected) + len(global_inputs) + sum(len(c["paths"]) for c in normalized.values()) > MAX_PATTERNS:
         raise PolicyError("policy exceeds path-prefix budget")
-    return {"schema": SCHEMA, "base": base, "full": full, "setup": setup, "protected": protected,
-            "global_inputs": global_inputs, "components": normalized}
+    result = {"schema": SCHEMA, "base": base, "full": full, "setup": setup, "protected": protected,
+              "global_inputs": global_inputs, "components": normalized}
+    if "executor" in data:
+        if setup is not None:
+            raise PolicyError("executor policies prohibit host setup; prepare dependencies in the image")
+        from .oci_executor import validate_executor
+        try:
+            result["executor"] = validate_executor(data["executor"])
+        except ValueError as exc:
+            raise PolicyError(str(exc)) from exc
+    return result
 
 
 def matches(path, patterns):
