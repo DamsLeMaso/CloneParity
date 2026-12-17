@@ -274,3 +274,14 @@ inference logic. See [Requests](https://github.com/psf/requests/tree/v2.32.5).
   MCP snapshot proof now uses explicit reviewed contracts and cooperative
   process cancellation; other execution workflows remain CLI-only.
 - Publish actual results and limitations, not invented speedups.
+
+### Additional Python review signals
+
+The AST audit reports new tautological conditions, identical assertion
+operands, mock/patch calls and result overrides, broad exception expectations,
+swallowed exceptions, unconditional early return before a direct check, and
+constant-disabled check branches. Existing identical signals do not count as
+new. No expression is evaluated; only bounded syntax patterns are inspected.
+Legitimate mocking and exception tests may be flagged. This is neither
+semantic equivalence nor evidence of intent. Counts are advisory and never
+override the protected-path refusal.

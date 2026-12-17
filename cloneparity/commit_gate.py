@@ -63,6 +63,9 @@ def evaluate(args):
     # evaluator inputs, even if local assurance would only force full tests.
     data["protected_paths"] = sorted(set(impact["protected"]) | set(impact["global"]))
     if data["protected_paths"]:
+        from .harness_audit import audit_committed
+        data["harness_audit"] = audit_committed(root, policy["base"], before.head,
+                                               data["protected_paths"], _env())
         return refuse("protected_changes_require_review")
     if args.plan:
         data["status"] = "planned"
