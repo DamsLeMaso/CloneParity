@@ -81,7 +81,7 @@ def statement(raw, expected, now):
             or report.get('kind') != 'cloneparity.commit-gate' or report.get('status') != 'full_pass'
             or report.get('scope') != 'full' or report.get('protected_paths') != []
             or any(report.get(k) is not True for k in ('executed', 'source_unchanged', 'cleanup_ok'))
-            or any(report.get(k) != expected[k] for k in ('base', 'candidate', 'policy_sha256', 'version'))):
+            or any(report.get(k) != v for k, v in expected.items())):
         raise ValueError('report is not a matching fresh full pass')
     runs = report.get('runs')
     if (not isinstance(runs, list) or not 1 <= len(runs) <= 3

@@ -6,6 +6,7 @@ import subprocess
 
 from . import __version__
 from .assurance import _load
+from .attestation import pins
 from .commit_delta import OID, DeltaError, committed_delta
 from .engine import UsageError
 from .experiments import LIMIT
@@ -34,6 +35,15 @@ def evaluate(args):
         return refuse("stale_candidate")
     if args.expect_policy != policy_hash:
         return refuse("stale_policy")
+    if args.subject is not None or args.run_id is not None:
+        if not args.subject or not args.run_id:
+            raise UsageError("--subject and --run-id must be supplied together")
+        try:
+            identity = pins(args.subject, policy["base"], before.head, policy_hash,
+                            args.run_id, __version__)
+        except ValueError as exc:
+            raise UsageError("invalid run identity") from exc
+        data.update(identity)
     if before.entries:
         return refuse("dirty_checkout")
     try:
@@ -90,6 +100,8 @@ def add_parser(sub, seconds):
     p.add_argument("--candidate", required=True, help="exact tested commit ID from trusted CI")
     p.add_argument("--policy", required=True, help="external independently controlled policy")
     p.add_argument("--expect-policy", required=True, help="SHA-256 of reviewed policy bytes")
+    p.add_argument("--subject", help="trusted repository identity for later attestation")
+    p.add_argument("--run-id", help="trusted unique CI execution identity for later attestation")
     p.add_argument("--repeat", type=int, choices=(1, 2, 3), default=1)
     p.add_argument("--timeout", type=seconds, default=600)
     p.add_argument("--plan", action="store_true", help="preview only; exits 2, never a successful CI gate")

@@ -65,8 +65,10 @@ The controller must transfer its **own authenticated run result** to a
 separate signer. Never sign a JSON file supplied by candidate code or
 give the candidate access to the private key. Schema validation cannot
 establish report origin. The signer trusts its runtime, filesystem,
-clock and report transport. The run ID and subject are independently
-supplied by the controller, not discovered from the report. Freshness
+clock and report transport. Supply --subject and --run-id together to commit-gate when producing
+the original report for signing. The signer requires both values in
+the report to match its independent controller-supplied pins, alongside
+base, candidate, policy and version. Never relabel an old run. Freshness
 bounds time since signing, not time since the command actually ran.
 A signature does not establish sandboxing or complete correctness.
 

@@ -60,7 +60,8 @@ class AttestationTests(unittest.TestCase):
 
     def test_untrusted_or_nonpassing_report_never_signed(self):
         for key, value in [('status','cached_full_pass'),('executed',False),('cleanup_ok',False),
-                           ('protected_paths',['tests/a.py']),('runs',[]),('scope','affected')]:
+                           ('protected_paths',['tests/a.py']),('runs',[]),('scope','affected'),
+                           ('run_id','ci:old'),('repository','repo:other')]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 sign(canonical(dict(self.report, **{key:value})), self.expected, self.key, self.kid)
         with self.assertRaises(ValueError):

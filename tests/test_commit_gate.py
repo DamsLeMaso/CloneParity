@@ -51,9 +51,16 @@ class CommitGateTests(unittest.TestCase):
     def test_pass_and_fail_committed_candidates(self):
         (self.root / "other.txt").write_text("new")
         good = self.commit("good")
-        code, data, err = self.invoke(good)
+        code, data, err = self.invoke(good, "--subject", "repo:fixture", "--run-id", "ci:42")
         self.assertEqual(code, 0, err)
         self.assertEqual(data["status"], "full_pass")
+        self.assertEqual(data["repository"], "repo:fixture")
+        self.assertEqual(data["run_id"], "ci:42")
+        from cloneparity.attestation import pins, statement
+        from cloneparity import __version__
+        expected = pins("repo:fixture", self.base, good, self.pin, "ci:42", __version__)
+        signed_payload = statement(json.dumps(data).encode(), expected, 100)
+        self.assertEqual(signed_payload["predicate"]["candidate"], good)
         self.assertTrue(data["executed"] and data["cleanup_ok"] and data["source_unchanged"])
         (self.root / "app.txt").write_text("bad")
         bad = self.commit("bad")
