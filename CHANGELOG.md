@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Advisory TypeScript package/project-reference and Rust Cargo manifest graphs, including local and inherited path dependencies. No project execution; Rust inference requires Python 3.11+.
+
 - Advisory, bounded static Python import and literal .NET ProjectReference inference via CLI and read-only MCP. Reports affected paths/projects and uncertainty without running project code or claiming test coverage.
 
 - Research preview: external pinned impact policy, protected-path gate, unsigned evidence matching, bounded regression reduction and paired command performance comparison. No persistent cache can bypass acceptance.

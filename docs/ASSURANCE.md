@@ -137,6 +137,27 @@ References: [Pants inference limitations](https://www.pantsbuild.org/stable/docs
 Future coverage/evaluated-build adapters should supplement, not overclaim,
 this static evidence.
 
+### TypeScript and Rust manifest discovery
+
+    cloneparity infer --language typescript --graph
+    cloneparity infer --language rust --graph
+
+TypeScript reads package.json and tsconfig*.json (including JSONC comments
+and trailing commas in tsconfig files), declared dependency names, local
+package links, project references and config inheritance. It reports
+unresolved links and includes overlapping ownership; it does not resolve
+source imports, workspace membership, path aliases, exports or conditional
+module resolution. Rust reads Cargo.toml path dependencies, including
+dev/build/target tables and inherited workspace path dependencies. It
+requires Python 3.11+ for the standard-library TOML parser; all other
+adapters retain Python 3.10 compatibility. Cargo feature, workspace,
+patch/replace and target resolution are not evaluated. Neither adapter
+executes a toolchain or claims complete test selection.
+
+See [TypeScript project references](https://www.typescriptlang.org/docs/handbook/project-references.html)
+and [Cargo workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html).
+An evaluated compiler/Cargo metadata adapter is a separate future step.
+
 ## Initial public-code measurement
 
 On Linux/Python 3.13, the 18 Python modules of Requests 2.32.5 were read from

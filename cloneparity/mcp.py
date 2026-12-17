@@ -122,14 +122,14 @@ TOOLS.append({
 })
 TOOLS.append({
     "name": "cloneparity_infer",
-    "title": "Discover advisory Python or .NET dependency impact",
+    "title": "Discover advisory Python, .NET, TypeScript or Rust dependency impact",
     "description": ("Read tracked and non-ignored working files without importing or executing code. "
-                    "Infer Python import edges or literal .NET ProjectReference edges and report "
+                    "Infer Python imports or .NET, TypeScript and Cargo manifest edges and report "
                     "reverse-transitive impact, ambiguous and unknown inputs. Advisory only; "
                     "never skip full validation based on this graph."),
     "inputSchema": {"type": "object", "properties": {
         "repo": {"type": "string"},
-        "language": {"type": "string", "enum": ["python", "dotnet"]},
+        "language": {"type": "string", "enum": ["python", "dotnet", "typescript", "rust"]},
         "source_roots": {"type": "array", "items": {"type": "string"}}
     }, "required": ["repo", "language"], "additionalProperties": False},
     "annotations": {"readOnlyHint": True, "openWorldHint": False}

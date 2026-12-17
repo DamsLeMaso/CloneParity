@@ -12,6 +12,7 @@ from .inference import (MAX_FILES, MAX_BYTES, MAX_FILE_BYTES, python_graph,
 from .proof import _capture, _path, _relative
 from .experiments import LIMIT
 from .workspace import is_link
+from .manifest_graph import is_typescript_manifest, typescript_graph, rust_graph
 
 PROJECT_SUFFIXES = (".csproj", ".fsproj", ".vbproj")
 
@@ -46,9 +47,9 @@ def _cancelled(cancel):
 
 
 def infer(repo, language, source_roots=None, include_graph=False, cancel=None):
-    if language not in {"python", "dotnet"}:
-        raise UsageError("language must be python or dotnet")
-    if language == "dotnet" and source_roots:
+    if language not in {"python", "dotnet", "typescript", "rust"}:
+        raise UsageError("language must be python, dotnet, typescript or rust")
+    if language != "python" and source_roots:
         raise UsageError("source roots apply only to Python")
     roots = _roots(source_roots) if language == "python" else []
     root = repo_root(repo)
@@ -57,8 +58,13 @@ def infer(repo, language, source_roots=None, include_graph=False, cancel=None):
     tracked = {p for p in git(["ls-files", "-z"], root).split("\0") if p}
     changed = {e.path for e in snapshot.entries}
     deleted = {e.path for e in snapshot.entries if e.kind == "deleted"}
-    suffixes = (".py",) if language == "python" else PROJECT_SUFFIXES
-    paths = sorted(p for p in (tracked | changed) - deleted if p.lower().endswith(suffixes))
+    def matches(path):
+        if language == "typescript":
+            return is_typescript_manifest(path)
+        if language == "rust":
+            return PurePosixPath(path).name == "Cargo.toml"
+        return path.lower().endswith((".py",) if language == "python" else PROJECT_SUFFIXES)
+    paths = sorted(p for p in (tracked | changed) - deleted if matches(p))
     if len(paths) > MAX_FILES:
         raise UsageError("inference file budget exceeded")
     files, remaining = {}, MAX_BYTES
@@ -71,7 +77,7 @@ def infer(repo, language, source_roots=None, include_graph=False, cancel=None):
         graph = python_graph(files, roots)
         direct, unknown, ambiguous = changed & files.keys(), changed - files.keys(), []
     else:
-        graph = dotnet_graph(files)
+        graph = {"dotnet": dotnet_graph, "typescript": typescript_graph, "rust": rust_graph}[language](files)
         direct, unknown, ambiguous = owners(files, changed - deleted, graph.linked_inputs)
         unknown = set(unknown) | deleted
     data = describe(graph, direct, unknown, ambiguous, include_graph)
@@ -79,7 +85,7 @@ def infer(repo, language, source_roots=None, include_graph=False, cancel=None):
         data["affected_test_path_hints"] = [
             p for p in data["affected"] if PurePosixPath(p).name.startswith("test_")
             or p.endswith("_test.py") or any(part in {"test", "tests"} for part in PurePosixPath(p).parts[:-1])]
-    else:
+    elif language == "dotnet":
         data["linked_input_count"] = sum(map(len, graph.linked_inputs.values()))
         if include_graph:
             data["linked_inputs"] = {p: sorted(v) for p, v in graph.linked_inputs.items()}
@@ -102,7 +108,7 @@ def infer(repo, language, source_roots=None, include_graph=False, cancel=None):
 def add_parser(sub):
     p = sub.add_parser("infer", help="discover advisory static Python or .NET dependency impact")
     p.add_argument("--repo", default=".")
-    p.add_argument("--language", required=True, choices=("python", "dotnet"))
+    p.add_argument("--language", required=True, choices=("python", "dotnet", "typescript", "rust"))
     p.add_argument("--source-root", action="append", default=[])
     p.add_argument("--graph", action="store_true", help="include static adjacency lists")
 
