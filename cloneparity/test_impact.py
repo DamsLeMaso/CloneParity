@@ -174,12 +174,14 @@ def add_parser(sub):
     p.add_argument("--max-tests", type=int, default=128)
 
 
-def run(args):
+def inspect(args, cancel=None):
     from .assurance import _load
     from .commit_delta import committed_delta
     from .gitutil import repo_root, _env
     from .policy import plan
     from .workflow import _redact
+    if cancel is not None and cancel.is_set():
+        raise KeyboardInterrupt
     root = repo_root(args.repo)
     policy, pin = _load(root, args.policy)
     if pin != args.expect_policy or not OID.fullmatch(args.candidate):
@@ -189,6 +191,13 @@ def run(args):
     data = analyze(_read_external(root, args.coverage, MAX_REPORT),
                    _read_external(root, args.manifest, MAX_INVENTORY), args.expect_manifest,
                    policy["base"], changes, impact["protected"] + impact["global"], args.max_tests)
+    if cancel is not None and cancel.is_set():
+        raise KeyboardInterrupt
     data.update(candidate=args.candidate, policy_sha256=pin)
-    print(json.dumps(_redact(data), ensure_ascii=True, separators=(",", ":")))
+    return _redact(data)
+
+
+def run(args):
+    data = inspect(args)
+    print(json.dumps(data, ensure_ascii=True, separators=(",", ":")))
     return 2  # planning can never satisfy a required validation check

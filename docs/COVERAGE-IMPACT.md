@@ -20,7 +20,8 @@ The policy, baseline inventory and coverage must not be candidate-controlled.
 
 Exit 2 is intentional: this is planning, never validation. It uses exact
 committed deltas, no project execution, no shell command construction.
-Run the priority IDs as an argument vector for early feedback, and retain
+Run the priority IDs as a reviewed argument vector after pytest's -- option
+terminator for early feedback (never shell-interpolate test IDs), and retain
 full validation for acceptance. Shared/unknown contexts, missing data,
 deletions, protected inputs and output truncation are explicitly reported.
 File-level ranking is based on number of changed files observed, then
