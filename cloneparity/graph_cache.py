@@ -9,7 +9,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .inference import Graph, MAX_EDGES, MAX_ISSUES, MAX_LINKED_INPUTS
+from .inference import (Graph, MAX_EDGES, MAX_ISSUES, MAX_LINKED_INPUTS,
+                        MAX_FILE_BYTES, FACT_WARNINGS, python_facts, python_graph)
 
 MAGIC = "cloneparity-advisory-graph-v1"
 FILENAME = "cloneparity-graph-v1.json"
@@ -24,14 +25,22 @@ def _digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def graph_key(files, language, roots):
+def _parser_key():
+    h = hashlib.sha256()
+    h.update(_json([MAGIC, sys.implementation.name, sys.version]))
+    for module in ("inference.py", "manifest_graph.py", "graph_cache.py"):
+        raw = Path(__file__).with_name(module).read_bytes()
+        h.update(len(raw).to_bytes(8, "big"))
+        h.update(raw)
+    return h.hexdigest()
+
+
+def graph_key(files, language, roots, parser_key=None):
     h = hashlib.sha256()
     def add(raw):
         h.update(len(raw).to_bytes(8, "big"))
         h.update(raw)
-    add(_json([MAGIC, sys.implementation.name, sys.version, language, roots]))
-    for module in ("inference.py", "manifest_graph.py", "graph_cache.py"):
-        add(Path(__file__).with_name(module).read_bytes())
+    add(_json([parser_key or _parser_key(), language, roots]))
     for path in sorted(files):
         add(path.encode("utf-8"))
         add(files[path])
@@ -108,16 +117,60 @@ def _load(path):
     return envelope
 
 
-def cached_graph(directory, files, language, roots, build):
-    """Caller supplies an approved, existing external directory. No verdict reuse."""
+def _module_name(value, empty=False, star=False):
+    return (isinstance(value, str) and len(value) <= MAX_FILE_BYTES and
+            ((empty and value == "") or (star and value == "*") or
+             all(part.isidentifier() for part in value.split("."))))
+
+
+def _valid_facts(facts):
+    if facts is None:
+        return True
+    if not isinstance(facts, list) or len(facts) > MAX_FILE_BYTES:
+        return False
+    for event in facts:
+        if not isinstance(event, list) or not event:
+            return False
+        kind = event[0]
+        if kind == "i" and len(event) == 2 and _module_name(event[1]):
+            continue
+        if (kind == "f" and len(event) == 4 and type(event[1]) is int
+                and 0 <= event[1] <= MAX_FILE_BYTES and _module_name(event[2], empty=True)
+                and isinstance(event[3], list) and event[3]
+                and all(_module_name(alias, star=True) for alias in event[3])):
+            continue
+        if (kind == "w" and len(event) == 2 and isinstance(event[1], str)
+                and event[1] in FACT_WARNINGS):
+            continue
+        return False
+    return True
+
+
+def _old_facts(old, parser_key):
+    if not isinstance(old, dict) or old.get("parser_key") != parser_key:
+        return {}
+    facts = old.get("python_facts")
+    if not isinstance(facts, dict) or old.get("facts_checksum") != _digest(_json(facts)):
+        return {}
+    return facts
+
+
+def cached_graph(directory, files, language, roots, build, *, incremental_python=False):
+    """Caller supplies an approved external directory. No verdict reuse.
+
+    Python incremental mode caches syntax facts only. All import edges are
+    resolved afresh against the complete current index on any graph miss.
+    """
     if directory is None:
         return build(), {"status": "disabled"}
     path = Path(directory) / FILENAME
     try:
-        key = graph_key(files, language, roots)
+        parser_key = _parser_key()
+        key = graph_key(files, language, roots, parser_key)
     except (OSError, ValueError):
         return build(), {"status": "unavailable"}
     replace_allowed = False
+    old = None
     try:
         old = _load(path)
         replace_allowed = True
@@ -127,28 +180,75 @@ def cached_graph(directory, files, language, roots, build):
         replace_allowed = True
     except (OSError, ValueError, RecursionError, KeyError):
         pass
-    graph = build()
     result = {"status": "miss", "key": key, "stored": False}
+    facts = None
+    if incremental_python and language == "python":
+        try:
+            previous = _old_facts(old, parser_key)
+        except (ValueError, RecursionError):
+            previous = {}
+        facts = {}
+        parsed = reused = facts_bytes = 0
+        keep_facts = True
+        def provide(name, raw):
+            nonlocal parsed, reused, facts_bytes, keep_facts
+            content_hash = _digest(raw)
+            item = previous.get(name)
+            if (isinstance(item, list) and len(item) == 2 and item[0] == content_hash
+                    and _valid_facts(item[1])):
+                current = item[1]
+                reused += 1
+            else:
+                current = python_facts(raw, name)
+                parsed += 1
+            if keep_facts:
+                entry = [content_hash, current]
+                facts_bytes += len(_json([name, entry])) + 1
+                if facts_bytes <= MAX_CACHE_BYTES:
+                    facts[name] = entry
+                else:
+                    facts.clear()
+                    keep_facts = False
+            return current
+        graph = python_graph(files, roots, provide)
+        if not keep_facts:
+            facts = None
+        result.update(parsed_files=parsed, reused_facts=reused, facts_stored=False)
+    else:
+        graph = build()
     if not replace_allowed:
         result["reason"] = "existing unrecognized or unsafe cache preserved"
         return graph, result
     temp = None
     try:
         payload = _pack(graph)
-        raw = _json({"format": MAGIC, "key": key, "checksum": _digest(_json(payload)), "payload": payload})
+        envelope = {"format": MAGIC, "key": key, "checksum": _digest(_json(payload)), "payload": payload}
+        raw = _json(envelope)
         if len(raw) > MAX_CACHE_BYTES:
             result["reason"] = "cache size budget exceeded"
             return graph, result
+        if facts is not None:
+            candidate = dict(envelope, parser_key=parser_key, python_facts=facts,
+                             facts_checksum=_digest(_json(facts)))
+            expanded = _json(candidate)
+            if len(expanded) <= MAX_CACHE_BYTES:
+                raw = expanded
+                result["facts_stored"] = True
         with tempfile.NamedTemporaryFile(dir=directory, prefix=".cp-graph-", delete=False) as stream:
             temp = Path(stream.name)
             stream.write(raw)
-        # Avoid replacing a user file which appeared since the initial read.
+        # Never overwrite a foreign file that appeared after an initial miss.
+        # The private directory remains a trust boundary for replacement races.
         if os.path.lexists(path):
             _load(path)
-        os.replace(temp, path)
+            os.replace(temp, path)
+        else:
+            os.link(temp, path)  # atomic no-clobber publication; safe failure if unsupported
         result["stored"] = True
     except (OSError, ValueError, RecursionError):
         result["reason"] = "cache write unavailable"
+        if facts is not None:
+            result["facts_stored"] = False
     finally:
         if temp is not None:
             try:

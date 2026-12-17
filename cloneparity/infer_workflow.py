@@ -86,7 +86,8 @@ def infer(repo, language, source_roots=None, include_graph=False, cancel=None, c
         if language == "python":
             return python_graph(files, roots)
         return {"dotnet": dotnet_graph, "typescript": typescript_graph, "rust": rust_graph}[language](files)
-    graph, cache = cached_graph(cache_dir, files, language, roots, build)
+    graph, cache = cached_graph(cache_dir, files, language, roots, build,
+                                incremental_python=(language == "python"))
     if language == "python":
         direct, unknown, ambiguous = changed & files.keys(), changed - files.keys(), []
     else:

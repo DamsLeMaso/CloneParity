@@ -67,8 +67,40 @@ class Graph:
         return sorted(result)
 
 
-def python_graph(files, roots):
-    """files maps repo-relative Python paths to bytes; roots are explicit import roots."""
+# Stable facts deliberately retain no AST, source text, literals or executable code.
+# The module names and import levels can be resolved again against a new graph.
+DYNAMIC_IMPORTS = {"__import__", "import_module", "exec", "eval", "run_module", "run_path"}
+FACT_WARNINGS = {"dynamic execution or import: " + name for name in DYNAMIC_IMPORTS} | {
+    "sys.path manipulation or inspection requires review",
+    "pytest plugin dependencies require review",
+}
+
+
+def python_facts(raw, path):
+    try:
+        tree = ast.parse(raw, filename=path)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    facts = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            facts.extend(["i", alias.name] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            facts.append(["f", node.level, node.module or "", [alias.name for alias in node.names]])
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ""
+            if name in DYNAMIC_IMPORTS:
+                facts.append(["w", "dynamic execution or import: " + name])
+        elif isinstance(node, ast.Attribute) and node.attr == "path" and isinstance(node.value, ast.Name) and node.value.id == "sys":
+            facts.append(["w", "sys.path manipulation or inspection requires review"])
+        elif isinstance(node, ast.Name) and node.id == "pytest_plugins":
+            facts.append(["w", "pytest plugin dependencies require review"])
+    return facts
+
+
+def python_graph(files, roots, fact_provider=None):
+    """Resolve imports against the CURRENT module index, optionally reusing syntax facts."""
     graph = Graph(files)
     modules = defaultdict(set)
     names = defaultdict(set)
@@ -88,46 +120,39 @@ def python_graph(files, roots):
         for n in range(1, len(parts) + 1):
             for target in modules.get('.'.join(parts[:n]), ()):
                 graph.link(path, target)
+    provider = fact_provider or (lambda path, raw: python_facts(raw, path))
     for path, raw in sorted(files.items()):
-        try:
-            tree = ast.parse(raw, filename=path)
-        except (SyntaxError, ValueError, RecursionError):
+        facts = provider(path, raw)
+        if facts is None:
             graph.issue(path, 'Python syntax unavailable')
             continue
-        for name in names[path]:
-            resolve(path, name)  # package initializers can execute before a submodule
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    resolve(path, alias.name)
-            elif isinstance(node, ast.ImportFrom):
+        for name in sorted(names[path]):
+            resolve(path, name)
+        for fact in facts:
+            if fact[0] == "i":
+                resolve(path, fact[1])
+            elif fact[0] == "f":
+                _, level, module, aliases = fact
                 bases = set()
-                if node.level:
-                    for name in names[path]:
+                if level:
+                    for name in sorted(names[path]):
                         package = name.split('.') if path.endswith('/__init__.py') else name.split('.')[:-1]
-                        if len(package) < node.level:
+                        if len(package) < level:
                             graph.issue(path, 'relative import outside known package')
                             continue
-                        prefix = package[:len(package) - node.level + 1]
-                        bases.add('.'.join(prefix + ([node.module] if node.module else [])))
-                elif node.module:
-                    bases.add(node.module)
-                for base in bases:
+                        prefix = package[:len(package) - level + 1]
+                        bases.add('.'.join(prefix + ([module] if module else [])))
+                elif module:
+                    bases.add(module)
+                for base in sorted(bases):
                     resolve(path, base)
-                    for alias in node.names:
-                        if alias.name == '*':
+                    for alias in aliases:
+                        if alias == '*':
                             graph.issue(path, 'star import requires review')
                         else:
-                            resolve(path, base + '.' + alias.name)
-            elif isinstance(node, ast.Call):
-                fn = node.func
-                name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ''
-                if name in {'__import__', 'import_module', 'exec', 'eval', 'run_module', 'run_path'}:
-                    graph.issue(path, 'dynamic execution or import: ' + name)
-            elif isinstance(node, ast.Attribute) and node.attr == 'path' and isinstance(node.value, ast.Name) and node.value.id == 'sys':
-                graph.issue(path, 'sys.path manipulation or inspection requires review')
-            elif isinstance(node, ast.Name) and node.id == 'pytest_plugins':
-                graph.issue(path, 'pytest plugin dependencies require review')
+                            resolve(path, base + '.' + alias)
+            else:
+                graph.issue(path, fact[1])
     return graph
 
 
