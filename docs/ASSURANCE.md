@@ -199,6 +199,7 @@ inference logic. See [Requests](https://github.com/psf/requests/tree/v2.32.5).
   Cargo metadata) must fail closed on stale or incomplete graphs.
 - Persistent caching only with explicit hermetic inputs or separately
   trusted receipts; no cache-as-proof in normal developer shells.
-- Independent test manifests, mutation checks, trusted CI integration,
-  MCP planning and bounded cancellable execution adapters.
+- Independent test manifests, mutation checks and trusted CI integration.
+  MCP snapshot proof now uses explicit reviewed contracts and cooperative
+  process cancellation; other execution workflows remain CLI-only.
 - Publish actual results and limitations, not invented speedups.

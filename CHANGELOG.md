@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- MCP working-snapshot proof: reviewed command/snapshot contract, explicit execution, compact receipts and cooperative cancellation. Cleanup failure now invalidates an otherwise passing proof verdict.
+
 - Opt-in single-slot, content-addressed advisory dependency graph cache; exact parser and runtime identity, bounded size, atomic replacement and corruption fallback. No test verdict is reused.
 
 - Advisory TypeScript package/project-reference and Rust Cargo manifest graphs, including local and inherited path dependencies. No project execution; Rust inference requires Python 3.11+.

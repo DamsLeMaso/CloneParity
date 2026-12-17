@@ -134,6 +134,28 @@ TOOLS.append({
     }, "required": ["repo", "language"], "additionalProperties": False},
     "annotations": {"readOnlyHint": True, "openWorldHint": False}
 })
+TOOLS.append({
+    "name": "cloneparity_prove",
+    "title": "Plan or verify an exact working snapshot",
+    "description": ("Plan by default: capture working changes and return a command/snapshot contract SHA-256. "
+                    "Execution requires execute=true and the exact reviewed contract hash from the plan. "
+                    "Uses independent private checkouts; optional comparison with unchanged HEAD. "
+                    "A result describes only the trusted command and captured working snapshot. "
+                    "Not an OS sandbox; trusted commands can access the host. Cancellation stops running "
+                    "test processes cooperatively; Git preparation is not interruptible by this adapter."),
+    "inputSchema": {"type": "object", "properties": {
+        "repo": {"type": "string"},
+        "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "setup": {"type": "string"},
+        "timeout": {"type": "number", "default": 600},
+        "repeat": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+        "against_head": {"type": "boolean", "default": False},
+        "isolate_env": {"type": "boolean", "default": False},
+        "execute": {"type": "boolean", "default": False},
+        "expect_contract": {"type": "string"}
+    }, "required": ["repo", "argv"], "additionalProperties": False},
+    "annotations": _RUNS_COMMANDS,
+})
 _TOOL_NAMES = {t["name"] for t in TOOLS}
 
 
@@ -191,6 +213,9 @@ def call_tool(name: str, args: dict, log=None, cancel=None) -> dict:
     repo = args.get("repo")
     if not isinstance(repo, str) or not repo:
         raise InvalidParams("'repo' is required")
+    if name == "cloneparity_prove":
+        from .mcp_proof import call_proof
+        return call_proof(repo, args, log, cancel)
     if name == "cloneparity_infer":
         from .infer_workflow import infer
         from .workflow import _redact
@@ -317,6 +342,10 @@ class Server:
                                cancel=event)
             if not event.is_set():  # no response to a cancelled request
                 self._reply(mid, result)
+        except KeyboardInterrupt:
+            if not event.is_set():
+                self._reply(mid, {"content": [{"type": "text", "text": "verification interrupted"}],
+                                  "isError": True})
         except (GitError, UsageError, ValueError, OSError) as exc:
             self._reply(mid, {"content": [{"type": "text", "text": f"cloneparity error: {clean_text(str(exc))}"}],
                               "isError": True})

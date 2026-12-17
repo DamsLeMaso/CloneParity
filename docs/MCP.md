@@ -200,3 +200,14 @@ reviewed external `policy` path. It returns impact and protected-path
 findings plus exact snapshot/policy hashes, never runs tests and never
 claims acceptance. See [Assurance](ASSURANCE.md). Execution commands remain
 CLI-only until bounded cancellation is integrated and validated in MCP.
+
+## Working-snapshot proof MCP (unreleased)
+
+`cloneparity_prove` takes `repo` and an explicit `argv` array. The default
+is a plan; review its contract_sha256, command, setup and snapshot before
+execution. Send the same arguments with execute=true and expect_contract
+set to that hash. Different commands, options or snapshots are refused.
+The response contains compact evidence and timings, without output tails.
+Cancellation propagates to the existing process-tree runner during tests;
+Git preparation and snapshot scanning remain cooperative boundaries, not
+hard-cancelled subprocesses. No operating-system isolation is claimed.

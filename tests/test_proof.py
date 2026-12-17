@@ -61,6 +61,19 @@ class ProofTests(unittest.TestCase):
         # Capture final working bytes, not just staged bytes.
         self.write("probe.py", (self.root / "probe.py").read_text() + "raise SystemExit(0)\n")
 
+    def test_cleanup_failure_cannot_return_pass(self):
+        from unittest.mock import patch
+        from cloneparity.gitutil import remove_tree
+        self.good_candidate()
+        def remove_and_report_failure(path):
+            result = remove_tree(path)
+            return False if path.name.startswith("cp-proof-") else result
+        with patch("cloneparity.proof.remove_tree", side_effect=remove_and_report_failure):
+            code, data, err = self.invoke()
+        self.assertEqual(code, 2, err)
+        self.assertFalse(data["cleanup_ok"])
+        self.assertEqual(data["snapshot_status"], "inconclusive")
+
     def test_candidate_fix_and_source_unchanged(self):
         self.good_candidate()
         before = (self.git("rev-parse", "HEAD"), self.git("ls-files", "--stage"),
