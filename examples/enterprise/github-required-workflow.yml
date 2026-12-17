@@ -31,7 +31,8 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install reviewed CloneParity wheel with mandatory hash
-        run: python -I -m pip install --only-binary=:all: --no-deps --require-hashes -r governance/cloneparity-requirements.txt
+        run: |
+          python -I -m pip install --only-binary=:all: --no-deps --require-hashes -r governance/cloneparity-requirements.txt
       - name: Checkout exact tested merge candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
