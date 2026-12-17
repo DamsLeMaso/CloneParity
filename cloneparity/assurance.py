@@ -145,11 +145,26 @@ def assure(args):
         data["acceptance"] = "protected_changes_require_review"
         data["harness_audit"] = audit_protected(root, snapshot, impact["protected"], _env(), _path)
         return data, 2
+    budget_fields = (args.worker_memory_mib, args.memory_budget_mib,
+                     args.worker_disk_mib, args.disk_budget_mib)
+    if args.jobs == "auto" and not all(value is not None for value in budget_fields):
+        raise UsageError("--jobs auto requires worker and total memory/disk budgets")
+    if args.jobs != "auto" and any(value is not None for value in budget_fields):
+        raise UsageError("batch resource budgets require --jobs auto")
+    selected_jobs = args.jobs
     if args.jobs is not None:
         if not args.affected:
             raise UsageError("--jobs requires --affected")
         data["batch_plan"] = {"requested_jobs": args.jobs, "enabled": scope == "affected",
                               "tasks": len(commands) * args.repeat}
+        if scope == "affected" and args.jobs == "auto":
+            from .batch_budget import host_capacity, plan_workers
+            resource_plan = plan_workers(len(commands) * args.repeat, *budget_fields, host_capacity())
+            data["batch_plan"]["resource_plan"] = resource_plan
+            selected_jobs = resource_plan["jobs"]
+            if selected_jobs == 0:
+                data["acceptance"] = "insufficient_batch_resources"
+                return data, 2
     if args.plan:
         return data, 0
     if args.expect_policy != policy_hash or args.expect_snapshot != snapshot.fingerprint:
@@ -181,7 +196,7 @@ def assure(args):
         from .batch_validation import validate_batch
         data["executed"] = True
         batch = validate_batch(root, snapshot, commands, policy["setup"], args.repeat,
-                               args.timeout, args.jobs, lambda: _load(root, args.policy)[1] == policy_hash)
+                               args.timeout, selected_jobs, lambda: _load(root, args.policy)[1] == policy_hash)
         data["proofs"] = batch.pop("proofs")
         data["source_unchanged"] = batch["source_unchanged"]
         data["acceptance"] = batch["status"]
@@ -301,6 +316,12 @@ def _bounded_float(low, high):
     return parse
 
 
+def _jobs(value):
+    if value == "auto":
+        return value
+    return _bounded_int(1, 4)(value)
+
+
 def add_parsers(sub, seconds):
     p = sub.add_parser("assure", help="plan or execute a reviewed test policy with protected paths")
     p.add_argument("--repo", default=".")
@@ -309,7 +330,10 @@ def add_parsers(sub, seconds):
     p.add_argument("--expect-snapshot")
     p.add_argument("--plan", action="store_true")
     p.add_argument("--affected", action="store_true", help="explicit partial test scope; never full acceptance")
-    p.add_argument("--jobs", type=_bounded_int(1, 4), help="opt-in shared-seed batch for independent affected commands; full fallback unchanged")
+    p.add_argument("--jobs", type=_jobs, help="opt-in shared-seed batch: 1..4 or auto with resource estimates; full fallback unchanged")
+    for option in ("worker-memory-mib", "memory-budget-mib", "worker-disk-mib", "disk-budget-mib"):
+        p.add_argument("--" + option, type=_bounded_int(1, 1024 * 1024),
+                       help="MiB estimate/budget for auto jobs, excluding shared overhead")
     p.add_argument("--repeat", type=int, choices=(1, 2, 3), default=1)
     p.add_argument("--timeout", type=seconds, default=600)
     p.add_argument("--prior-report", help="unsigned prior claim for comparison only")

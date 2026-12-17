@@ -174,3 +174,9 @@ million-path benchmark was rerun on Linux: 10.847 / 10.658 / 20.643 ms
 median for 1 / 100 / 1000 changes, respectively (five measurements per case,
 one warmup excluded). All 18 comparisons matched the expected paths.
 This is a robustness trade-off, not a claimed performance improvement.
+
+A refused protected Python edit now also includes a compact structural audit
+of the exact approved-base and candidate Git blobs. It does not read working
+file contents or run candidate code. New review signals are advisory only;
+changes remain refused regardless of audit result. Other languages still
+require independent review without this Python AST explanation.

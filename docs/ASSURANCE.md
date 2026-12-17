@@ -328,3 +328,52 @@ Its timings must be obtained independently; no values are claimed here.
 The CI package job retains the successfully smoke-tested candidate wheel,
 sdist, source archive, exact commit/tree IDs and SHA-256 manifest for seven
 days. This is not a public release or signed artifact attestation.
+
+### Additional Python review signals
+
+The AST audit reports new tautological conditions, identical assertion
+operands, mock/patch calls and result overrides, broad exception expectations,
+swallowed exceptions, unconditional early return before a direct check, and
+constant-disabled check branches. Existing identical signals do not count as
+new. No expression is evaluated; only bounded syntax patterns are inspected.
+Legitimate mocking and exception tests may be flagged. This is neither
+semantic equivalence nor evidence of intent. Counts are advisory and never
+override the protected-path refusal.
+
+### Resource-aware worker selection
+
+For an explicitly independent affected batch, `--jobs auto` selects at
+most four workers using CPU affinity/count, visible Linux cgroup v2 CPU
+quotas, Linux available-memory/headroom observations where available,
+temporary-volume free space, and caller-supplied memory/disk budgets.
+
+    cloneparity assure --repo /path/to/repo --policy /trusted/policy.json \
+      --affected --jobs auto --worker-memory-mib 512 --memory-budget-mib 2048 \
+      --worker-disk-mib 512 --disk-budget-mib 2048 --plan
+
+The four MiB inputs are explicit estimates and budgets; reserve shared
+seed, controller, OS and other applications' overhead before setting them.
+Review the normal policy/snapshot pins, then supply those pins for execution.
+Capacity is sampled again on execution, not assumed from the plan.
+If even one worker does not fit the estimates, or free disk cannot be
+read, the affected batch refuses before creating a seed. Unknown memory
+observations (including non-Linux hosts) use only the explicit memory
+budget. Linux cgroup detection is best effort for the conventional v2
+mount and visible ancestors; custom mounts and v1 are not detected.
+
+This is preflight sizing, not a hard memory/disk/CPU limit or dynamic
+throttling. Commands may exceed estimates; capacity may change mid-run.
+Manual jobs and ordinary full-fallback semantics are unchanged. Use
+an isolated resource-limited runner for hard enforcement. No change
+to acceptance: successful affected runs remain partial, exit 2.
+
+Local Linux integration: CPU quota detected at 4 logical CPUs, observed
+memory headroom 3533 MiB and temporary disk free space 30540 MiB.
+With explicit 2048 MiB budgets and 512 MiB/worker estimates, the planner
+selected four workers for ten tasks. Fixture tests also exercised
+ancestor quota/memory constraints and refusal on insufficient resources.
+These are capacity observations, not measured per-worker consumption.
+
+References: Python os.cpu_count/process_cpu_count/sched_getaffinity
+(https://docs.python.org/3/library/os.html) and Linux cgroup v2
+(https://docs.kernel.org/admin-guide/cgroup-v2.html).

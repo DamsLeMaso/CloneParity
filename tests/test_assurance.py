@@ -202,6 +202,34 @@ class AssuranceTests(unittest.TestCase):
         self.assertEqual(data["acceptance"], "failed")
         self.assertTrue(data["batch"]["cleanup_ok"])
 
+    def test_auto_batch_resources_limit_workers_and_refuse_insufficient_budget(self):
+        self.write("src/core/a.txt", "1")
+        for name in ("core", "api", "ui"):
+            self.policy["components"][name]["command"] = [sys.executable, "probe.py", name]
+        self.save_policy()
+        args = (*self.assure_args(), "--affected", "--jobs", "auto",
+                "--worker-memory-mib", "512", "--memory-budget-mib", "2048",
+                "--worker-disk-mib", "512", "--disk-budget-mib", "2048")
+        capacity = dict(cpus=8, memory_mib=1024, disk_mib=8192, observed=[])
+        with patch("cloneparity.batch_budget.host_capacity", return_value=capacity):
+            code, preview, err = self.invoke("assure", *args, "--plan")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(preview["batch_plan"]["resource_plan"]["jobs"], 2)
+            pin = ("--expect-policy", preview["policy_sha256"], "--expect-snapshot", preview["snapshot_sha256"])
+            code, data, err = self.invoke("assure", *args, *pin)
+            self.assertEqual(code, 2, err)
+            self.assertEqual(data["acceptance"], "partial_pass")
+            self.assertEqual(data["batch"]["jobs"], 2)
+            self.assertEqual(data["batch"]["completed_runs"], 3)
+            self.assertTrue(data["batch"]["cleanup_ok"])
+        with patch("cloneparity.batch_budget.host_capacity", return_value=dict(capacity, disk_mib=0)), \
+                patch("cloneparity.batch_validation.validate_batch") as batch:
+            code, data, err = self.invoke("assure", *args, *pin)
+            self.assertEqual(code, 2, err)
+            self.assertEqual(data["acceptance"], "insufficient_batch_resources")
+            self.assertFalse(data["executed"])
+            batch.assert_not_called()
+
     def test_batch_full_fallback_and_stale_policy_never_partial_pass(self):
         from cloneparity.batch_validation import _execute
         self.write("src/core/a.txt", "1")

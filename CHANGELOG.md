@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Extended advisory Python harness review with new tautologies, identical operands, swallowed exceptions, broad exception checks, mock overrides and unreachable direct checks; exact committed-blob audit on protected gate refusals.
+
+- Opt-in resource-aware worker planning for affected batches, bounded by explicit memory/disk estimates and available capacity; no hard resource enforcement.
+
 - Opt-in bounded affected-command batches with one private seed, independent fresh checkouts, and wave-level source/policy revalidation. Never full acceptance.
 
 - Experimental coverage-plan: pinned baseline pytest contexts, bounded test prioritization for early feedback, and a reproducible controlled NetworkX benchmark. Full acceptance remains mandatory.
