@@ -158,6 +158,26 @@ See [TypeScript project references](https://www.typescriptlang.org/docs/handbook
 and [Cargo workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html).
 An evaluated compiler/Cargo metadata adapter is a separate future step.
 
+## Opt-in analysis cache
+
+    cloneparity infer --language python --cache-dir /outside/existing-cache-directory
+
+The directory must be outside the source. It holds a single
+`cloneparity-graph-v1.json` slot (maximum 16 MiB), replaced atomically.
+A new input identity replaces the old graph; there is no growing history.
+The key includes every scanned path and file byte, language, import roots,
+Python runtime and the exact installed parser/cache implementation bytes.
+An unchanged graph can be reused even when non-manifest implementation
+files change; ownership and impact are recomputed for the current snapshot.
+The implementation still reads all scanned inputs to hash them, so savings
+must be measured end-to-end. A corrupt recognized entry is recomputed;
+unrecognized, linked or oversized entries are preserved. Remove the single
+cache file manually to clear it. Cache files contain path and diagnostic
+metadata, not source contents. Use a private, trusted directory, not shared
+agent-writable state. Checksums detect corruption, not malicious authorship.
+MCP inference remains read-only and does not use this cache.
+No test execution or pass verdict is ever cached by this adapter.
+
 ## Initial public-code measurement
 
 On Linux/Python 3.13, the 18 Python modules of Requests 2.32.5 were read from

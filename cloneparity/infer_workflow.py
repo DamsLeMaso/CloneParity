@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import json
 import stat
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+import sys
 
 from .engine import UsageError
 from .gitutil import git, repo_root
@@ -12,6 +13,7 @@ from .inference import (MAX_FILES, MAX_BYTES, MAX_FILE_BYTES, python_graph,
 from .proof import _capture, _path, _relative
 from .experiments import LIMIT
 from .workspace import is_link
+from .graph_cache import cached_graph
 from .manifest_graph import is_typescript_manifest, typescript_graph, rust_graph
 
 PROJECT_SUFFIXES = (".csproj", ".fsproj", ".vbproj")
@@ -46,13 +48,20 @@ def _cancelled(cancel):
         raise UsageError("inference cancelled")
 
 
-def infer(repo, language, source_roots=None, include_graph=False, cancel=None):
+def infer(repo, language, source_roots=None, include_graph=False, cancel=None, cache_dir=None):
     if language not in {"python", "dotnet", "typescript", "rust"}:
         raise UsageError("language must be python, dotnet, typescript or rust")
     if language != "python" and source_roots:
         raise UsageError("source roots apply only to Python")
     roots = _roots(source_roots) if language == "python" else []
     root = repo_root(repo)
+    if language == "rust" and sys.version_info < (3, 11):
+        raise UsageError("Rust inference requires Python 3.11+")
+    if cache_dir is not None:
+        directory = Path(cache_dir).absolute()
+        if is_link(directory) or not directory.is_dir() or directory.resolve().is_relative_to(root):
+            raise UsageError("cache requires an existing non-linked directory outside the source")
+        cache_dir = directory.resolve()
     _cancelled(cancel)
     snapshot = _capture(root, LIMIT)
     tracked = {p for p in git(["ls-files", "-z"], root).split("\0") if p}
@@ -73,11 +82,14 @@ def infer(repo, language, source_roots=None, include_graph=False, cancel=None):
         files[name] = _read(root, name, remaining)
         remaining -= len(files[name])
     _cancelled(cancel)
+    def build():
+        if language == "python":
+            return python_graph(files, roots)
+        return {"dotnet": dotnet_graph, "typescript": typescript_graph, "rust": rust_graph}[language](files)
+    graph, cache = cached_graph(cache_dir, files, language, roots, build)
     if language == "python":
-        graph = python_graph(files, roots)
         direct, unknown, ambiguous = changed & files.keys(), changed - files.keys(), []
     else:
-        graph = {"dotnet": dotnet_graph, "typescript": typescript_graph, "rust": rust_graph}[language](files)
         direct, unknown, ambiguous = owners(files, changed - deleted, graph.linked_inputs)
         unknown = set(unknown) | deleted
     data = describe(graph, direct, unknown, ambiguous, include_graph)
@@ -97,7 +109,7 @@ def infer(repo, language, source_roots=None, include_graph=False, cancel=None):
         raise UsageError("source snapshot changed during inference; discard the graph")
     data.update(schema=1, language=language, source_head=snapshot.head,
                 snapshot_sha256=snapshot.fingerprint, source_roots=roots,
-                scanned_bytes=MAX_BYTES - remaining, source_unchanged=True,
+                scanned_bytes=MAX_BYTES - remaining, source_unchanged=True, graph_cache=cache,
                 deleted_paths=sorted(deleted),
                 limitations=["Static graph only; dynamic dependencies and external inputs are not complete.",
                              "No project commands ran, no tests selected for acceptance, no proof-cache hit.",
@@ -111,10 +123,11 @@ def add_parser(sub):
     p.add_argument("--language", required=True, choices=("python", "dotnet", "typescript", "rust"))
     p.add_argument("--source-root", action="append", default=[])
     p.add_argument("--graph", action="store_true", help="include static adjacency lists")
+    p.add_argument("--cache-dir", help="existing external directory for one bounded advisory graph cache slot")
 
 
 def run(args):
     from .workflow import _redact
-    data = infer(args.repo, args.language, args.source_root, args.graph)
+    data = infer(args.repo, args.language, args.source_root, args.graph, cache_dir=args.cache_dir)
     print(json.dumps(_redact(data), indent=2, ensure_ascii=True))
     return 0

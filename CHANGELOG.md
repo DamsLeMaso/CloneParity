@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Opt-in single-slot, content-addressed advisory dependency graph cache; exact parser and runtime identity, bounded size, atomic replacement and corruption fallback. No test verdict is reused.
+
 - Advisory TypeScript package/project-reference and Rust Cargo manifest graphs, including local and inherited path dependencies. No project execution; Rust inference requires Python 3.11+.
 
 - Advisory, bounded static Python import and literal .NET ProjectReference inference via CLI and read-only MCP. Reports affected paths/projects and uncertainty without running project code or claiming test coverage.

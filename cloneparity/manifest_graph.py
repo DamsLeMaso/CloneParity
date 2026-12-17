@@ -124,7 +124,11 @@ def typescript_graph(files):
             else:
                 for value in ext:
                     _at(graph, path, value, "tsconfig.json", "TypeScript extends")
-            if any(k in data for k in ("files", "include", "exclude")) or "paths" in data.get("compilerOptions", {}):
+            options = data.get("compilerOptions", {})
+            if not isinstance(options, dict):
+                graph.issue(path, "invalid TypeScript compilerOptions")
+                options = {}
+            if any(k in data for k in ("files", "include", "exclude")) or "paths" in options:
                 graph.issue(path, "TypeScript source ownership/module aliases not evaluated")
     # Package and config in one directory are related; use a star instead of a clique.
     for members in directories.values():
