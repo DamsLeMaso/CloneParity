@@ -84,9 +84,24 @@ class CommitGateTests(unittest.TestCase):
     def test_divergence_and_replacement_ref(self):
         (self.root / "new.txt").write_text("committed")
         head = self.commit("candidate")
+        self.git("checkout", "--detach", self.base)
+        (self.root / "diverged.txt").write_text("different branch")
+        diverged = self.commit("diverged")
+        with self.assertRaises(DeltaError):
+            committed_delta(self.root, os.environ, head, diverged)
         self.git("replace", self.base, head)
         with self.assertRaises(DeltaError):
             committed_delta(self.root, os.environ, self.base, head)
+
+    def test_build_inputs_require_review_even_without_explicit_protection(self):
+        (self.root / "App.csproj").write_text("<Project/>")
+        head = self.commit("change build input")
+        with patch("cloneparity.commit_gate.prove") as run:
+            code, data, err = self.invoke(head)
+            self.assertEqual(code, 2, err)
+            self.assertEqual(data["status"], "protected_changes_require_review")
+            self.assertIn("App.csproj", data["protected_paths"])
+            run.assert_not_called()
 
     def test_policy_change_during_proof_refuses_acceptance(self):
         from cloneparity.proof import prove

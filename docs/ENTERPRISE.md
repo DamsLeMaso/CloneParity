@@ -27,8 +27,11 @@ tests, never affected-only tests or a cached verdict. A preview exits 2.
 A zero exit requires fresh successful command runs, unchanged captured
 source, unchanged policy and successful temporary cleanup. The report
 contains exact commit and policy identities and compact result counts.
-Legitimate protected edits need independent review and a newly approved
-base/policy; the gate does not approve changes itself.
+Build/dependency inputs and policy global inputs also require independent
+review, not just files explicitly marked protected. Legitimate protected
+edits need a newly approved base/policy; the gate does not approve changes
+itself. Git delta output is bounded; local Git preparation is not a hard
+deadline and should be covered by the CI runner timeout.
 
 ## Trust boundary
 

@@ -44,8 +44,10 @@ def evaluate(args):
         return refuse("commit_delta_unavailable")
     impact = plan(policy, changes)
     data["changed_path_count"] = len(changes)
-    data["protected_paths"] = impact["protected"]
-    if impact["protected"]:
+    # The committed gate also treats build/dependency inputs as reviewed
+    # evaluator inputs, even if local assurance would only force full tests.
+    data["protected_paths"] = sorted(set(impact["protected"]) | set(impact["global"]))
+    if data["protected_paths"]:
         return refuse("protected_changes_require_review")
     if args.plan:
         data["status"] = "planned"
