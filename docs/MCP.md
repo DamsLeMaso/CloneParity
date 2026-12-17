@@ -192,3 +192,11 @@ printf '%s\n' \
 | OpenCode | 2.4.1 | server connected and tools listed (`opencode mcp list`); a model-driven run was attempted on 2026-12-13 and stopped at the provider, whose API key had expired |
 | Claude Code | 2.1.325 | 2026-12-14: server connected (`claude mcp list`, isolated config) and plugin manifest valid (`claude plugin validate .`); no model-driven run (a `claude -p` run on 2026-12-13 stopped at login before any tool call) |
 | Cursor | - | not tested; config from Cursor's documentation |
+
+## Research-preview assurance planner (unreleased)
+
+`cloneparity_assurance_plan` accepts a local `repo` and independently
+reviewed external `policy` path. It returns impact and protected-path
+findings plus exact snapshot/policy hashes, never runs tests and never
+claims acceptance. See [Assurance](ASSURANCE.md). Execution commands remain
+CLI-only until bounded cancellation is integrated and validated in MCP.

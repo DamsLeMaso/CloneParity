@@ -107,6 +107,19 @@ TOOLS = [
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
 ]
+TOOLS.append({
+    "name": "cloneparity_assurance_plan",
+    "title": "Plan reviewed snapshot assurance without running tests",
+    "description": ("Read a user-reviewed external JSON dependency policy and inspect a local Git working "
+                    "snapshot. Return exact policy and snapshot hashes, affected components, protected edits "
+                    "and conservative full-test fallback reasons. Does not execute any test or provide a "
+                    "pass verdict. Do not treat this plan or a partial test as complete acceptance."),
+    "inputSchema": {"type": "object", "properties": {
+        "repo": {"type": "string", "description": "Local Git repository path"},
+        "policy": {"type": "string", "description": "Explicit reviewed external JSON policy path"}
+    }, "required": ["repo", "policy"], "additionalProperties": False},
+    "annotations": {"readOnlyHint": True, "openWorldHint": False}
+})
 _TOOL_NAMES = {t["name"] for t in TOOLS}
 
 
@@ -164,6 +177,15 @@ def call_tool(name: str, args: dict, log=None, cancel=None) -> dict:
     repo = args.get("repo")
     if not isinstance(repo, str) or not repo:
         raise InvalidParams("'repo' is required")
+    if name == "cloneparity_assurance_plan":
+        policy = _get(args, "policy", str)
+        if not policy:
+            raise InvalidParams("'policy' is required")
+        from .assurance import preview
+        from .workflow import _redact
+        data = _redact(preview(repo, policy))
+        return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=True)}],
+                "structuredContent": data, "isError": False}
     if name == "cloneparity_list":
         found = Analyzer(repo, _options(args)).discover()
         data = {"candidates": [{"kind": c.kind, "path": c.path} for c in found.candidates],

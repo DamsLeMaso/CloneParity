@@ -81,9 +81,12 @@ def parse_policy(raw):
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs)
     except (UnicodeError, RecursionError, json.JSONDecodeError) as exc:
         raise PolicyError("invalid policy JSON") from exc
-    _keys(data, ("schema", "full", "components"), ("protected", "global_inputs", "setup"))
+    _keys(data, ("schema", "base", "full", "components"), ("protected", "global_inputs", "setup"))
     if type(data["schema"]) is not int or data["schema"] != SCHEMA:
         raise PolicyError("unsupported policy schema")
+    base = data["base"]
+    if not isinstance(base, str) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", base):
+        raise PolicyError("base must be the independently reviewed full Git object ID")
     full = _argv(data["full"])
     setup = data.get("setup")
     if setup is not None and (not isinstance(setup, str) or not setup.strip() or "\0" in setup):
@@ -106,7 +109,7 @@ def parse_policy(raw):
                             "command": _argv(item["command"])}
     if len(protected) + len(global_inputs) + sum(len(c["paths"]) for c in normalized.values()) > MAX_PATTERNS:
         raise PolicyError("policy exceeds path-prefix budget")
-    return {"schema": SCHEMA, "full": full, "setup": setup, "protected": protected,
+    return {"schema": SCHEMA, "base": base, "full": full, "setup": setup, "protected": protected,
             "global_inputs": global_inputs, "components": normalized}
 
 
@@ -139,7 +142,8 @@ def plan(policy, changes):
     for path, kind in sorted(changes):
         if protection(path, policy):
             protected.append(path)
-        if matches(path, policy["global_inputs"]) or path.casefold().split("/")[-1] in GLOBAL_NAMES:
+        if (matches(path, policy["global_inputs"]) or path.casefold().split("/")[-1] in GLOBAL_NAMES
+                or path.casefold().endswith((".csproj", ".fsproj", ".vbproj", ".sln", ".slnx", ".props", ".targets"))):
             global_changes.append(path)
         if kind == "deleted":
             deleted.append(path)

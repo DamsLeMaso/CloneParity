@@ -61,10 +61,12 @@ def inspect_policy(repo, policy_path):
 
 
 def preview(repo, policy_path):
-    _, snapshot, _, policy_hash, impact = inspect_policy(repo, policy_path)
-    return {"schema": 1, "source_head": snapshot.head, "snapshot_sha256": snapshot.fingerprint,
-            "policy_sha256": policy_hash, "impact": impact, "executed": False,
-            "acceptance": "not_executed",
+    _, snapshot, policy, policy_hash, impact = inspect_policy(repo, policy_path)
+    status = ("stale_base" if snapshot.head != policy["base"] else
+              "protected_changes_require_review" if impact["protected"] else "not_executed")
+    return {"schema": 1, "source_head": snapshot.head, "approved_base": policy["base"],
+            "snapshot_sha256": snapshot.fingerprint, "policy_sha256": policy_hash,
+            "impact": impact, "executed": False, "acceptance": status,
             "limitations": ["Declared dependencies may be incomplete; unknown paths force full tests.",
                             "Protected edits require independent review. This is not a security sandbox."]}
 
@@ -90,7 +92,8 @@ def assure(args):
     commands = impact["commands"] if scope == "affected" else [policy["full"]]
     identity = digest([__version__, snapshot.fingerprint, policy_hash, scope, commands,
                        args.repeat, args.timeout])
-    data = {"schema": 1, "source_head": snapshot.head, "snapshot_sha256": snapshot.fingerprint,
+    data = {"schema": 1, "source_head": snapshot.head, "approved_base": policy["base"],
+            "snapshot_sha256": snapshot.fingerprint,
             "policy_sha256": policy_hash, "evidence_identity": identity, "scope": scope,
             "impact": impact, "executed": False, "acceptance": "not_executed", "proofs": [],
             "source_unchanged": None, "prior_evidence": _prior(root, args.prior_report, identity),
@@ -98,6 +101,9 @@ def assure(args):
                             "Partial tests cannot establish full acceptance.",
                             "Prior claims are unsigned; no proof-cache acceptance or execution skipping.",
                             "The graph is declared, not inferred; commands are not sandboxed."]}
+    if snapshot.head != policy["base"]:
+        data["acceptance"] = "stale_base"
+        return data, 2
     if args.expect_policy is not None and args.expect_policy != policy_hash:
         data["acceptance"] = "stale_policy"
         return data, 2
@@ -126,6 +132,7 @@ def assure(args):
                                "cleanup_ok": proof["cleanup_ok"], "source_unchanged": proof["source_unchanged"],
                                "runs": [{"status": x["status"], "exit_code": x["exit_code"],
                                          "seconds": x["duration_seconds"]} for x in proof["candidate_runs"]]})
+        data["source_unchanged"] = proof["source_unchanged"]
         if not proof["cleanup_ok"] or not proof["source_unchanged"] or code != 0:
             data["acceptance"] = "failed" if code == 1 and proof["cleanup_ok"] and proof["source_unchanged"] else "inconclusive"
             return data, 1 if data["acceptance"] == "failed" else 2
@@ -166,6 +173,8 @@ def _experiment(args):
         data["status"] = "inconclusive"
         data["reason"] = "no working changes"
         return data, 2
+    if args.action == "hunt" and len(paths) > 256:
+        raise UsageError("hunt supports at most 256 changed files; split the candidate into reviewed increments")
     budget = args.max_experiments if args.action == "hunt" else 2 * (args.pairs + args.warmup)
     with Session(root, snapshot, command, args.setup, args.timeout, budget) as session:
         if args.action == "hunt":

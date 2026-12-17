@@ -80,7 +80,7 @@ class Session:
                 raise Inconclusive("source changed before command")
             outcome = _execute(self.command, self.setup, dest, self.env, self.timeout, log)
             # Do not keep full output in every experiment report.
-            self.runs.append({"label": label, "paths": sorted(paths), "snapshot": subset.fingerprint,
+            self.runs.append({"label": label, "path_count": len(paths), "snapshot": subset.fingerprint,
                               "status": outcome["status"], "exit_code": outcome["exit_code"],
                               "command_seconds": outcome["command_duration_seconds"],
                               "checkout": method})

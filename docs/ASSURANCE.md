@@ -22,6 +22,7 @@ independently. Example:
 
     {
       "schema": 1,
+      "base": "FULL_REVIEWED_HEAD_OBJECT_ID",
       "full": ["python", "-m", "unittest", "discover"],
       "protected": ["qa/", "scripts/check.py"],
       "global_inputs": ["shared-config/"],
@@ -38,7 +39,11 @@ independently. Example:
       }
     }
 
-Paths are literal repo-relative files or directory prefixes ending in /.
+Replace the base placeholder with the independently approved full Git HEAD
+object ID. A changed HEAD is refused, even if an agent committed protected
+edits before running the plan. Review the new base and update the external
+policy only after independent approval. Paths are literal repo-relative
+files or directory prefixes ending in /.
 No glob or shell interpolation. Matching is conservative case-insensitive.
 An optional setup shell string is trusted. Unknown paths, deletions, global
 inputs, no affected components or all affected components trigger full
@@ -69,7 +74,7 @@ materialized independently from a private seed; no writes to the source.
 Experiments count actual command runs, default two repeats per subset.
 Only after fresh confirmation of the subset and all single removals is
 1-minimality reported. Budget exhaustion or inconsistent results remain
-inconclusive, possibly with suspected paths. Whole-file granularity;
+inconclusive, possibly with suspected paths. Whole-file granularity (maximum 256 changed paths);
 not necessarily a globally smallest subset. --failure-contains can
 require a literal marker in the redacted output tail, in addition to
 matching the candidate exit code. This is not semantic failure identity.
