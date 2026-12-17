@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Opt-in authenticated local full-test receipt cache with explicit reuse, expiry and environment/policy/snapshot invalidation. Cached results are distinct from fresh passes; trust in external inputs and key is required.
+
+- Incremental Python syntax-fact reuse on graph misses, with fresh resolution, bounded storage and randomized differential tests.
+- Advisory protected Python harness AST comparison: removed tests/checks, skip markers and trivial assertions. Never overrides protected-path refusal.
+
+- Performance Guard collects platform-specific command CPU and memory counters, with an explicit optional resource gate. POSIX max RSS and Windows job peak committed bytes are not interchangeable.
+
+- MCP working-snapshot proof: reviewed command/snapshot contract, explicit execution, compact receipts and cooperative cancellation. Cleanup failure now invalidates an otherwise passing proof verdict.
+
+- Opt-in single-slot, content-addressed advisory dependency graph cache; exact parser and runtime identity, bounded size, atomic replacement and corruption fallback. No test verdict is reused.
+
+- Advisory TypeScript package/project-reference and Rust Cargo manifest graphs, including local and inherited path dependencies. No project execution; Rust inference requires Python 3.11+.
+
+- Advisory, bounded static Python import and literal .NET ProjectReference inference via CLI and read-only MCP. Reports affected paths/projects and uncertainty without running project code or claiming test coverage.
+
+- Research preview: external pinned impact policy, protected-path gate, unsigned evidence matching, bounded regression reduction and paired command performance comparison. No persistent cache can bypass acceptance.
+
+- Experimental Guardian Stop-hook preview and explicit new-file installation for Claude Code and Codex. The local adapter is testable without model calls; actual client integration is not yet validated.
+- Experimental `verify-patch`, `repair-missing` and `battle` workflows for scoped test evidence, without applying changes to the source.
+- Independent object-copy checkouts by default with transport fallback; bounded optional reuse checks and phase timing reports. Measured on a private Windows pilot; speedups vary by workload.
+
 - Experimental `prove` command tests an uncommitted working snapshot without committing or copying ignored untracked state; optional independent HEAD comparison, repeated runs, and SHA-256 evidence report. Rejects unsupported or unsafe snapshots rather than silently dropping changes.
 
 - Configure a reviewed test command once with `init`, preview it with `run --plan`, and get a concise acceptance verdict with `run` (or JSON with `--json`).

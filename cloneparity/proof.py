@@ -354,19 +354,29 @@ def _overlay(root, dest, snapshot):
             raise UsageError("snapshot copy verification failed: " + clean_text(e.path))
 
 
-def _execute(command, setup, cwd, env, timeout, log_dir):
+def _check_cancel(cancel):
+    if cancel is not None and cancel.is_set():
+        raise KeyboardInterrupt
+
+
+def _execute(command, setup, cwd, env, timeout, log_dir, cancel=None, collect_resources=False):
+    _check_cancel(cancel)
     start = time.monotonic()
+    setup_duration = None
     env = dict(env)
     if os.name != "nt":
         env["PWD"] = str(cwd)
     phase = "command"
     if setup:
         phase = "setup"
-        result = run_command(setup, cwd, env, timeout, log_dir / "setup.log", 8)
+        result = run_command(setup, cwd, env, timeout, log_dir / "setup.log", 8, cancel=cancel)
+        setup_duration = result.duration
         if result.passed:
             phase = "command"
     if phase == "command":
-        result = run_command(command, cwd, env, timeout, log_dir / "command.log", 8)
+        _check_cancel(cancel)
+        result = run_command(command, cwd, env, timeout, log_dir / "command.log", 8, cancel=cancel,
+                             collect_resources=collect_resources)
     # A setup failure means the requested test did not run. Do not compare
     # infrastructure/setup failures with actual command failures.
     status = "passed" if result.passed else (
@@ -374,6 +384,9 @@ def _execute(command, setup, cwd, env, timeout, log_dir):
         or result.returncode is None else "failed")
     return {"status": status, "phase": phase, "exit_code": result.returncode,
             "timed_out": result.timed_out, "duration_seconds": round(time.monotonic() - start, 3),
+            "command_duration_seconds": result.duration if phase == "command" else None,
+            "setup_duration_seconds": setup_duration,
+            "resources": result.resources if phase == "command" else None,
             "error": clean_text(result.error), "output_tail": clean_text(result.output_tail)}
 
 
@@ -385,7 +398,18 @@ def _timed(timings, key, fn, *args):
         timings[key] += time.monotonic() - start
 
 
-def prove(args, command, setup):
+def prove(args, command, setup, cancel=None):
+    """Ensure callers cannot receive a successful verdict after cleanup failed."""
+    data, code = _prove(args, command, setup, cancel)
+    if data.get("cleanup_ok") is False:
+        data["snapshot_status"] = "inconclusive"
+        data["comparison"] = None
+        return data, 2
+    return data, code
+
+
+def _prove(args, command, setup, cancel=None):
+    _check_cancel(cancel)
     started = time.monotonic()
     timings = dict.fromkeys(("capture", "seed", "checkout", "overlay", "execution",
                             "revalidation", "reuse_check", "cleanup"), 0.0)
@@ -456,7 +480,9 @@ def prove(args, command, setup):
         work.rmdir()
         raise UsageError("temporary proof directory must be outside the repository")
     try:
+        _check_cancel(cancel)
         seed = _timed(timings, "seed", _private_seed, root, work, snapshot.head)
+        _check_cancel(cancel)
         stats = data["checkout_reuse"]
 
         def fingerprint_checkout(dest):
@@ -472,6 +498,7 @@ def prove(args, command, setup):
             dest = None
             fingerprint = None
             for i in range(args.repeat):
+                _check_cancel(cancel)
                 reused = False
                 if dest is not None:
                     reasons = data["reuse_rejections"]
@@ -504,7 +531,7 @@ def prove(args, command, setup):
                 log_dir = work / f"log-{label}-{i + 1}"
                 log_dir.mkdir()
                 outcome = _timed(timings, "execution", _execute,
-                                 command, setup, dest, env, args.timeout, log_dir)
+                                 command, setup, dest, env, args.timeout, log_dir, cancel)
                 outcome["checkout_reused"] = reused
                 data["candidate_runs" if label == "candidate" else "head_runs"].append(outcome)
                 # Revalidate working bytes and staging after every command.

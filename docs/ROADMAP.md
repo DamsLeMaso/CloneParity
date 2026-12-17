@@ -1,8 +1,11 @@
 # Product roadmap: evidence-driven coding workflows
 
 The goal is to reduce real debugging time, not add commands merely to
-increase the feature count. These are proposed capabilities, not released
+increase the feature count. These include experimental candidate implementations, not released
 features. Each must earn its place through a reproducible use case.
+See [Advanced workflows](ADVANCED.md) for Guardian, verified patch handoff
+and Agent Battle. Real Claude Code/Codex sessions and cross-platform CI
+remain acceptance requirements.
 
 | Priority | Proposal | Acceptance evidence |
 | --- | --- | --- |

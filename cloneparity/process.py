@@ -20,6 +20,7 @@ class RunOutcome:
     duration: float
     output_tail: str
     error: str = ""
+    resources: dict | None = None
 
     @property
     def passed(self) -> bool:
@@ -61,6 +62,7 @@ class _WindowsJob:
                         ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
                         ("PeakJobMemoryUsed", ctypes.c_size_t)]
 
+        self._extended_type = _Extended
         job = k32.CreateJobObjectW(None, None)
         if not job:
             return
@@ -81,6 +83,31 @@ class _WindowsJob:
         ntdll.NtResumeProcess.argtypes = (ctypes.c_void_p,)
         ntdll.NtResumeProcess(handle)
         return ok
+
+    def resources(self):
+        """Job CPU and peak committed memory at command exit, before cleanup."""
+        import ctypes
+        from ctypes import wintypes
+
+        class Accounting(ctypes.Structure):
+            _fields_ = [("TotalUserTime", ctypes.c_int64), ("TotalKernelTime", ctypes.c_int64),
+                        ("ThisPeriodTotalUserTime", ctypes.c_int64), ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+                        ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
+                        ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD)]
+
+        query = self._k32.QueryInformationJobObject
+        query.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID)
+        query.restype = wintypes.BOOL
+        cpu = Accounting()
+        mem = self._extended_type()
+        if not query(self.handle, 1, ctypes.byref(cpu), ctypes.sizeof(cpu), None):
+            return {}
+        if not query(self.handle, 9, ctypes.byref(mem), ctypes.sizeof(mem), None):
+            return {}
+        return {"cpu_seconds": (cpu.TotalUserTime + cpu.TotalKernelTime) / 10000000,
+                "peak_memory_bytes": int(mem.PeakJobMemoryUsed),
+                "memory_kind": "peak_job_committed_memory",
+                "scope": "windows_job_at_root_exit"}
 
     def close(self, kill: bool = True) -> None:
         if self.handle:
@@ -131,7 +158,7 @@ def _tail(path: Path, lines: int) -> str:
     return "\n".join(text.splitlines()[-lines:]) if lines > 0 else ""
 
 
-def _wait(proc: subprocess.Popen, timeout: float | None, cancel) -> int:
+def _wait(proc: subprocess.Popen, timeout: float | None, cancel, counters=None) -> int:
     """proc.wait(timeout), raising KeyboardInterrupt when ``cancel`` (an
     object with is_set(), e.g. threading.Event) becomes set.
 
@@ -143,8 +170,10 @@ def _wait(proc: subprocess.Popen, timeout: float | None, cancel) -> int:
     a wait of about 49 days, so Ctrl+C took effect only when the command ended."""
     deadline = None if timeout is None else time.monotonic() + timeout
     delay = 0.0005
+    if counters is not None:
+        from .resources import poll_with_rusage
     while True:
-        code = proc.poll()
+        code = poll_with_rusage(proc, counters) if counters is not None else proc.poll()
         if code is not None:
             return code
         if cancel is not None and cancel.is_set():
@@ -159,7 +188,7 @@ def _wait(proc: subprocess.Popen, timeout: float | None, cancel) -> int:
 
 
 def run_command(command: Command, cwd: Path, env: dict, timeout: float | None,
-                log_path: Path, tail_lines: int = 20, cancel=None) -> RunOutcome:
+                log_path: Path, tail_lines: int = 20, cancel=None, collect_resources=False) -> RunOutcome:
     """Run ``command`` (a string goes through the shell) in ``cwd``.
 
     stdout and stderr go to ``log_path``. On timeout or interruption, the
@@ -191,8 +220,14 @@ def run_command(command: Command, cwd: Path, env: dict, timeout: float | None,
             job.close(kill=False)
             job = None
         timed_out = False
+        counters = {} if collect_resources else None
         try:
-            code: int | None = _wait(proc, timeout, cancel)
+            code: int | None = _wait(proc, timeout, cancel, counters if os.name != "nt" else None)
+            if collect_resources and job:
+                try:
+                    counters = job.resources()
+                except (OSError, AttributeError, ValueError):
+                    counters = {}
         except subprocess.TimeoutExpired:
             _kill_tree(proc)
             code, timed_out = None, True
@@ -207,4 +242,5 @@ def run_command(command: Command, cwd: Path, env: dict, timeout: float | None,
                 os.killpg(proc.pid, signal.SIGKILL)  # leftovers in the session
             except (ProcessLookupError, PermissionError):
                 pass
-    return RunOutcome(code, timed_out, time.monotonic() - start, _tail(log_path, tail_lines))
+    return RunOutcome(code, timed_out, time.monotonic() - start, _tail(log_path, tail_lines),
+                      resources=counters or None)
