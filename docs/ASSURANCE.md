@@ -61,8 +61,8 @@ Full tests run by default. Explicit --affected selects the partial
 commands if eligible. Partial pass exits 2, not 0, to prevent accidental
 full acceptance. Reports can be saved using --report /outside/new.json;
 --prior-report compares identity to a previous full claim but always
-executes tests again unless --plan. No persistent proof reuse until
-hermetic inputs or a separately trusted execution boundary exist.
+executes tests again unless --plan. Default validation always executes. Explicit authenticated local reuse is
+available only under the trust contract described below.
 
 ### Protected Python harness audit
 
@@ -81,6 +81,41 @@ protected-file block. It executes no project code and exposes no assertion
 expressions. Limits: 16 Python files, 256 KiB per version, 50,000 AST nodes
 and 1,000 check expressions per file. The base is read using literal Git
 paths and the working bytes must match the captured SHA-256.
+
+### Authenticated, explicit proof reuse
+
+For a trusted reproducible local environment, `assure` can optionally store
+one authenticated full-pass receipt outside the source. Provide
+`--proof-cache DIR --cache-key-file KEY --environment-manifest MANIFEST`
+with the same reviewed snapshot and policy pins as normal execution.
+The cache directory must already exist and be private (mode 0700 on POSIX).
+KEY must be a regular, nonlinked file of exactly 32 random bytes
+(mode 0600 on POSIX); keep it secret, never commit it. The environment
+manifest must describe the actual immutable external toolchain, dependencies,
+Git configuration, fixtures and other inputs. Reuse is not suitable for
+mutable services, time-dependent or nondeterministic tests.
+
+Fresh successful full runs create a bounded, authenticated receipt, with
+default lifetime 900 seconds (maximum 24 hours). Only adding
+`--reuse-proof` explicitly allows an exact matching receipt to skip the
+command; the result is named `cached_full_pass`, not `full_pass`, and
+`executed` is false. Misses execute the reviewed command normally.
+Snapshot, policy, scope, command, timeout, repeats, installed CloneParity
+source bytes, host/runtime identity, process environment values (keyed
+digest only) and external manifest bytes participate in invalidation.
+The key, manifest and environment identity are checked again before reuse
+or storage. A receipt is never generated for partial, failed or inconclusive
+runs. Unauthenticated or foreign cache files are preserved, not replaced;
+delete the one receipt manually to clear it.
+
+This is authentication against accidental corruption and parties who do
+not possess the key, **not** protection against a malicious agent with
+the same filesystem permissions. No sandbox, external input discovery,
+remote attestation or hermeticity is established. The caller must trust
+commands, host, key directory, manifest producer and clock. Do not give
+an untrusted agent the signing key or use its self-authored manifest as
+independent evidence. Without these assumptions, keep the default fresh
+validation; unsigned prior reports always remain advisory.
 
 ## Regression Hunter
 

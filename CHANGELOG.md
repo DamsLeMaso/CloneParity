@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Opt-in authenticated local full-test receipt cache with explicit reuse, expiry and environment/policy/snapshot invalidation. Cached results are distinct from fresh passes; trust in external inputs and key is required.
+
 - Incremental Python syntax-fact reuse on graph misses, with fresh resolution, bounded storage and randomized differential tests.
 - Advisory protected Python harness AST comparison: removed tests/checks, skip markers and trivial assertions. Never overrides protected-path refusal.
 

@@ -184,6 +184,41 @@ class AssuranceTests(unittest.TestCase):
             self.assertEqual(data["acceptance"], "stale_base")
             run.assert_not_called()
 
+    def test_authenticated_cache_hit_and_input_invalidation(self):
+        cache = self.root.parent / "cache"
+        cache.mkdir(mode=0o700)
+        key = self.root.parent / "key"
+        key.write_bytes(bytes(range(32)))
+        key.chmod(0o600)
+        manifest = self.root.parent / "environment.json"
+        manifest.write_text("fixture environment", encoding="utf-8")
+        args = self.assure_args()
+        self.write("src/core/a.txt", "1")
+        code, plan, err = self.invoke("assure", *args, "--plan")
+        self.assertEqual(code, 0, err)
+        pin = ("--expect-policy", plan["policy_sha256"], "--expect-snapshot", plan["snapshot_sha256"])
+        opts = ("--proof-cache", str(cache), "--cache-key-file", str(key),
+                "--environment-manifest", str(manifest))
+        code, fresh, err = self.invoke("assure", *args, *pin, *opts)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fresh["acceptance"], "full_pass")
+        self.assertTrue(fresh["proof_cache"]["stored"])
+        with patch("cloneparity.assurance.prove") as run:
+            code, reused, err = self.invoke("assure", *args, *pin, *opts, "--reuse-proof")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(reused["acceptance"], "cached_full_pass")
+            self.assertFalse(reused["executed"])
+            run.assert_not_called()
+        manifest.write_text("different environment", encoding="utf-8")
+        code, fresh, err = self.invoke("assure", *args, *pin, *opts, "--reuse-proof")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(fresh["executed"])
+        self.assertEqual(fresh["proof_cache"]["status"], "different_inputs")
+        self.write("probe.py", "raise SystemExit(0)\n")
+        code, blocked, err = self.invoke("assure", *args, *opts, "--plan")
+        self.assertEqual(code, 2, err)
+        self.assertEqual(blocked["acceptance"], "protected_changes_require_review")
+
     def test_protected_python_audit_explains_but_never_overrides_block(self):
         self.write("probe.py", "def test_fixture():\n assert True\n")
         args = self.assure_args()

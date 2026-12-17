@@ -12,7 +12,8 @@ from types import SimpleNamespace
 
 from . import __version__
 from .engine import UsageError
-from .gitutil import repo_root, _env
+from .gitutil import repo_root, _env, git_version
+from . import proof_cache
 from .policy import MAX_POLICY_BYTES, PolicyError, digest, parse_policy, plan
 from .projectconfig import _credential_check
 from .proof import _capture, _path, prove
@@ -89,6 +90,31 @@ def _prior(root, path, identity):
     return "no_matching_full_claim"
 
 
+def _cache_inputs(args, root, evidence_identity):
+    paths = (args.proof_cache, args.cache_key_file, args.environment_manifest)
+    if not any(paths):
+        if args.reuse_proof:
+            raise UsageError("--reuse-proof requires all three proof cache inputs")
+        return None
+    if not all(paths) or args.affected:
+        raise UsageError("proof caching requires all three external inputs and full scope")
+    directory, key_path, manifest_path = (_external(root, path) for path in paths)
+    if not directory.is_dir() or (os.name != "nt" and directory.stat().st_mode & 0o077):
+        raise UsageError("proof cache directory must be existing and private (POSIX mode 0700)")
+    slot = (directory / proof_cache.FILENAME).resolve()
+    if slot in {key_path.resolve(), manifest_path.resolve()} or key_path.resolve() == manifest_path.resolve():
+        raise UsageError("cache slot, key and environment manifest must be separate files")
+    try:
+        key = proof_cache._regular(key_path, 32, private=True)
+        manifest = proof_cache._regular(manifest_path, proof_cache.MAX_MANIFEST_BYTES)
+        if not manifest.strip():
+            raise ValueError("empty environment manifest")
+        fingerprint = proof_cache.identity(key, evidence_identity, root, manifest, git_version())
+    except (OSError, ValueError) as exc:
+        raise UsageError("invalid or unavailable proof cache inputs") from exc
+    return directory, key, fingerprint
+
+
 def assure(args):
     root, snapshot, policy, policy_hash, impact = inspect_policy(args.repo, args.policy)
     scope = "affected" if args.affected and impact["scope"] == "affected" else "full"
@@ -102,7 +128,7 @@ def assure(args):
             "source_unchanged": None, "prior_evidence": _prior(root, args.prior_report, identity),
             "limitations": ["External policy and commands require independent review.",
                             "Partial tests cannot establish full acceptance.",
-                            "Prior claims are unsigned; no proof-cache acceptance or execution skipping.",
+                            "Unsigned prior reports never authorize reuse. Authenticated cache reuse requires explicit opt-in and trusted external inputs.",
                             "The graph is declared, not inferred; commands are not sandboxed."]}
     if snapshot.head != policy["base"]:
         data["acceptance"] = "stale_base"
@@ -121,6 +147,22 @@ def assure(args):
         return data, 0
     if args.expect_policy != policy_hash or args.expect_snapshot != snapshot.fingerprint:
         raise UsageError("execution requires both reviewed SHA-256 values from --plan")
+    cache = _cache_inputs(args, root, identity)
+    if cache is not None:
+        directory, key, fingerprint = cache
+        cache_status, created = proof_cache.lookup(directory, key, fingerprint, args.cache_ttl)
+        data["proof_cache"] = {"status": cache_status, "stored": False,
+                               "reused": False, "created_unix": created,
+                               "trust": "caller_declared_reproducible_environment"}
+        if args.reuse_proof and cache_status == "hit":
+            if (_capture(root, LIMIT) != snapshot or _load(root, args.policy)[1] != policy_hash
+                    or _cache_inputs(args, root, identity) != cache):
+                data["acceptance"] = "stale_evidence"
+                return data, 2
+            data["source_unchanged"] = True
+            data["acceptance"] = "cached_full_pass"
+            data["proof_cache"]["reused"] = True
+            return data, 0
     for command in commands:
         if _load(root, args.policy)[1] != policy_hash:
             data["acceptance"] = "stale_policy"
@@ -145,6 +187,14 @@ def assure(args):
         data["acceptance"] = "stale_evidence"
         return data, 2
     data["acceptance"] = "full_pass" if scope == "full" else "partial_pass"
+    if cache is not None and scope == "full":
+        try:
+            if _cache_inputs(args, root, identity) == cache:
+                data["proof_cache"]["stored"] = proof_cache.store(directory, key, fingerprint, args.cache_ttl)
+            else:
+                data["proof_cache"]["store_reason"] = "external inputs changed during execution"
+        except (OSError, ValueError):
+            data["proof_cache"]["store_reason"] = "external inputs unavailable after execution"
     return data, 0 if scope == "full" else 2
 
 
@@ -237,6 +287,11 @@ def add_parsers(sub, seconds):
     p.add_argument("--repeat", type=int, choices=(1, 2, 3), default=1)
     p.add_argument("--timeout", type=seconds, default=600)
     p.add_argument("--prior-report", help="unsigned prior claim for comparison only")
+    p.add_argument("--proof-cache", help="existing private external directory for one authenticated receipt")
+    p.add_argument("--cache-key-file", help="external file containing 32 random bytes; never pass key contents")
+    p.add_argument("--environment-manifest", help="reviewed external environment/dependency manifest")
+    p.add_argument("--cache-ttl", type=_bounded_int(1, proof_cache.MAX_TTL), default=900)
+    p.add_argument("--reuse-proof", action="store_true", help="explicitly accept an authenticated recent full pass for trusted reproducible inputs")
     p.add_argument("--report", help="new report outside the source")
     for name, help_text in (("hunt", "minimize failure-inducing working changes"),
                             ("perf", "compare paired command wall times on HEAD and candidate")):
