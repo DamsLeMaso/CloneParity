@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Research preview: external pinned impact policy, protected-path gate, unsigned evidence matching, bounded regression reduction and paired command performance comparison. No persistent cache can bypass acceptance.
+
 - Experimental Guardian Stop-hook preview and explicit new-file installation for Claude Code and Codex. The local adapter is testable without model calls; actual client integration is not yet validated.
 - Experimental `verify-patch`, `repair-missing` and `battle` workflows for scoped test evidence, without applying changes to the source.
 - Independent object-copy checkouts by default with transport fallback; bounded optional reuse checks and phase timing reports. Measured on a private Windows pilot; speedups vary by workload.

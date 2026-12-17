@@ -82,6 +82,14 @@ See [advanced workflows](docs/ADVANCED.md) for the approval steps, limits and
 offline validation. No model quota is required for these local CLI commands;
 real-client Stop-hook behavior is not yet validated.
 
+## Assurance research preview (unreleased)
+
+`assure` plans affected tests from a reviewed external dependency policy,
+blocks changes to protected harness paths and distinguishes full from partial
+evidence. `hunt` experimentally reduces a failing working snapshot;
+`perf` compares paired command timings. See [assurance design and limitations](docs/ASSURANCE.md).
+No AI API or runtime dependency is needed. None of these commands is a sandbox.
+
 ## What it finds
 
 | Local state | Example | Suggested fix |

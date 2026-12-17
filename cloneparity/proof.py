@@ -356,6 +356,7 @@ def _overlay(root, dest, snapshot):
 
 def _execute(command, setup, cwd, env, timeout, log_dir):
     start = time.monotonic()
+    setup_duration = None
     env = dict(env)
     if os.name != "nt":
         env["PWD"] = str(cwd)
@@ -363,6 +364,7 @@ def _execute(command, setup, cwd, env, timeout, log_dir):
     if setup:
         phase = "setup"
         result = run_command(setup, cwd, env, timeout, log_dir / "setup.log", 8)
+        setup_duration = result.duration
         if result.passed:
             phase = "command"
     if phase == "command":
@@ -374,6 +376,8 @@ def _execute(command, setup, cwd, env, timeout, log_dir):
         or result.returncode is None else "failed")
     return {"status": status, "phase": phase, "exit_code": result.returncode,
             "timed_out": result.timed_out, "duration_seconds": round(time.monotonic() - start, 3),
+            "command_duration_seconds": result.duration if phase == "command" else None,
+            "setup_duration_seconds": setup_duration,
             "error": clean_text(result.error), "output_tail": clean_text(result.output_tail)}
 
 

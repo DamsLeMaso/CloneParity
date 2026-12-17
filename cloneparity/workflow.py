@@ -538,11 +538,16 @@ def add_parsers(sub, seconds):
     p.add_argument("--install", action="store_true", help="explicitly authorize writing AGENTS.md or CLAUDE.md")
     from .advanced import add_parsers as add_advanced_parsers
     add_advanced_parsers(sub, seconds)
+    from .assurance import add_parsers as add_assurance_parsers
+    add_assurance_parsers(sub, seconds)
     p = sub.add_parser("gui", help="open an optional local graphical preflight and comparison")
     p.add_argument("--repo", default=".")
 
 
 def run(args):
+    if args.action in {"assure", "hunt", "perf"}:
+        from .assurance import run as run_assurance
+        return run_assurance(args)
     if args.action in {"guardian", "guardian-hook", "verify-patch", "repair-missing", "battle"}:
         from .advanced import run as run_advanced
         return run_advanced(args)
