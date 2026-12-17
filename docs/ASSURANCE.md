@@ -294,3 +294,37 @@ an isolation boundary or a distributed executor. Concurrent checkout
 creation and test CPU/memory may compete, so parallelism is capped at four
 and requires opt-in. Measure total wall time and resources on your workload;
 no universal speedup is claimed.
+
+### Controlled real-project scheduler measurement
+
+The exact tested scheduler module was exercised locally with Git transport
+checkouts of NetworkX 3.6.1 and three independent real test suites, without
+executing the full assure code path. Run from an environment with the
+CloneParity source installed/on PYTHONPATH, NetworkX and pytest available:
+
+    python benchmarks/parallel_scheduler_git.py
+
+Linux, Python 3.13, four CPU quota cores; two completed observations per
+mode, source unchanged, all 53 + 137 + 72 = 262 tests passed per observation.
+The first invocation was interrupted by the tool's outer deadline after
+four observations; the remaining two were measured using a fresh identical
+fixture, not counted as successful interrupted runs.
+
+| Mode | Samples (seconds) | Median |
+| --- | --- | ---: |
+| Separate seeds, serial | 12.8870, 12.9784 | 12.9327 |
+| Shared seed, serial | 10.4147, 11.3225 | 10.8686 |
+| Shared seed, 3 workers | 4.3162, 4.5440 | 4.4301 |
+
+Observed 2.92x wall-time ratio between separate serial and shared parallel
+in this controlled transport experiment. These timings include Git setup,
+checkout, tests and cleanup, but not CloneParity snapshot/overlay/policy
+processing or its default object-copy path. Two observations are not a
+statistical or production performance guarantee. A separate benchmark,
+`python benchmarks/parallel_assurance.py --repeats 2`, exercises the
+actual assurance CLI, with a declared fixture policy, on the same suites.
+Its timings must be obtained independently; no values are claimed here.
+
+The CI package job retains the successfully smoke-tested candidate wheel,
+sdist, source archive, exact commit/tree IDs and SHA-256 manifest for seven
+days. This is not a public release or signed artifact attestation.

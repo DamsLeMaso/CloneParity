@@ -86,6 +86,22 @@ jobs:
           python -m build
       - name: Install and smoke-test both distributions independently
         run: python scripts/smoke-package.py
+      - name: Record exact candidate and artifact checksums
+        shell: bash
+        run: |
+          git archive --format=zip --output=dist/source.zip HEAD
+          {
+            git rev-parse HEAD
+            git rev-parse HEAD^{tree}
+          } > dist/BUILD.txt
+          (cd dist && sha256sum *.whl *.tar.gz source.zip BUILD.txt > SHA256SUMS)
+      - name: Retain smoke-tested candidate packages and source
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cloneparity-candidate
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
 
   oci:
     runs-on: ubuntu-latest

@@ -202,6 +202,38 @@ class AssuranceTests(unittest.TestCase):
         self.assertEqual(data["acceptance"], "failed")
         self.assertTrue(data["batch"]["cleanup_ok"])
 
+    def test_batch_full_fallback_and_stale_policy_never_partial_pass(self):
+        from cloneparity.batch_validation import _execute
+        self.write("src/core/a.txt", "1")
+        self.write("unknown.txt", "unknown")
+        args = self.assure_args()
+        code, preview, err = self.invoke("assure", *args, "--affected", "--jobs", "2", "--plan")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(preview["batch_plan"]["enabled"])
+        pin = ("--expect-policy", preview["policy_sha256"], "--expect-snapshot", preview["snapshot_sha256"])
+        with patch("cloneparity.batch_validation.validate_batch") as batch:
+            code, data, err = self.invoke("assure", *args, *pin, "--affected", "--jobs", "2")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(data["acceptance"], "full_pass")
+            batch.assert_not_called()
+        (self.root / "unknown.txt").unlink()
+        for name in ("core", "api", "ui"):
+            self.policy["components"][name]["command"] = [sys.executable, "probe.py", name]
+        self.save_policy()
+        code, preview, err = self.invoke("assure", *args, "--affected", "--jobs", "1", "--plan")
+        self.assertEqual(code, 0, err)
+        pin = ("--expect-policy", preview["policy_sha256"], "--expect-snapshot", preview["snapshot_sha256"])
+        def mutate(*args, **kwargs):
+            result = _execute(*args, **kwargs)
+            self.policy_path.write_bytes(self.policy_path.read_bytes() + b"\n")
+            return result
+        with patch("cloneparity.batch_validation._execute", side_effect=mutate):
+            code, data, err = self.invoke("assure", *args, *pin, "--affected", "--jobs", "1")
+        self.assertEqual(code, 2, err)
+        self.assertEqual(data["acceptance"], "inconclusive")
+        self.assertEqual(data["batch"]["completed_runs"], 1)
+        self.assertTrue(data["batch"]["cleanup_ok"])
+
     def test_protected_stale_and_committed_tamper_no_execution(self):
         args = self.assure_args()
         code, before, err = self.invoke("assure", *args, "--plan")
