@@ -10,6 +10,8 @@ import re
 import subprocess
 from collections import Counter
 
+from .harness_signals import signals
+
 MAX_BYTES = 256 * 1024
 MAX_NODES = 50000
 MAX_CHECKS = 1000
@@ -52,6 +54,7 @@ class _Inventory(ast.NodeVisitor):
         self.checks = Counter()
         self.skip_markers = Counter()
         self.constant_checks = Counter()
+        self.review_signals = Counter()
         self.nodes = 0
         self.check_count = 0
 
@@ -59,6 +62,9 @@ class _Inventory(ast.NodeVisitor):
         self.nodes += 1
         if self.nodes > MAX_NODES:
             raise ValueError("node budget exceeded")
+        for category, anchor in signals(node):
+            digest = hashlib.sha256(ast.dump(anchor, include_attributes=False).encode()).hexdigest()
+            self.review_signals[(self._scope(), category, digest)] += 1
         super().generic_visit(node)
 
     def _scope(self):
@@ -138,6 +144,10 @@ def compare_python(before, after):
         "added_constant_truthy_assertions": sum((new.constant_checks - old.constant_checks).values()),
         "added_empty_or_constant_return_tests": sum((new.empty_tests - old.empty_tests).values()),
     }
+    added_signals = Counter()
+    for (_, category, _), number in (new.review_signals - old.review_signals).items():
+        added_signals[category] += number
+    counts["added_review_signals"] = dict(sorted(added_signals.items()))
     flagged = any(counts[key] for key in counts if key not in {"added_test_definitions", "added_or_changed_checks"})
     return {"status": "review_signals" if flagged else "no_known_signals", **counts}
 
@@ -184,7 +194,8 @@ def audit_protected(root, snapshot, paths, env, resolve_path):
     The caller supplies its Git environment and safe snapshot path resolver.
     Reports expose counts only, and use captured digests to reject stale bytes.
     """
-    env = dict(env, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    env = dict(env, GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+               GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
     entries = {entry.path: entry for entry in snapshot.entries}
     selected = sorted(path for path in set(paths) if path.lower().endswith(".py"))
     reports = []
@@ -197,6 +208,27 @@ def audit_protected(root, snapshot, paths, env, resolve_path):
             result = compare_python(before, after)
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
             result = {"status": "unavailable", "reason": "input unavailable, stale or over budget"}
+        reports.append(dict(result, path=path))
+    return {"files": reports, "eligible_files": len(selected),
+            "omitted_due_to_budget": max(0, len(selected) - MAX_FILES),
+            "unsupported_non_python_files": len(set(paths)) - len(selected),
+            "acceptance": "not_evaluated", "advisory_only": True}
+
+
+def audit_committed(root, base, candidate, paths, env):
+    """Explain a refused protected edit using exact regular Git blobs only."""
+    env = dict(env, GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+               GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    selected = sorted(path for path in set(paths) if path.lower().endswith(".py"))
+    reports = []
+    for path in selected[:MAX_FILES]:
+        try:
+            if not all(re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", oid) for oid in (base, candidate)):
+                raise ValueError("invalid commit ID")
+            result = compare_python(_base_bytes(root, env, base, path),
+                                    _base_bytes(root, env, candidate, path))
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            result = {"status": "unavailable", "reason": "Git blob unavailable or over budget"}
         reports.append(dict(result, path=path))
     return {"files": reports, "eligible_files": len(selected),
             "omitted_due_to_budget": max(0, len(selected) - MAX_FILES),

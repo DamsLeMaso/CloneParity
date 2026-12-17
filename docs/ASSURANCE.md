@@ -274,3 +274,106 @@ inference logic. See [Requests](https://github.com/psf/requests/tree/v2.32.5).
   MCP snapshot proof now uses explicit reviewed contracts and cooperative
   process cancellation; other execution workflows remain CLI-only.
 - Publish actual results and limitations, not invented speedups.
+
+## Opt-in shared-seed component batches
+
+`assure --affected --jobs 2` (range 1–4) uses one private Git seed for
+all reviewed affected commands, while every repeat gets its own independent
+object-copy or transport checkout. Default execution is unchanged. No
+checkout or test verdict is reused. The scheduler checks snapshot and policy
+before and after each bounded wave, stops launching new work on stale
+inputs, and cancels outstanding commands on interruption. Git preparation
+is still cooperative, not hard-cancelled. Reports show actual completed
+runs, seed count, cleanup and elapsed wall time. A successful batch still
+returns partial_pass / exit 2, never full acceptance. Full fallback runs
+the ordinary full test even when --jobs is supplied.
+
+Use only for explicitly independent, trusted commands and setup steps.
+Commands may share host services, caches and external state; this is not
+an isolation boundary or a distributed executor. Concurrent checkout
+creation and test CPU/memory may compete, so parallelism is capped at four
+and requires opt-in. Measure total wall time and resources on your workload;
+no universal speedup is claimed.
+
+### Controlled real-project scheduler measurement
+
+The exact tested scheduler module was exercised locally with Git transport
+checkouts of NetworkX 3.6.1 and three independent real test suites, without
+executing the full assure code path. Run from an environment with the
+CloneParity source installed/on PYTHONPATH, NetworkX and pytest available:
+
+    python benchmarks/parallel_scheduler_git.py
+
+Linux, Python 3.13, four CPU quota cores; two completed observations per
+mode, source unchanged, all 53 + 137 + 72 = 262 tests passed per observation.
+The first invocation was interrupted by the tool's outer deadline after
+four observations; the remaining two were measured using a fresh identical
+fixture, not counted as successful interrupted runs.
+
+| Mode | Samples (seconds) | Median |
+| --- | --- | ---: |
+| Separate seeds, serial | 12.8870, 12.9784 | 12.9327 |
+| Shared seed, serial | 10.4147, 11.3225 | 10.8686 |
+| Shared seed, 3 workers | 4.3162, 4.5440 | 4.4301 |
+
+Observed 2.92x wall-time ratio between separate serial and shared parallel
+in this controlled transport experiment. These timings include Git setup,
+checkout, tests and cleanup, but not CloneParity snapshot/overlay/policy
+processing or its default object-copy path. Two observations are not a
+statistical or production performance guarantee. A separate benchmark,
+`python benchmarks/parallel_assurance.py --repeats 2`, exercises the
+actual assurance CLI, with a declared fixture policy, on the same suites.
+Its timings must be obtained independently; no values are claimed here.
+
+The CI package job retains the successfully smoke-tested candidate wheel,
+sdist, source archive, exact commit/tree IDs and SHA-256 manifest for seven
+days. This is not a public release or signed artifact attestation.
+
+### Additional Python review signals
+
+The AST audit reports new tautological conditions, identical assertion
+operands, mock/patch calls and result overrides, broad exception expectations,
+swallowed exceptions, unconditional early return before a direct check, and
+constant-disabled check branches. Existing identical signals do not count as
+new. No expression is evaluated; only bounded syntax patterns are inspected.
+Legitimate mocking and exception tests may be flagged. This is neither
+semantic equivalence nor evidence of intent. Counts are advisory and never
+override the protected-path refusal.
+
+### Resource-aware worker selection
+
+For an explicitly independent affected batch, `--jobs auto` selects at
+most four workers using CPU affinity/count, visible Linux cgroup v2 CPU
+quotas, Linux available-memory/headroom observations where available,
+temporary-volume free space, and caller-supplied memory/disk budgets.
+
+    cloneparity assure --repo /path/to/repo --policy /trusted/policy.json \
+      --affected --jobs auto --worker-memory-mib 512 --memory-budget-mib 2048 \
+      --worker-disk-mib 512 --disk-budget-mib 2048 --plan
+
+The four MiB inputs are explicit estimates and budgets; reserve shared
+seed, controller, OS and other applications' overhead before setting them.
+Review the normal policy/snapshot pins, then supply those pins for execution.
+Capacity is sampled again on execution, not assumed from the plan.
+If even one worker does not fit the estimates, or free disk cannot be
+read, the affected batch refuses before creating a seed. Unknown memory
+observations (including non-Linux hosts) use only the explicit memory
+budget. Linux cgroup detection is best effort for the conventional v2
+mount and visible ancestors; custom mounts and v1 are not detected.
+
+This is preflight sizing, not a hard memory/disk/CPU limit or dynamic
+throttling. Commands may exceed estimates; capacity may change mid-run.
+Manual jobs and ordinary full-fallback semantics are unchanged. Use
+an isolated resource-limited runner for hard enforcement. No change
+to acceptance: successful affected runs remain partial, exit 2.
+
+Local Linux integration: CPU quota detected at 4 logical CPUs, observed
+memory headroom 3533 MiB and temporary disk free space 30540 MiB.
+With explicit 2048 MiB budgets and 512 MiB/worker estimates, the planner
+selected four workers for ten tasks. Fixture tests also exercised
+ancestor quota/memory constraints and refusal on insufficient resources.
+These are capacity observations, not measured per-worker consumption.
+
+References: Python os.cpu_count/process_cpu_count/sched_getaffinity
+(https://docs.python.org/3/library/os.html) and Linux cgroup v2
+(https://docs.kernel.org/admin-guide/cgroup-v2.html).

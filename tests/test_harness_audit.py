@@ -86,3 +86,43 @@ class RepositoryAuditTests(unittest.TestCase):
                               b'@unittest.expectedFailure\nclass Tests:\n def test_a(self):\n  """nothing"""\n')
         self.assertEqual(data['added_skip_markers'], 1)
         self.assertEqual(data['added_empty_or_constant_return_tests'], 1)
+
+
+class NewReviewSignalTests(unittest.TestCase):
+    def test_only_new_signals_count_and_formatting_preserves_existing(self):
+        before = b'def test_a():\n self.assertTrue(True)\n assert result == expected\n'
+        after = b'def test_a():\n    self.assertTrue( True )\n    assert result or True\n'
+        data = compare_python(before, after)
+        self.assertEqual(data['added_review_signals'], {'tautological_condition': 1})
+        self.assertEqual(data['status'], 'review_signals')
+        unchanged = compare_python(before, b'def test_a():\n    self.assertTrue( True )\n    assert result==expected\n')
+        self.assertEqual(unchanged['added_review_signals'], {})
+        self.assertEqual(unchanged['status'], 'no_known_signals')
+
+    def test_committed_audit_reads_git_not_worktree(self):
+        import os
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from cloneparity.harness_audit import audit_committed
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=root).decode().strip()
+            git('init', '-q')
+            git('config', 'user.name', 'Fixture')
+            git('config', 'user.email', 'fixture@example.invalid')
+            git('config', 'core.autocrlf', 'false')
+            path = root/'test_probe.py'
+            path.write_bytes(b'def test_a():\n assert actual == expected\n')
+            git('add', '.')
+            git('commit', '-qm', 'base')
+            base = git('rev-parse', 'HEAD')
+            path.write_bytes(b'def test_a():\n assert actual == actual\n')
+            git('add', '.')
+            git('commit', '-qm', 'weakened')
+            candidate = git('rev-parse', 'HEAD')
+            path.write_bytes(b'def test_a():\n assert actual == expected\n')
+            data = audit_committed(root, base, candidate, ['test_probe.py'], os.environ)
+            self.assertEqual(data['files'][0]['added_review_signals'], {'identical_assertion_operands': 1})
+            self.assertTrue(data['advisory_only'])
