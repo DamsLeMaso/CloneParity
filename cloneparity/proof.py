@@ -117,19 +117,30 @@ def _file_info(path, relative, budget, check_secrets=True):
         raise UsageError("cannot read snapshot file: " + clean_text(relative)) from exc
 
 
+def _checked_index(root):
+    """Read stages and visibility flags together; preserve the stage-only digest."""
+    rows = git(["ls-files", "--stage", "-v", "-z"], root).split("\0")
+    staged = []
+    for row in rows:
+        if not row:
+            continue
+        if row[0] == "S" or row[0].islower():
+            raise UsageError("proof does not support sparse or assume-unchanged index entries")
+        if len(row) < 3 or row[:2] != "H ":
+            raise UsageError("proof requires a resolved index without submodules")
+        entry = row[2:]
+        meta = entry.split("\t", 1)[0].split()
+        if len(meta) != 3 or meta[0] == "160000" or meta[2] != "0":
+            raise UsageError("proof requires a resolved index without submodules")
+        staged.append(entry)
+    return "\0".join(staged) + ("\0" if staged else "")
+
+
 def _capture(root, limit):
     commit = head_commit(root)
     if gitlinks(root) or uses_lfs(root):
         raise UsageError("proof snapshots do not yet support repositories with submodules or Git LFS")
-    staged = git(["ls-files", "--stage", "-z"], root)
-    for row in staged.split("\0"):
-        if row:
-            meta = row.split("\t", 1)[0].split()
-            if len(meta) != 3 or meta[0] == "160000" or meta[2] != "0":
-                raise UsageError("proof requires a resolved index without submodules")
-    for row in git(["ls-files", "-v", "-z"], root).split("\0"):
-        if row and (row[0] == "S" or row[0].islower()):
-            raise UsageError("proof does not support sparse or assume-unchanged index entries")
+    staged = _checked_index(root)
     modified = {path for _, path in changed_paths(root)}
     untracked = {path for path in git(["ls-files", "--others", "--exclude-standard", "-z"], root).split("\0") if path}
     paths = sorted(modified | untracked)
@@ -152,7 +163,7 @@ def _capture(root, limit):
         entries.append(Entry(relative, "untracked" if relative in untracked else "changed",
                              size, digest, executable))
         remaining -= size
-    if head_commit(root) != commit or git(["ls-files", "--stage", "-z"], root) != staged:
+    if head_commit(root) != commit or _checked_index(root) != staged:
         raise UsageError("HEAD or index changed during snapshot capture")
     return Snapshot(commit, tuple(entries), hashlib.sha256(staged.encode("utf-8")).hexdigest())
 
