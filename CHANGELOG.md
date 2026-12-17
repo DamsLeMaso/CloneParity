@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Opt-in bounded affected-command batches with one private seed, independent fresh checkouts, and wave-level source/policy revalidation. Never full acceptance.
+
 - Experimental coverage-plan: pinned baseline pytest contexts, bounded test prioritization for early feedback, and a reproducible controlled NetworkX benchmark. Full acceptance remains mandatory.
 
 - Opt-in authenticated local full-test receipt cache with explicit reuse, expiry and environment/policy/snapshot invalidation. Cached results are distinct from fresh passes; trust in external inputs and key is required.

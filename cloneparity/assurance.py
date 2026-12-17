@@ -145,6 +145,11 @@ def assure(args):
         data["acceptance"] = "protected_changes_require_review"
         data["harness_audit"] = audit_protected(root, snapshot, impact["protected"], _env(), _path)
         return data, 2
+    if args.jobs is not None:
+        if not args.affected:
+            raise UsageError("--jobs requires --affected")
+        data["batch_plan"] = {"requested_jobs": args.jobs, "enabled": scope == "affected",
+                              "tasks": len(commands) * args.repeat}
     if args.plan:
         return data, 0
     if args.expect_policy != policy_hash or args.expect_snapshot != snapshot.fingerprint:
@@ -172,6 +177,17 @@ def assure(args):
         if not invalidated and cache_status == "hit":
             raise UsageError("cannot invalidate prior matching proof before fresh execution")
         data["proof_cache"]["prior_invalidated"] = invalidated
+    if args.jobs is not None and scope == "affected":
+        from .batch_validation import validate_batch
+        data["executed"] = True
+        batch = validate_batch(root, snapshot, commands, policy["setup"], args.repeat,
+                               args.timeout, args.jobs, lambda: _load(root, args.policy)[1] == policy_hash)
+        data["proofs"] = batch.pop("proofs")
+        data["source_unchanged"] = batch["source_unchanged"]
+        data["acceptance"] = batch["status"]
+        data["batch"] = batch
+        data["executed"] = batch["completed_runs"] > 0
+        return data, 1 if data["acceptance"] == "failed" else 2
     for command in commands:
         if _load(root, args.policy)[1] != policy_hash:
             data["acceptance"] = "stale_policy"
@@ -293,6 +309,7 @@ def add_parsers(sub, seconds):
     p.add_argument("--expect-snapshot")
     p.add_argument("--plan", action="store_true")
     p.add_argument("--affected", action="store_true", help="explicit partial test scope; never full acceptance")
+    p.add_argument("--jobs", type=_bounded_int(1, 4), help="opt-in shared-seed batch for independent affected commands; full fallback unchanged")
     p.add_argument("--repeat", type=int, choices=(1, 2, 3), default=1)
     p.add_argument("--timeout", type=seconds, default=600)
     p.add_argument("--prior-report", help="unsigned prior claim for comparison only")

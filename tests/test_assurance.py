@@ -168,6 +168,40 @@ class AssuranceTests(unittest.TestCase):
         self.assertTrue(again["executed"])
         self.assertTrue(again["source_unchanged"])
 
+    def test_shared_seed_batch_fresh_runs_and_partial_status(self):
+        from cloneparity.batch_validation import _private_seed
+        self.write("src/core/a.txt", "1")
+        # Each run leaves a sentinel: reusing a checkout would fail.
+        command = [sys.executable, "-c",
+                   "from pathlib import Path; p=Path('sentinel'); assert not p.exists(); "
+                   "assert Path('src/core/a.txt').read_text()=='1'; p.write_text('seen')"]
+        for name in ("core", "api", "ui"):
+            self.policy["components"][name]["command"] = command + [name]
+        self.save_policy()
+        args = self.assure_args()
+        code, preview, err = self.invoke("assure", *args, "--affected", "--jobs", "2", "--plan")
+        self.assertEqual(code, 0, err)
+        pin = ("--expect-policy", preview["policy_sha256"], "--expect-snapshot", preview["snapshot_sha256"])
+        with patch("cloneparity.batch_validation._private_seed", wraps=_private_seed) as seed:
+            code, data, err = self.invoke("assure", *args, *pin, "--affected", "--jobs", "2", "--repeat", "2")
+            self.assertEqual(code, 2, err)
+            self.assertEqual(data["acceptance"], "partial_pass")
+            self.assertEqual(data["batch"]["completed_runs"], 6)
+            self.assertEqual(data["batch"]["seed_count"], 1)
+            self.assertTrue(data["batch"]["cleanup_ok"])
+            self.assertTrue(data["source_unchanged"])
+            seed.assert_called_once()
+        self.assertFalse((self.root / "sentinel").exists())
+        self.policy["components"]["api"]["command"] = [sys.executable, "-c", "raise SystemExit(17)"]
+        self.save_policy()
+        code, preview, err = self.invoke("assure", *args, "--affected", "--jobs", "2", "--plan")
+        self.assertEqual(code, 0, err)
+        pin = ("--expect-policy", preview["policy_sha256"], "--expect-snapshot", preview["snapshot_sha256"])
+        code, data, err = self.invoke("assure", *args, *pin, "--affected", "--jobs", "2")
+        self.assertEqual(code, 1, err)
+        self.assertEqual(data["acceptance"], "failed")
+        self.assertTrue(data["batch"]["cleanup_ok"])
+
     def test_protected_stale_and_committed_tamper_no_execution(self):
         args = self.assure_args()
         code, before, err = self.invoke("assure", *args, "--plan")

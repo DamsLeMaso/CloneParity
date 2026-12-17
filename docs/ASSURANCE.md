@@ -274,3 +274,23 @@ inference logic. See [Requests](https://github.com/psf/requests/tree/v2.32.5).
   MCP snapshot proof now uses explicit reviewed contracts and cooperative
   process cancellation; other execution workflows remain CLI-only.
 - Publish actual results and limitations, not invented speedups.
+
+## Opt-in shared-seed component batches
+
+`assure --affected --jobs 2` (range 1–4) uses one private Git seed for
+all reviewed affected commands, while every repeat gets its own independent
+object-copy or transport checkout. Default execution is unchanged. No
+checkout or test verdict is reused. The scheduler checks snapshot and policy
+before and after each bounded wave, stops launching new work on stale
+inputs, and cancels outstanding commands on interruption. Git preparation
+is still cooperative, not hard-cancelled. Reports show actual completed
+runs, seed count, cleanup and elapsed wall time. A successful batch still
+returns partial_pass / exit 2, never full acceptance. Full fallback runs
+the ordinary full test even when --jobs is supplied.
+
+Use only for explicitly independent, trusted commands and setup steps.
+Commands may share host services, caches and external state; this is not
+an isolation boundary or a distributed executor. Concurrent checkout
+creation and test CPU/memory may compete, so parallelism is capped at four
+and requires opt-in. Measure total wall time and resources on your workload;
+no universal speedup is claimed.
