@@ -24,10 +24,11 @@ class Inconclusive(Exception):
 
 
 class Session:
-    def __init__(self, root, snapshot, command, setup, timeout, budget):
+    def __init__(self, root, snapshot, command, setup, timeout, budget, collect_resources=False):
         self.root, self.snapshot = root, snapshot
         self.command, self.setup, self.timeout = command, setup, timeout
         self.budget = budget
+        self.collect_resources = collect_resources
         self.runs = []
         self.cleanup_ok = False
         self.source_unchanged = None
@@ -78,12 +79,13 @@ class Session:
             _overlay(self.root, dest, subset)
             if not self.stable():
                 raise Inconclusive("source changed before command")
-            outcome = _execute(self.command, self.setup, dest, self.env, self.timeout, log)
+            outcome = _execute(self.command, self.setup, dest, self.env, self.timeout, log,
+                               collect_resources=self.collect_resources)
             # Do not keep full output in every experiment report.
             self.runs.append({"label": label, "path_count": len(paths), "snapshot": subset.fingerprint,
                               "status": outcome["status"], "exit_code": outcome["exit_code"],
                               "command_seconds": outcome["command_duration_seconds"],
-                              "checkout": method})
+                              "checkout": method, "resources": outcome["resources"]})
             if not self.stable():
                 raise Inconclusive("source changed after command")
             return outcome
@@ -173,11 +175,37 @@ def compare_pairs(pairs, threshold_percent, min_seconds):
             "candidate_median_seconds": statistics.median(p[1] for p in pairs)}
 
 
-def performance(session, paths, pairs, threshold_percent, min_seconds, warmup=1):
+def resource_comparison(samples, threshold_percent):
+    if not samples or any(not x or not y for x, y in samples):
+        return {"status": "inconclusive", "reason": "resource counters unavailable"}
+    scopes = {(v.get("scope"), v.get("memory_kind")) for pair in samples for v in pair}
+    if len(scopes) != 1 or None in next(iter(scopes)):
+        return {"status": "inconclusive", "reason": "resource counter scopes differ"}
+    scope, kind = next(iter(scopes))
+    cpu = compare_pairs([(x["cpu_seconds"], y["cpu_seconds"]) for x, y in samples],
+                        threshold_percent, .001)
+    memory = compare_pairs([(x["peak_memory_bytes"], y["peak_memory_bytes"]) for x, y in samples],
+                           threshold_percent, 1)
+    # The generic comparison reports numeric values using seconds labels.
+    for field in ("baseline", "candidate"):
+        key = field + "_median_seconds"
+        if key in memory:
+            memory[field + "_median_bytes"] = memory.pop(key)
+    states = {cpu["status"], memory["status"]}
+    status = ("observed_slowdown" if "observed_slowdown" in states else
+              "inconclusive" if "inconclusive" in states else "within_threshold")
+    return {"status": status, "scope": scope, "memory_kind": kind,
+            "cpu": cpu, "memory": memory}
+
+
+def performance(session, paths, pairs, threshold_percent, min_seconds, warmup=1,
+                resource_threshold_percent=10):
     samples = []
+    resource_samples = []
     try:
         for i in range(warmup + pairs):
             times = {}
+            counters = {}
             # Alternate execution order to mitigate systematic warm-cache bias.
             order = ("head", "candidate") if i % 2 == 0 else ("candidate", "head")
             for label in order:
@@ -186,9 +214,12 @@ def performance(session, paths, pairs, threshold_percent, min_seconds, warmup=1)
                 if outcome["status"] != "passed" or outcome["command_duration_seconds"] is None:
                     raise Inconclusive("both snapshots must pass the benchmark command")
                 times[label] = outcome["command_duration_seconds"]
+                counters[label] = outcome.get("resources")
             if i >= warmup:
                 samples.append((times["head"], times["candidate"]))
+                resource_samples.append((counters["head"], counters["candidate"]))
     except (ExperimentLimit, Inconclusive) as exc:
         return {"status": "inconclusive", "reason": str(exc) or "experiment budget exhausted",
                 "pairs_seconds": samples}
-    return dict(compare_pairs(samples, threshold_percent, min_seconds), pairs_seconds=samples)
+    return dict(compare_pairs(samples, threshold_percent, min_seconds), pairs_seconds=samples,
+                resource_comparison=resource_comparison(resource_samples, resource_threshold_percent))

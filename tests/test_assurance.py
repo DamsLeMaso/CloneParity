@@ -14,7 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cloneparity.cli import main
 from cloneparity.policy import parse_policy, plan, PolicyError
-from cloneparity.experiments import compare_pairs
+from cloneparity.experiments import compare_pairs, resource_comparison
 from cloneparity.mcp import call_tool
 
 
@@ -79,6 +79,17 @@ class PolicyTests(unittest.TestCase):
         data = sample_policy("bad")
         with self.assertRaises(PolicyError):
             parsed(data)
+
+    def test_resource_scope_must_match_and_memory_units_are_bytes(self):
+        base = {"cpu_seconds": 1, "peak_memory_bytes": 1000, "scope": "fixture",
+                "memory_kind": "rss"}
+        candidate = dict(base, peak_memory_bytes=2000)
+        data = resource_comparison([(base, candidate)] * 3, 10)
+        self.assertEqual(data["status"], "observed_slowdown")
+        self.assertEqual(data["memory"]["candidate_median_bytes"], 2000)
+        self.assertEqual(resource_comparison([(base, dict(candidate, memory_kind="commit"))], 10)["status"],
+                         "inconclusive")
+        self.assertEqual(resource_comparison([(base, None)], 10)["status"], "inconclusive")
 
     def test_performance_classification_is_conservative(self):
         self.assertEqual(compare_pairs([(1, 1.3)] * 5, 10, .1)["status"], "observed_slowdown")

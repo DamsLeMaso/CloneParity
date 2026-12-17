@@ -359,7 +359,7 @@ def _check_cancel(cancel):
         raise KeyboardInterrupt
 
 
-def _execute(command, setup, cwd, env, timeout, log_dir, cancel=None):
+def _execute(command, setup, cwd, env, timeout, log_dir, cancel=None, collect_resources=False):
     _check_cancel(cancel)
     start = time.monotonic()
     setup_duration = None
@@ -375,7 +375,8 @@ def _execute(command, setup, cwd, env, timeout, log_dir, cancel=None):
             phase = "command"
     if phase == "command":
         _check_cancel(cancel)
-        result = run_command(command, cwd, env, timeout, log_dir / "command.log", 8, cancel=cancel)
+        result = run_command(command, cwd, env, timeout, log_dir / "command.log", 8, cancel=cancel,
+                             collect_resources=collect_resources)
     # A setup failure means the requested test did not run. Do not compare
     # infrastructure/setup failures with actual command failures.
     status = "passed" if result.passed else (
@@ -385,6 +386,7 @@ def _execute(command, setup, cwd, env, timeout, log_dir, cancel=None):
             "timed_out": result.timed_out, "duration_seconds": round(time.monotonic() - start, 3),
             "command_duration_seconds": result.duration if phase == "command" else None,
             "setup_duration_seconds": setup_duration,
+            "resources": result.resources if phase == "command" else None,
             "error": clean_text(result.error), "output_tail": clean_text(result.output_tail)}
 
 

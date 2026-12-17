@@ -91,8 +91,17 @@ setup duration are not part of the measured command duration. All pair
 changes must exceed the threshold in the same direction to report a
 slowdown or speedup; mixed results are inconclusive. Very short commands
 are rejected by a minimum duration. This is a conservative heuristic, not
-a statistical test or a general performance guarantee. CPU/RAM and
-language-specific measurements remain future adapters.
+a statistical test or a general performance guarantee. CPU and memory
+counters are collected when supported: POSIX wait4 CPU and max RSS of the
+reaped child/accounted descendants; Windows Job Object CPU and peak
+committed memory at command exit. These are different scopes, not a
+portable aggregate RAM measurement. Setup and checkout are excluded.
+`--resource-guard` also requires a conclusive CPU/memory comparison,
+using `--resource-threshold-percent` (default 10). Missing counters,
+mixed scope or insufficient CPU time are inconclusive; no estimated
+values are substituted. Windows and macOS behavior remains CI-gated.
+See [Python resource accounting](https://docs.python.org/3/library/resource.html)
+and [Windows Job Object accounting](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_accounting_information).
 
 ## Automatic dependency discovery (advisory)
 

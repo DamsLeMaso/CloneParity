@@ -154,7 +154,8 @@ def _experiment(args):
             "limitations": ["Same trusted command on independent checkouts, not OS isolation.",
                             "Tests may be changed by candidate; independently review harness changes.",
                             "Failure equivalence is limited to exit code and optional output marker.",
-                            "Performance is wall-clock command duration, not CPU/RAM or statistical significance."]}
+                            "Wall time and platform-specific resource counters are observational, not statistical significance.",
+                            "POSIX max RSS is not aggregate tree memory; Windows job peak is committed memory, not RSS."]}
     if args.expect_snapshot is not None and args.expect_snapshot != snapshot.fingerprint:
         data["status"] = "stale_snapshot"
         return data, 2
@@ -176,12 +177,13 @@ def _experiment(args):
     if args.action == "hunt" and len(paths) > 256:
         raise UsageError("hunt supports at most 256 changed files; split the candidate into reviewed increments")
     budget = args.max_experiments if args.action == "hunt" else 2 * (args.pairs + args.warmup)
-    with Session(root, snapshot, command, args.setup, args.timeout, budget) as session:
+    with Session(root, snapshot, command, args.setup, args.timeout, budget,
+                 collect_resources=args.action == "perf") as session:
         if args.action == "hunt":
             result = regression(session, paths, args.repeat, args.failure_contains)
         else:
             result = performance(session, paths, args.pairs, args.threshold_percent,
-                                 args.min_seconds, args.warmup)
+                                 args.min_seconds, args.warmup, args.resource_threshold_percent)
     data.update(result)
     data.update(source_unchanged=session.source_unchanged, cleanup_ok=session.cleanup_ok,
                 runs=session.runs, experiment_budget=budget)
@@ -189,6 +191,14 @@ def _experiment(args):
         data["status"] = "inconclusive"
         data["reason"] = "source changed or cleanup incomplete"
         data["minimal_paths"] = None
+    if args.action == "perf" and args.resource_guard:
+        data["wall_status"] = data["status"]
+        resource_status = data.get("resource_comparison", {}).get("status", "inconclusive")
+        if data["status"] == "observed_slowdown" or resource_status == "observed_slowdown":
+            if session.cleanup_ok and session.source_unchanged:
+                data["status"] = "observed_slowdown"
+        elif data["status"] == "inconclusive" or resource_status == "inconclusive":
+            data["status"] = "inconclusive"
     if data["status"] in {"confirmed_1_minimal", "observed_speedup", "within_threshold"}:
         return data, 0
     return data, 1 if data["status"] == "observed_slowdown" else 2
@@ -242,6 +252,8 @@ def add_parsers(sub, seconds):
             p.add_argument("--warmup", type=_bounded_int(0, 3), default=1)
             p.add_argument("--threshold-percent", type=_bounded_float(0.1, 1000), default=10)
             p.add_argument("--min-seconds", type=_bounded_float(0.001, 3600), default=0.1)
+            p.add_argument("--resource-guard", action="store_true", help="require conclusive CPU and memory comparison as well as wall time")
+            p.add_argument("--resource-threshold-percent", type=_bounded_float(0.1, 1000), default=10)
         p.add_argument("command", nargs=argparse.REMAINDER)
 
 

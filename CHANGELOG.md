@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Performance Guard collects platform-specific command CPU and memory counters, with an explicit optional resource gate. POSIX max RSS and Windows job peak committed bytes are not interchangeable.
+
 - MCP working-snapshot proof: reviewed command/snapshot contract, explicit execution, compact receipts and cooperative cancellation. Cleanup failure now invalidates an otherwise passing proof verdict.
 
 - Opt-in single-slot, content-addressed advisory dependency graph cache; exact parser and runtime identity, bounded size, atomic replacement and corruption fallback. No test verdict is reused.
