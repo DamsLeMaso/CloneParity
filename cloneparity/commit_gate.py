@@ -1,0 +1,94 @@
+"""Full fresh test gate for an already committed candidate in trusted CI."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+import subprocess
+
+from . import __version__
+from .assurance import _load
+from .commit_delta import OID, DeltaError, committed_delta
+from .engine import UsageError
+from .experiments import LIMIT
+from .gitutil import GitError, _env, repo_root
+from .policy import plan
+from .proof import _capture, _relative, prove
+
+
+def evaluate(args):
+    root = repo_root(args.repo)
+    policy, policy_hash = _load(root, args.policy)
+    before = _capture(root, LIMIT)
+    data = {"schema": 1, "kind": "cloneparity.commit-gate", "version": __version__,
+            "base": policy["base"], "candidate": before.head, "policy_sha256": policy_hash,
+            "status": "inconclusive", "executed": False, "source_unchanged": None,
+            "cleanup_ok": None, "scope": "full", "runs": [],
+            "limitations": ["Unsigned evidence; trust depends on an independently controlled CI runner and policy.",
+                            "No sandbox, no signature, no SLSA compliance claim.",
+                            "Protected-path rules are structural; tests do not establish complete correctness."]}
+    def refuse(reason):
+        data["status"] = reason
+        return data, 2
+    if not OID.fullmatch(args.candidate):
+        raise UsageError("--candidate requires a full commit object ID")
+    if args.candidate != before.head:
+        return refuse("stale_candidate")
+    if args.expect_policy != policy_hash:
+        return refuse("stale_policy")
+    if before.entries:
+        return refuse("dirty_checkout")
+    try:
+        changes = committed_delta(root, _env(), policy["base"], before.head)
+        for path, _ in changes:
+            _relative(path)
+    except (DeltaError, UnicodeError, OSError, subprocess.SubprocessError, UsageError):
+        return refuse("commit_delta_unavailable")
+    impact = plan(policy, changes)
+    data["changed_path_count"] = len(changes)
+    data["protected_paths"] = impact["protected"]
+    if impact["protected"]:
+        return refuse("protected_changes_require_review")
+    if args.plan:
+        data["status"] = "planned"
+        # A preview deliberately cannot satisfy a required CI check.
+        return data, 2
+    options = SimpleNamespace(repo=str(root), repeat=args.repeat, timeout=args.timeout,
+                              max_mib=512, isolate_env=True, against_head=False, plan=False,
+                              copy_objects=True, reuse_checkout=False,
+                              expect_snapshot=before.fingerprint)
+    data["executed"] = True
+    evidence, code = prove(options, policy["full"], policy["setup"])
+    data["cleanup_ok"] = evidence["cleanup_ok"]
+    data["runs"] = [{k: run[k] for k in ("status", "phase", "exit_code", "duration_seconds")}
+                    for run in evidence["candidate_runs"]]
+    try:
+        stable = (_capture(root, LIMIT) == before and
+                  committed_delta(root, _env(), policy["base"], before.head) == changes)
+        current_policy = _load(root, args.policy)[1] == policy_hash
+    except (DeltaError, GitError, UsageError, UnicodeError, OSError, subprocess.SubprocessError):
+        stable = current_policy = False
+    data["source_unchanged"] = stable and evidence["source_unchanged"] is True
+    if not data["source_unchanged"] or not current_policy or data["cleanup_ok"] is not True:
+        return refuse("stale_or_incomplete_evidence")
+    if (code == 0 and evidence["source_head"] == before.head
+            and evidence["snapshot_sha256"] == before.fingerprint
+            and len(data["runs"]) == args.repeat
+            and all(run["status"] == "passed" and run["phase"] == "command"
+                    and run["exit_code"] == 0 for run in data["runs"])):
+        data["status"] = "full_pass"
+        return data, 0
+    if code == 1:
+        data["status"] = "failed"
+        return data, 1
+    return refuse("inconclusive")
+
+
+def add_parser(sub, seconds):
+    p = sub.add_parser("commit-gate", help="fresh full-test gate for exact committed candidate in trusted CI")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--candidate", required=True, help="exact tested commit ID from trusted CI")
+    p.add_argument("--policy", required=True, help="external independently controlled policy")
+    p.add_argument("--expect-policy", required=True, help="SHA-256 of reviewed policy bytes")
+    p.add_argument("--repeat", type=int, choices=(1, 2, 3), default=1)
+    p.add_argument("--timeout", type=seconds, default=600)
+    p.add_argument("--plan", action="store_true", help="preview only; exits 2, never a successful CI gate")
+    p.add_argument("--report", help="new report outside the source")
