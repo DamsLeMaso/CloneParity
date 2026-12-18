@@ -272,7 +272,10 @@ def reset_checkout(dest: Path, commit: str) -> bool:
 def tracked_changes(dest: Path) -> list[str]:
     """Tracked files a command modified in a checkout."""
     out = git(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--no-renames"], dest)
-    return [entry[3:] for entry in _z(out)]
+    rows = out.split("\0")
+    if rows.pop() != "" or any(len(row) < 4 or row[2] != " " for row in rows):
+        raise GitError("malformed Git porcelain status output")
+    return [row[3:] for row in rows]
 
 
 def _is_link(path: str | os.PathLike) -> bool:
