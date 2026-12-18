@@ -92,12 +92,25 @@ def _file_info(path, relative, budget, check_secrets=True):
             raise UsageError("snapshot withheld a possible secret: " + clean_text(relative))
         h = hashlib.sha256()
         total = 0
+        def stamp(st):
+            return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_mode, st.st_dev)
+
+        def handle_stamp(st):
+            # Windows fstat may omit identity fields exposed by lstat.
+            if os.name == "nt":
+                return (stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns)
+            return stamp(st)
+
         with path.open("rb") as f:
+            if handle_stamp(os.fstat(f.fileno())) != handle_stamp(before):
+                raise UsageError("a working file changed while being captured: " + clean_text(relative))
             first = f.read(min(MAX_SCAN_BYTES, budget + 1))
             if check_secrets and (scan_bytes(first) or any(
                     value.encode("utf-8") in first for value in secret_env_values())):
                 raise UsageError("snapshot withheld possible secret contents: " + clean_text(relative))
             total = len(first)
+            if total > budget:
+                raise UsageError("snapshot exceeds the byte limit")
             h.update(first)
             while True:
                 block = f.read(CHUNK)
@@ -107,8 +120,9 @@ def _file_info(path, relative, budget, check_secrets=True):
                 if total > budget:
                     raise UsageError("snapshot exceeds the byte limit")
                 h.update(block)
+            if handle_stamp(os.fstat(f.fileno())) != handle_stamp(before):
+                raise UsageError("a working file changed while being captured: " + clean_text(relative))
         after = path.lstat()
-        stamp = lambda st: (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_mode)
         if (stamp(before) != stamp(after) or total != before.st_size or is_link(path)):
             raise UsageError("a working file changed while being captured: " + clean_text(relative))
         executable = os.name != "nt" and bool(before.st_mode & stat.S_IXUSR)
