@@ -65,13 +65,14 @@ def _env() -> dict:
 
 def git(args: list[str], cwd: str | os.PathLike, check: bool = True, input: str | None = None) -> str:
     proc = subprocess.run(
-        ["git", "-c", "core.quotepath=off", *args], cwd=str(cwd), env=_env(), input=input,
+        ["git", "-c", "core.quotepath=off", *args], cwd=str(cwd), env=_env(), input=None if input is None else input.encode("utf-8"),
         stdin=subprocess.DEVNULL if input is None else None, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, encoding="utf-8", errors="replace",
+        # NUL-delimited Git paths must retain literal CR and LF bytes.
+        # Text-mode subprocess output silently normalizes both to LF.
     )
     if check and proc.returncode != 0:
-        raise GitError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
-    return proc.stdout
+        raise GitError(f"git {' '.join(args)} failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
+    return proc.stdout.decode("utf-8", "replace")
 
 
 def git_returncode(args: list[str], cwd: str | os.PathLike) -> int:
