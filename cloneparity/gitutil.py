@@ -271,7 +271,7 @@ def reset_checkout(dest: Path, commit: str) -> bool:
 
 def tracked_changes(dest: Path) -> list[str]:
     """Tracked files a command modified in a checkout."""
-    out = git(["status", "--porcelain", "-z", "--untracked-files=no"], dest, check=False)
+    out = git(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--no-renames"], dest)
     return [entry[3:] for entry in _z(out)]
 
 
