@@ -150,7 +150,15 @@ def _checked_index(root):
     return "\0".join(staged) + ("\0" if staged else "")
 
 
+def _reject_replace_refs(root):
+    # Replacement objects are not transferred by the private seed clone.
+    # A stable HEAD SHA alone therefore does not establish tree parity.
+    if git(["for-each-ref", "--count=1", "--format=%(refname)", "refs/replace/"], root).strip():
+        raise UsageError("proof does not support Git replacement refs")
+
+
 def _capture(root, limit):
+    _reject_replace_refs(root)
     commit = head_commit(root)
     if gitlinks(root) or uses_lfs(root):
         raise UsageError("proof snapshots do not yet support repositories with submodules or Git LFS")
@@ -179,6 +187,7 @@ def _capture(root, limit):
         remaining -= size
     if head_commit(root) != commit or _checked_index(root) != staged:
         raise UsageError("HEAD or index changed during snapshot capture")
+    _reject_replace_refs(root)
     return Snapshot(commit, tuple(entries), hashlib.sha256(staged.encode("utf-8")).hexdigest())
 
 
