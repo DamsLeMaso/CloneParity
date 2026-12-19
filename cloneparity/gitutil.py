@@ -145,7 +145,7 @@ def gitlinks(repo: Path) -> set[str]:
 
 def local_checkout_config(repo: Path) -> list[str]:
     """Repository-local config keys that a fresh clone will not inherit."""
-    out = git(["config", "--local", "--name-only", "--list"], repo, check=False)
+    out = git(["config", "--local", "--name-only", "--list"], repo)
     keys = sorted({k for k in out.splitlines() if k.lower().startswith(CHECKOUT_CONFIG_PREFIXES)})
     return keys
 
