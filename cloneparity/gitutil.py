@@ -151,7 +151,10 @@ def local_checkout_config(repo: Path) -> list[str]:
 
 
 def is_shallow(repo: Path) -> bool:
-    return git(["rev-parse", "--is-shallow-repository"], repo, check=False).strip() == "true"
+    out = git(["rev-parse", "--is-shallow-repository"], repo).strip()
+    if out not in ("true", "false"):
+        raise GitError("unexpected shallow repository inspection result")
+    return out == "true"
 
 
 def is_linked_worktree(repo: Path) -> bool:
