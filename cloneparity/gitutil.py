@@ -120,8 +120,16 @@ def ignored_among(repo: Path, paths: list[str]) -> set[str]:
     ignore. Git does not list ignored files inside untracked directories."""
     if not paths:
         return set()
-    out = git(["check-ignore", "-z", "--stdin"], repo, check=False, input="\0".join(paths) + "\0")
-    return set(_z(out))
+    # check-ignore exits 1 when no paths match, but other nonzero exits
+    # indicate an inspection failure rather than an empty result.
+    args = ["check-ignore", "-z", "--stdin"]
+    proc = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=str(repo),
+                          env=_env(), input="\0".join(paths) + "\0",
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, encoding="utf-8", errors="replace")
+    if proc.returncode not in (0, 1):
+        raise GitError(f"git check-ignore failed (exit {proc.returncode})")
+    return set(_z(proc.stdout))
 
 
 def changed_paths(repo: Path) -> list[tuple[str, str]]:
