@@ -119,11 +119,14 @@ def _file_info(path, relative, budget, check_secrets=True):
 
 def _checked_index(root):
     """Read stages and visibility flags together; preserve the stage-only digest."""
-    rows = git(["ls-files", "--stage", "-v", "-z"], root).split("\0")
+    raw = git(["ls-files", "--stage", "-v", "-z"], root)
+    if raw and not raw.endswith("\0"):
+        raise UsageError("proof received an incomplete index listing")
+    rows = raw[:-1].split("\0") if raw else []
     staged = []
     for row in rows:
         if not row:
-            continue
+            raise UsageError("proof received an empty index record")
         if row[0] == "S" or row[0].islower():
             raise UsageError("proof does not support sparse or assume-unchanged index entries")
         if len(row) < 3 or row[:2] != "H ":
