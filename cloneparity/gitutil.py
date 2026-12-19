@@ -136,9 +136,19 @@ def gitlinks(repo: Path) -> set[str]:
     """Paths of submodules (gitlinks) at HEAD."""
     out = git(["ls-tree", "-r", "-z", "HEAD"], repo)
     links = set()
-    for entry in _z(out):
-        meta, _, path = entry.partition("\t")
-        if meta.startswith("160000"):
+    if out and not out.endswith("\0"):
+        raise GitError("incomplete Git tree listing")
+    for entry in (out[:-1].split("\0") if out else []):
+        meta, sep, path = entry.partition("\t")
+        fields = meta.split(" ")
+        if (not sep or not path or len(fields) != 3
+                or len(fields[2]) not in (40, 64)
+                or any(c not in "0123456789abcdef" for c in fields[2])
+                or (fields[0], fields[1]) not in {
+                    ("100644", "blob"), ("100755", "blob"),
+                    ("120000", "blob"), ("160000", "commit")}):
+            raise GitError("invalid Git tree listing")
+        if fields[0] == "160000":
             links.add(path)
     return links
 
