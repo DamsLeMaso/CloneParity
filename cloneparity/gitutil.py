@@ -201,18 +201,18 @@ def git_state(dest: Path) -> str:
     for args in (["rev-parse", "HEAD"], ["symbolic-ref", "-q", "HEAD"],
                  ["for-each-ref", "--format=%(refname) %(objectname)"],
                  ["config", "--list", "-z"]):
-        h.update(git(args, dest, check=False).encode("utf-8", "replace") + b"\0")
+        h.update(git(args, dest, check=args != ["symbolic-ref", "-q", "HEAD"]).encode("utf-8", "replace") + b"\0")
     # skip-worktree (S) and assume-unchanged (lowercase) entries survive `reset --hard`.
-    flags = [e for e in _z(git(["ls-files", "-v", "-z"], dest, check=False))
+    flags = [e for e in _z(git(["ls-files", "-v", "-z"], dest))
              if e[:1] == "S" or e[:1].islower()]
     h.update("\0".join(flags).encode("utf-8", "replace") + b"\0")
-    shallow = Path(dest, git(["rev-parse", "--git-path", "shallow"], dest, check=False).strip())
+    shallow = Path(dest, git(["rev-parse", "--git-path", "shallow"], dest).strip())
     try:
         h.update(shallow.read_bytes())
     except OSError:
         h.update(b"not shallow")
     for name in ("hooks", "info"):
-        folder = Path(dest, git(["rev-parse", "--git-path", name], dest, check=False).strip())
+        folder = Path(dest, git(["rev-parse", "--git-path", name], dest).strip())
         try:
             for entry in sorted(os.scandir(folder), key=lambda e: e.name):
                 st = entry.stat(follow_symlinks=False)
