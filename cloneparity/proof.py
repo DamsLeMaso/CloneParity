@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import stat
@@ -267,6 +268,10 @@ def _reuse_fingerprint(root, diagnostics=None, max_seconds=REUSE_SCAN_SECONDS):
     digest = hashlib.sha256()
     remaining = REUSE_MAX_BYTES
     count = 0
+    if not math.isfinite(max_seconds) or max_seconds <= 0:
+        if diagnostics is not None:
+            diagnostics.append("invalid reuse time budget")
+        return None
     deadline = time.monotonic() + max_seconds
 
     def check_time():
