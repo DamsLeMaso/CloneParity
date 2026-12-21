@@ -155,10 +155,10 @@ def is_shallow(repo: Path) -> bool:
 
 
 def is_linked_worktree(repo: Path) -> bool:
-    git_dir = git(["rev-parse", "--absolute-git-dir"], repo, check=False).strip()
-    common = git(["rev-parse", "--git-common-dir"], repo, check=False).strip()
+    git_dir = git(["rev-parse", "--absolute-git-dir"], repo).strip()
+    common = git(["rev-parse", "--git-common-dir"], repo).strip()
     if not git_dir or not common:
-        return False
+        raise GitError("Git worktree inspection returned an empty directory")
     common_path = Path(common) if os.path.isabs(common) else (repo / common)
     return Path(git_dir).resolve() != common_path.resolve()
 
