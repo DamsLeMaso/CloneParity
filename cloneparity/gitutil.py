@@ -98,6 +98,8 @@ def head_commit(repo: Path) -> str:
     if not out:
         raise GitError("the repository has no commit yet, so a fresh clone would be empty and every file "
                        "is local state; commit the project first")
+    if len(out) not in (40, 64) or any(c not in "0123456789abcdef" for c in out):
+        raise GitError("Git returned an invalid HEAD object ID")
     return out
 
 
