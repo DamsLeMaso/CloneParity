@@ -548,7 +548,7 @@ def _prove(args, command, setup, cancel=None):
                 # Revalidate working bytes and staging after every command.
                 try:
                     stable = _timed(timings, "revalidation", _capture, root, limit) == snapshot
-                except (UsageError, OSError):
+                except (UsageError, OSError, GitError):
                     stable = False
                 if not stable:
                     data["snapshot_status"] = "source_changed"
