@@ -98,6 +98,8 @@ def _file_info(path, relative, budget, check_secrets=True):
                     value.encode("utf-8") in first for value in secret_env_values())):
                 raise UsageError("snapshot withheld possible secret contents: " + clean_text(relative))
             total = len(first)
+            if total > budget:
+                raise UsageError("snapshot exceeds the byte limit")
             h.update(first)
             while True:
                 block = f.read(CHUNK)
