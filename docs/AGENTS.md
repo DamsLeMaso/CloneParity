@@ -48,6 +48,14 @@ work returns 2: the passing HEAD must not be mistaken for tested local changes.
 `cloneparity doctor` discovers possible commands without executing them.
 The gate never commits or applies a fix for the agent.
 
+## Experimental Stop-hook integration (Guardian)
+
+See [Advanced workflows](ADVANCED.md) for a project-specific, reviewed
+Stop-hook contract for Claude Code and Codex. It checks the working snapshot,
+never auto-commits, and refuses changed command configuration. The user must
+review and enable the hook in the actual agent. Do not claim that a hook
+was installed or executed merely because the configuration was generated.
+
 ## 2. Skill
 
 [`skills/cloneparity/SKILL.md`](https://github.com/DamsLeMaso/CloneParity/blob/main/skills/cloneparity/SKILL.md) follows the

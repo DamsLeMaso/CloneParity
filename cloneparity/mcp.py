@@ -107,6 +107,70 @@ TOOLS = [
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
 ]
+TOOLS.append({
+    "name": "cloneparity_assurance_plan",
+    "title": "Plan reviewed snapshot assurance without running tests",
+    "description": ("Read a user-reviewed external JSON dependency policy and inspect a local Git working "
+                    "snapshot. Return exact policy and snapshot hashes, affected components, protected edits "
+                    "and conservative full-test fallback reasons. Does not execute any test or provide a "
+                    "pass verdict. Do not treat this plan or a partial test as complete acceptance."),
+    "inputSchema": {"type": "object", "properties": {
+        "repo": {"type": "string", "description": "Local Git repository path"},
+        "policy": {"type": "string", "description": "Explicit reviewed external JSON policy path"}
+    }, "required": ["repo", "policy"], "additionalProperties": False},
+    "annotations": {"readOnlyHint": True, "openWorldHint": False}
+})
+TOOLS.append({
+    "name": "cloneparity_infer",
+    "title": "Discover advisory Python, .NET, TypeScript or Rust dependency impact",
+    "description": ("Read tracked and non-ignored working files without importing or executing code. "
+                    "Infer Python imports or .NET, TypeScript and Cargo manifest edges and report "
+                    "reverse-transitive impact, ambiguous and unknown inputs. Advisory only; "
+                    "never skip full validation based on this graph."),
+    "inputSchema": {"type": "object", "properties": {
+        "repo": {"type": "string"},
+        "language": {"type": "string", "enum": ["python", "dotnet", "typescript", "rust"]},
+        "source_roots": {"type": "array", "items": {"type": "string"}}
+    }, "required": ["repo", "language"], "additionalProperties": False},
+    "annotations": {"readOnlyHint": True, "openWorldHint": False}
+})
+TOOLS.append({
+    "name": "cloneparity_prove",
+    "title": "Plan or verify an exact working snapshot",
+    "description": ("Plan by default: capture working changes and return a command/snapshot contract SHA-256. "
+                    "Execution requires execute=true and the exact reviewed contract hash from the plan. "
+                    "Uses independent private checkouts; optional comparison with unchanged HEAD. "
+                    "A result describes only the trusted command and captured working snapshot. "
+                    "Not an OS sandbox; trusted commands can access the host. Cancellation stops running "
+                    "test processes cooperatively; Git preparation is not interruptible by this adapter."),
+    "inputSchema": {"type": "object", "properties": {
+        "repo": {"type": "string"},
+        "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "setup": {"type": "string"},
+        "timeout": {"type": "number", "default": 600},
+        "repeat": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+        "against_head": {"type": "boolean", "default": False},
+        "isolate_env": {"type": "boolean", "default": False},
+        "execute": {"type": "boolean", "default": False},
+        "expect_contract": {"type": "string"}
+    }, "required": ["repo", "argv"], "additionalProperties": False},
+    "annotations": _RUNS_COMMANDS,
+})
+TOOLS.append({
+    "name": "cloneparity_coverage_plan",
+    "title": "Prioritize tests from reviewed baseline coverage",
+    "description": ("Read pinned external pytest coverage and test inventory, compare exact committed "
+                    "candidate against independently reviewed policy base, and return a bounded list "
+                    "of priority test IDs and uncertainty reasons. No execution or acceptance. Full "
+                    "validation remains required; never omit tests based on this plan."),
+    "inputSchema": {"type": "object", "properties": {
+        **{name: {"type": "string"} for name in
+           ("repo", "candidate", "policy", "expect_policy", "coverage", "manifest", "expect_manifest")},
+        "max_tests": {"type": "integer", "minimum": 1, "maximum": 512, "default": 128}
+    }, "required": ["repo", "candidate", "policy", "expect_policy", "coverage", "manifest", "expect_manifest"],
+        "additionalProperties": False},
+    "annotations": {"readOnlyHint": True, "openWorldHint": False}
+})
 _TOOL_NAMES = {t["name"] for t in TOOLS}
 
 
@@ -164,6 +228,39 @@ def call_tool(name: str, args: dict, log=None, cancel=None) -> dict:
     repo = args.get("repo")
     if not isinstance(repo, str) or not repo:
         raise InvalidParams("'repo' is required")
+    if name == "cloneparity_coverage_plan":
+        from types import SimpleNamespace
+        from .test_impact import inspect
+        fields = ("repo", "candidate", "policy", "expect_policy", "coverage", "manifest", "expect_manifest")
+        if args.keys() - set(fields) - {"max_tests"}:
+            raise InvalidParams("unknown coverage plan argument")
+        values = {key: _get(args, key, str) for key in fields}
+        if not all(values.values()):
+            raise InvalidParams("all reviewed coverage inputs are required")
+        data = inspect(SimpleNamespace(**values, max_tests=_get(args, "max_tests", int, 128)), cancel=cancel)
+        # Keep the prose compact; structured content retains exact bounded IDs.
+        return {"content": [{"type": "text", "text": "Observed tests: " + str(data["observed_test_count"]) +
+                 "; full validation required. See structuredContent for priority IDs and limitations."}],
+                "structuredContent": data, "isError": False}
+    if name == "cloneparity_prove":
+        from .mcp_proof import call_proof
+        return call_proof(repo, args, log, cancel)
+    if name == "cloneparity_infer":
+        from .infer_workflow import infer
+        from .workflow import _redact
+        data = _redact(infer(repo, _get(args, "language", str),
+                             _get(args, "source_roots", list, []), cancel=cancel))
+        return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=True)}],
+                "structuredContent": data, "isError": False}
+    if name == "cloneparity_assurance_plan":
+        policy = _get(args, "policy", str)
+        if not policy:
+            raise InvalidParams("'policy' is required")
+        from .assurance import preview
+        from .workflow import _redact
+        data = _redact(preview(repo, policy))
+        return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=True)}],
+                "structuredContent": data, "isError": False}
     if name == "cloneparity_list":
         found = Analyzer(repo, _options(args)).discover()
         data = {"candidates": [{"kind": c.kind, "path": c.path} for c in found.candidates],
@@ -274,6 +371,10 @@ class Server:
                                cancel=event)
             if not event.is_set():  # no response to a cancelled request
                 self._reply(mid, result)
+        except KeyboardInterrupt:
+            if not event.is_set():
+                self._reply(mid, {"content": [{"type": "text", "text": "verification interrupted"}],
+                                  "isError": True})
         except (GitError, UsageError, ValueError, OSError) as exc:
             self._reply(mid, {"content": [{"type": "text", "text": f"cloneparity error: {clean_text(str(exc))}"}],
                               "isError": True})

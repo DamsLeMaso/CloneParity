@@ -125,7 +125,7 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(len(replies), 7)  # no reply to the notification
         self.assertEqual(by_id[1]["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual({t["name"] for t in by_id[2]["result"]["tools"]},
-                         {"cloneparity_check", "cloneparity_list", "cloneparity_verify"})
+                         {"cloneparity_check", "cloneparity_list", "cloneparity_verify", "cloneparity_assurance_plan", "cloneparity_infer", "cloneparity_prove", "cloneparity_coverage_plan"})
         self.assertTrue(stdout.getvalue().isascii())
         self.assertIn("ignored: local", by_id[3]["result"]["content"][0]["text"])
         check = by_id[4]["result"]
@@ -276,15 +276,23 @@ class PackagingTests(unittest.TestCase):
         from cloneparity import __version__
         root = Path(__file__).resolve().parents[1]
         server = json.loads((root / "server.json").read_text(encoding="utf-8"))
-        self.assertEqual(server["version"], __version__)
+        import re
+        # The registry/plugin use SemVer; Python distributions use PEP 440.
+        expected_semver = re.sub(r"(\d)([ab]|rc)(\d+)$",
+                                 lambda m: m[1] + "-" + {"a": "alpha", "b": "beta", "rc": "rc"}[m[2]] + "." + m[3],
+                                 __version__)
+        self.assertEqual(server["version"], expected_semver)
         self.assertEqual([p["version"] for p in server["packages"]], [__version__])
         self.assertLessEqual(len(server["description"]), 100)  # registry limit
         self.assertIn(f"<!-- mcp-name: {server['name']} -->", (root / "README.md").read_text(encoding="utf-8"))
         pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn(f'version = "{__version__}"', pyproject)
         plugin = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugin["version"], __version__)
+        self.assertEqual(plugin["version"], expected_semver)
         market = json.loads((root / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
         self.assertEqual([e["name"] for e in market["plugins"]], [plugin["name"]])
         mcp = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))
-        self.assertEqual(mcp["mcpServers"]["cloneparity"]["args"], ["cloneparity", "mcp"])
+        expected_args = (["--from", "cloneparity==" + __version__, "cloneparity", "mcp"]
+                         if expected_semver != __version__ else ["cloneparity", "mcp"])
+        self.assertEqual(mcp["mcpServers"]["cloneparity"]["args"], expected_args)
+        self.assertIn(f'version = "{__version__}"', (root / "uv.lock").read_text(encoding="utf-8"))

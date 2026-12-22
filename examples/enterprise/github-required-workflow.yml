@@ -1,0 +1,84 @@
+# EXAMPLE ONLY: place this in an independently controlled ruleset workflow repository.
+# Replace governance repository, commit, requirements, policy and template pin
+# before enabling. Never install the gate from the candidate checkout.
+name: Independent CloneParity gate
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+jobs:
+  verify-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CP_TEMPLATE_SHA256: REPLACE_WITH_REVIEWED_TEMPLATE_SHA256
+      CP_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+      CP_CANDIDATE: ${{ github.sha }}
+      CP_SUBJECT: ${{ github.repository }}
+      CP_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Checkout trusted governance files
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: YOUR-ORG/public-governance
+          ref: REPLACE_WITH_APPROVED_FULL_GOVERNANCE_COMMIT
+          path: governance
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.13"
+      - name: Install reviewed CloneParity wheel with mandatory hash
+        run: |
+          python -I -m pip install --only-binary=:all: --no-deps --require-hashes -r governance/cloneparity-requirements.txt
+      - name: Checkout exact tested merge candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          path: candidate
+          persist-credentials: false
+      - name: Bind central policy to approved base
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/cp-evidence"
+          python -I -m cloneparity.ci_policy \
+            --repo "$GITHUB_WORKSPACE/candidate" \
+            --template "$GITHUB_WORKSPACE/governance/policy-template.json" \
+            --expect-template "$CP_TEMPLATE_SHA256" --base "$CP_BASE" \
+            --output "$RUNNER_TEMP/cp-evidence/policy.json" \
+            > "$RUNNER_TEMP/cp-evidence/policy-binding.json"
+      - name: Preload trusted immutable evaluator
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=$(python -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["executor"]["image"])' "$RUNNER_TEMP/cp-evidence/policy.json")
+          docker --host unix:///var/run/docker.sock pull "$image"
+      - name: Verify exact candidate with fresh isolated tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/cp-evidence"
+          pin=$(python -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["policy_sha256"])' "$evidence/policy-binding.json")
+          python -I -m cloneparity commit-gate \
+            --repo "$GITHUB_WORKSPACE/candidate" --candidate "$CP_CANDIDATE" \
+            --policy "$evidence/policy.json" --expect-policy "$pin" \
+            --subject "$CP_SUBJECT" --run-id "$CP_RUN" --timeout 1200 \
+            --report "$evidence/report.json"
+      - name: Retain evidence even when validation is refused
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cloneparity-evidence
+          path: |
+            ${{ runner.temp }}/cp-evidence/report.json
+            ${{ runner.temp }}/cp-evidence/policy-binding.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Clean pilot containers on this disposable runner
+        if: always()
+        shell: bash
+        run: docker ps -aq --filter label=io.cloneparity.executor=pilot | xargs -r docker rm -f

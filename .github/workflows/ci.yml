@@ -71,3 +71,56 @@ jobs:
           test "${{ steps.cp.outputs.status }}" = broken
           test "${{ steps.cp.outputs.exit-code }}" = 1
           grep -q '"path": "fixtures/data.json"' "${{ steps.cp.outputs.report-dir }}/cloneparity.json"
+
+  package:
+    # Validate both distribution formats without publishing to any registry.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.13"
+      - name: Build candidate distributions
+        run: |
+          python -m pip install build
+          python -m build
+      - name: Install and smoke-test both distributions independently
+        run: python scripts/smoke-package.py
+      - name: Record exact candidate and artifact checksums
+        shell: bash
+        run: |
+          git archive --format=zip --output=dist/source.zip HEAD
+          {
+            git rev-parse HEAD
+            git rev-parse HEAD^{tree}
+          } > dist/BUILD.txt
+          (cd dist && sha256sum *.whl *.tar.gz source.zip BUILD.txt > SHA256SUMS)
+      - name: Retain smoke-tested candidate packages and source
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cloneparity-candidate
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  oci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.13"
+      - name: Fetch fixture image and pin resolved digest
+        run: |
+          docker pull python:3.13-slim
+          image=$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.13-slim)
+          echo "CP_OCI_TEST_IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Test real Docker constraints and cleanup
+        run: python -m unittest discover -s tests -p test_oci_live.py -v
+      - name: Remove fixture containers even after interruption
+        if: always()
+        run: |
+          docker ps -aq --filter label=io.cloneparity.executor=pilot | xargs -r docker rm -f
