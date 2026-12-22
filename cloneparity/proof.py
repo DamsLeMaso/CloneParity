@@ -177,7 +177,7 @@ def _private_seed(root, work, commit):
     if git(["rev-parse", "--verify", "--quiet", "HEAD"], seed, check=False).strip() != commit:
         git(["fetch", "--quiet", str(root), "HEAD"], seed)
     git(["update-ref", "refs/heads/cloneparity-proof", commit], seed)
-    git(["remote", "remove", "origin"], seed, check=False)
+    git(["remote", "remove", "origin"], seed)
     return seed
 
 
