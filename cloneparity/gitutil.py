@@ -227,6 +227,14 @@ def _scan_tree(root: Path, writable: bool) -> bool:
     a directory that cannot be listed, or (when ``writable``) a read-only entry
     outside the top-level `.git`, where git keeps its objects read-only.
     Uses os.scandir: on Windows, DirEntry.stat needs no extra system call."""
+    try:
+        root_stat = root.lstat()
+    except OSError:
+        return True
+    if (not stat.S_ISDIR(root_stat.st_mode)
+            or getattr(root_stat, "st_file_attributes", 0) & 0x400
+            or (writable and not root_stat.st_mode & stat.S_IWUSR)):
+        return True
     git_dir = os.path.join(str(root), ".git")
     stack = [(str(root), writable)]
     while stack:
