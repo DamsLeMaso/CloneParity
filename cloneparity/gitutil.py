@@ -224,7 +224,7 @@ def git_state(dest: Path) -> str:
 
 def _scan_tree(root: Path, writable: bool) -> bool:
     """True if the tree holds a link, a junction or another reparse point,
-    a directory that cannot be listed, or (when ``writable``) a read-only entry
+    a special file, a directory that cannot be listed, or (when ``writable``) a read-only entry
     outside the top-level `.git`, where git keeps its objects read-only.
     Uses os.scandir: on Windows, DirEntry.stat needs no extra system call."""
     git_dir = os.path.join(str(root), ".git")
@@ -241,6 +241,8 @@ def _scan_tree(root: Path, writable: bool) -> bool:
                         return True
                     if stat.S_ISDIR(st.st_mode):
                         stack.append((entry.path, check_writable and entry.path != git_dir))
+                    elif not stat.S_ISREG(st.st_mode):
+                        return True
         except OSError:
             return True
     return False
