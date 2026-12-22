@@ -32,7 +32,7 @@ REUSE_MAX_ENTRIES = 100000
 REUSE_SCAN_SECONDS = 2.0
 REUSE_TOTAL_SECONDS = 4.0
 RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
-    prefix + str(i) for prefix in ("COM", "LPT") for i in range(1, 10)
+    prefix + str(i) for prefix in ("COM", "LPT") for i in (*range(1, 10), "¹", "²", "³")
 }
 
 
