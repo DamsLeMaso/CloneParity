@@ -90,7 +90,10 @@ def git_version() -> str:
 def repo_root(path: str | os.PathLike) -> Path:
     if not os.path.isdir(path):
         raise GitError(f"not a directory: {path}")
-    return Path(git(["rev-parse", "--show-toplevel"], path).strip()).resolve()
+    root = git(["rev-parse", "--show-toplevel"], path).rstrip("\r\n")
+    if not root or not os.path.isabs(root):
+        raise GitError("Git returned an invalid repository root")
+    return Path(root).resolve()
 
 
 def head_commit(repo: Path) -> str:
