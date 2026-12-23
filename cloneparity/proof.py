@@ -425,7 +425,7 @@ def _prove(args, command, setup, cancel=None):
     timings = dict.fromkeys(("capture", "seed", "checkout", "overlay", "execution",
                             "revalidation", "reuse_check", "cleanup"), 0.0)
     root = repo_root(args.repo)
-    if not 1 <= args.max_mib <= 8192:
+    if isinstance(args.max_mib, bool) or not isinstance(args.max_mib, int) or not 1 <= args.max_mib <= 8192:
         raise UsageError("--max-mib must be between 1 and 8192")
     if not 1 <= args.repeat <= 3:
         raise UsageError("--repeat must be between 1 and 3")
