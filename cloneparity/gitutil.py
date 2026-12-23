@@ -262,7 +262,7 @@ def reset_checkout(dest: Path, commit: str) -> bool:
         git(["clean", "-ffdxq"], dest)
         git(["reset", "--hard", "--quiet", commit], dest)
         return git(["status", "--porcelain", "--ignored", "-z"], dest) == ""
-    except GitError:
+    except (GitError, OSError):
         return False
 
 
