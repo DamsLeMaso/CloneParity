@@ -323,10 +323,14 @@ def remove_tree(path: str | os.PathLike, attempts: int = 5) -> bool:
             except OSError:
                 pass
         else:
-            if sys.version_info >= (3, 12):
-                shutil.rmtree(path, onexc=_writable_handler(path))
-            else:  # pragma: no cover - depends on interpreter version
-                shutil.rmtree(path, onerror=_writable_handler(path))
+            try:
+                if sys.version_info >= (3, 12):
+                    shutil.rmtree(path, onexc=_writable_handler(path))
+                else:  # pragma: no cover - depends on interpreter version
+                    shutil.rmtree(path, onerror=_writable_handler(path))
+            except (OSError, RecursionError):
+                # Preserve the cleanup contract even when traversal itself fails.
+                pass
         if not os.path.lexists(path):
             return True
         time.sleep(0.2 * (attempt + 1))
