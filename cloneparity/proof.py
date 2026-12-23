@@ -248,7 +248,7 @@ def _make_checkout(seed, dest, commit, copy_objects):
         try:
             _copy_checkout_objects(seed, dest, commit)
             return "object_copy"
-        except (OSError, ValueError, GitError):
+        except (OSError, ValueError, GitError, RecursionError):
             if not remove_tree(dest):
                 raise UsageError("could not remove incomplete object-copy checkout")
             _checkout(seed, dest, commit)
