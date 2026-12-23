@@ -163,7 +163,8 @@ def _capture(root, limit):
         entries.append(Entry(relative, "untracked" if relative in untracked else "changed",
                              size, digest, executable))
         remaining -= size
-    if head_commit(root) != commit or _checked_index(root) != staged:
+    # Check HEAD again after reading the index: it can move during that scan.
+    if head_commit(root) != commit or _checked_index(root) != staged or head_commit(root) != commit:
         raise UsageError("HEAD or index changed during snapshot capture")
     return Snapshot(commit, tuple(entries), hashlib.sha256(staged.encode("utf-8")).hexdigest())
 
