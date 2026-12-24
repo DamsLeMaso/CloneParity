@@ -427,7 +427,7 @@ def _prove(args, command, setup, cancel=None):
     root = repo_root(args.repo)
     if not 1 <= args.max_mib <= 8192:
         raise UsageError("--max-mib must be between 1 and 8192")
-    if not 1 <= args.repeat <= 3:
+    if isinstance(args.repeat, bool) or not isinstance(args.repeat, int) or not 1 <= args.repeat <= 3:
         raise UsageError("--repeat must be between 1 and 3")
     limit = args.max_mib * 1024 * 1024
     snapshot = _timed(timings, "capture", _capture, root, limit)
