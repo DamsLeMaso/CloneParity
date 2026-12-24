@@ -41,7 +41,9 @@ of the analysis: 1 until the changes are committed.
 
 The command comes after `--`. With several arguments it is run directly; with
 a single argument it is run by the shell, so `-- "npm ci && npm test"` works.
-It runs from the root of each checkout with `CLONEPARITY=1` set.
+It runs with `CLONEPARITY=1` set, in the folder of each checkout that matches
+the one you are in (`packages/web` in a monorepo), or at the root of the
+checkout with `--repo`. `--cwd DIR` chooses another folder, `--cwd .` the root.
 
 ## Choosing candidates (`check` and `list`)
 
@@ -62,6 +64,7 @@ It runs from the root of each checkout with `CLONEPARITY=1` set.
 | Option | Default | Meaning |
 |---|---|---|
 | `--setup CMD` | | Shell command run in each checkout before the command, e.g. `npm ci`. Its failure is reported separately. |
+| `--cwd DIR` | current folder | Folder where `--setup` and the command run, relative to the repository root. With `--repo`, the default is the root. |
 | `--sibling NAME[=PATH]` | | Give each checkout a sibling repository at `../NAME`, for builds that read a neighbouring repository (`../shared-lib`). PATH defaults to `../NAME` next to your repository and must be a Git repository's root. Each checkout sees a fresh clone of that repository's `HEAD`, reset before every experiment; its uncommitted files are not included (a warning lists how many). Repeatable. |
 | `--timeout S` | 600 | Seconds per run; the command's process tree is killed on timeout. |
 | `--max-experiments N` | 200 | Budget. When exhausted the result is `inconclusive`. |

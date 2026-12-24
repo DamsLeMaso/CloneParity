@@ -97,7 +97,7 @@ def apply_fixes(repo: Path, causes: list[dict]) -> dict:
         except (OSError, UnicodeError) as exc:
             done["skipped"][".worktreeinclude"] = f"cannot be updated ({exc}); add " + ", ".join(patterns)
     done["local"] = [c["path"] for c in local]
-    done["remaining"] = fix_plan(remaining, lambda rel: repo.joinpath(*rel.split("/")).is_dir())
+    done["remaining"] = fix_plan(remaining, lambda rel: repo.joinpath(*rel.split("/")).is_dir(), repo)
     return done
 
 
@@ -130,8 +130,11 @@ def describe(done: dict, verify: str, root: str = "") -> str:
         lines += ["left for you:", *left]
     if not lines:
         lines.append("nothing to change")
-    if done["remaining"].get("setup") and "--setup" not in verify:
-        verify = verify.replace(" -- ", ' --setup "INSTALL OR BUILD COMMAND" -- ', 1)
+    steps = done["remaining"].get("setup", [])
+    if steps and "--setup" not in verify:
+        known = not any(ch in step for step in steps for ch in '<(#"$`')
+        step = " && ".join(steps) if known else "INSTALL OR BUILD COMMAND"
+        verify = verify.replace(" -- ", f' --setup "{step}" -- ', 1)
     lines.append(("next: review and commit, then run: " if done["staged"] else "next, once done, run: ")
                  + verify)
     return "\n".join(lines)

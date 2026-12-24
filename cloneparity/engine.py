@@ -39,7 +39,7 @@ from .process import NOT_STARTED, RunOutcome, _tail, run_command
 from .recommend import INSTALLED_DIRS, classify, fix_plan, recommend, suspect_advice, suspect_link
 from .reduce import _split, minimize
 from .secretscan import SecretGuard, redact, secret_env_values
-from .workspace import Transfer, change_time_ns, TransferLog, _within, is_link, matches, safe_rel
+from .workspace import Parking, Transfer, change_time_ns, TransferLog, _within, is_link, matches, safe_rel
 
 Command = Union[str, Sequence[str]]
 
@@ -118,6 +118,7 @@ class Candidate:
 class Options:
     command: Command
     setup: Command | None = None
+    cwd: str = ""  # folder where the commands run, relative to the root of each checkout
     timeout: float = 600.0
     max_experiments: int = 200
     verify_runs: int = 2
@@ -261,6 +262,7 @@ class Analyzer:
         self._all_candidates: list[Candidate] = []
         self._reuse = options.reuse_checkouts and not options.keep_workdir
         self._slot: Path | None = None
+        self._parking: Parking | None = None
         self._slot_state = ""
         self._seed_state = ""
         self._seeds = 0
@@ -472,6 +474,11 @@ class Analyzer:
     def _run_phases(self, cwd: Path, env: dict, n: int, setup: bool = True) -> tuple[str, RunOutcome]:
         logs = self.workroot / "logs"
         logs.mkdir(exist_ok=True)
+        if self.opts.cwd:
+            cwd = cwd.joinpath(*self.opts.cwd.split("/"))
+            if not cwd.is_dir():
+                return "command", RunOutcome(None, False, 0.0, "", f"{NOT_STARTED}: the folder `{self.opts.cwd}` "
+                                                                   "does not exist in this checkout")
         if self.opts.setup and setup:
             out = run_command(self.opts.setup, cwd, env, self.opts.timeout, logs / f"{n:03d}-setup.log",
                               self.opts.output_lines, self.opts.cancel)
@@ -528,7 +535,8 @@ class Analyzer:
                 elif c.kind == "mkdir":
                     self.transfer.make_dir(c.path, dest, log)
                 elif c.is_path:
-                    self.transfer.copy(c.path, dest, log, self._candidate_paths)
+                    copier = self._parking or self.transfer
+                    copier.copy(c.path, dest, log, self._candidate_paths)
                     copy_times[c.path] = time.monotonic() - started
             self.tlog.merge(log)
             self._note_slow_copy(copy_times)
@@ -541,9 +549,13 @@ class Analyzer:
                     self.warn(f"The command modifies {len(changed)} tracked file(s) in a clean checkout "
                               f"({shown}); generated files committed to the repository can hide or cause drift.")
         except BaseException:  # interruption or error: no reuse analysis, just clean up
+            if self._parking:
+                self._parking.forget()
             if not self.opts.keep_workdir:
                 self._discard(dest)
             raise
+        if self._parking:
+            self._parking.take_back(dest, self._candidate_paths)
         self._release(dest)
         exp = self._record(label, f"{self.opts.layout} checkout", key, phase, out)
         self._cache[key] = exp
@@ -731,7 +743,7 @@ class Analyzer:
         o = self.opts
         payload = {
             "v": __version__, "commit": self.commit, "command": _cmd_key(o.command), "setup": _cmd_key(o.setup),
-            "timeout": o.timeout, "output_lines": o.output_lines,
+            "cwd": o.cwd, "timeout": o.timeout, "output_lines": o.output_lines,
             "layout": o.layout, "repeat": o.repeat, "isolate_env": o.isolate_env,
             "env_universe": sorted(c.path for c in self._env_candidates),
             "allow_secrets": o.allow_secrets, "allow_secret_globs": sorted(o.allow_secret_globs),
@@ -926,6 +938,8 @@ class Analyzer:
         if o.keep_workdir:
             result.environment["workdir"] = str(self.workroot)
         self._make_seed()
+        if self._reuse:
+            self._parking = Parking(self.workroot / "kept", self.transfer)
         self._make_siblings(result)
         if is_shallow(self.repo):
             self.warn("The repository is shallow: history-dependent commands may behave differently.")
@@ -1044,6 +1058,8 @@ class Analyzer:
     def analyze(self) -> Result:
         o = self.opts
         started = time.monotonic()
+        if o.cwd and not self.repo.joinpath(*o.cwd.split("/")).is_dir():
+            raise UsageError(f"--cwd: no folder {o.cwd} in {self.repo}")
         self.commit = head_commit(self.repo)
         self._siblings = self._resolve_siblings()
         result = Result(status=INCONCLUSIVE, message="", repo=str(self.repo), commit=self.commit,
@@ -1052,7 +1068,7 @@ class Analyzer:
         result.environment = {
             "python": platform.python_version(), "platform": platform.platform(terse=True),
             "git": git_version(), "layout": o.layout, "isolate_env": o.isolate_env,
-            "checkout_reuse": self._reuse,
+            "checkout_reuse": self._reuse, "cwd": o.cwd or ".",
         }
         found = self.discover()
         self._env_candidates = [c for c in found.candidates if c.kind == "env"]
@@ -1128,7 +1144,7 @@ class Analyzer:
                     self.warn(f"Tools from different installations: {note}. Fix PATH, JAVA_HOME or the tool "
                               "version manager, not the repository.")
         if result.causes:
-            result.fixes = fix_plan(result.causes, lambda rel: os.path.isdir(self.repo.joinpath(*rel.split("/"))))
+            result.fixes = fix_plan(result.causes, lambda rel: os.path.isdir(self.repo.joinpath(*rel.split("/"))), self.repo)
         result.warnings = self.warnings
         result.experiments = self.experiments
         result.duration = round(time.monotonic() - started, 2)
@@ -1390,7 +1406,7 @@ class Analyzer:
         fresh = self.experiment([], "fresh checkout, no local state", watch_changes=True)
         if fresh.passed:
             result.status = PARITY
-            result.message = "A fresh checkout of HEAD passes."
+            result.message = "A fresh checkout of HEAD passes." + self._env_note()
             return
         full = self.experiment(candidates, "checkout + all local state") if candidates else None
         if full is None or not full.passed:
@@ -1412,6 +1428,10 @@ class Analyzer:
         result.message = ("A fresh checkout fails but passes with your local state: the command depends on "
                           f"something not committed (among {len(candidates)} local item(s)). "
                           "Run `cloneparity check` to find which.")
+
+    def _env_note(self) -> str:
+        return "" if self.opts.isolate_env else (
+            " It ran with your environment variables; to test them too: check --isolate-env.")
 
     def _not_started(self, result: Result, run: Experiment) -> bool:
         """With all the local state, the program itself was not found or could not run."""
@@ -1460,7 +1480,8 @@ class Analyzer:
         fresh = self.experiment([], "fresh checkout, no local state", watch_changes=full is None)
         if fresh.passed:
             result.status = PARITY
-            result.message = "A fresh checkout of HEAD passes on its own: no hidden dependency on local state was found."
+            result.message = ("A fresh checkout of HEAD passes on its own: no hidden dependency on local state was found."
+                              + self._env_note())
             return
         if not candidates:
             result.message = "A fresh checkout fails, and there is no local item that could explain it."

@@ -14,6 +14,9 @@ diagnoses: CloneParity proves *that* a fresh clone needs the item, not *why*.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 DEPENDENCY_DIRS = {
     "node_modules": "npm ci (or pnpm install / yarn install)",
     "bower_components": "bower install",
@@ -23,6 +26,12 @@ DEPENDENCY_DIRS = {
     "Pods": "pod install",
     ".gradle": "./gradlew build",
     "target": "cargo build / mvn package",
+}
+INSTALLERS = {  # by lock file
+    "node_modules": {"package-lock.json": "npm ci", "pnpm-lock.yaml": "pnpm install --frozen-lockfile",
+                     "yarn.lock": "yarn install", "bun.lock": "bun install --frozen-lockfile",
+                     "bun.lockb": "bun install --frozen-lockfile"},
+    ".venv": {"uv.lock": "uv sync", "poetry.lock": "poetry install"},
 }
 # Filled only by an installer: which packages inside are needed is not the question.
 INSTALLED_DIRS = {"node_modules", "bower_components", ".venv", "venv", "Pods"}
@@ -144,7 +153,38 @@ def suspect_link(suspect: dict) -> str:
             + " according to its committed template)")
 
 
-def fix_plan(causes: list[dict], is_dir) -> dict:
+def _project_file(root: Path | None, folder: str, names) -> str | None:
+    """The first of ``names`` present in ``folder``, else at the root."""
+    for place in dict.fromkeys((folder, "")) if root else ():
+        for name in names:
+            if root.joinpath(*place.split("/"), name).is_file():
+                return name
+    return None
+
+
+def _install_step(root: Path | None, path: str) -> str:
+    parts = path.split("/")
+    at = next(i for i, p in enumerate(parts) if p in DEPENDENCY_DIRS)
+    known = INSTALLERS.get(parts[at], {})
+    lock = _project_file(root, "/".join(parts[:at]), known)
+    return known[lock] if lock else DEPENDENCY_DIRS[parts[at]]
+
+
+def _build_step(root: Path | None, path: str) -> str:
+    """One step for a build folder, however many of its files are needed."""
+    parts = path.split("/")
+    at = next((i for i, p in enumerate(parts) if p in BUILD_DIRS), len(parts) - 1)
+    if root:
+        try:
+            package = json.loads(root.joinpath(*parts[:at], "package.json").read_text(encoding="utf-8"))
+            if "build" in package.get("scripts", {}):
+                return "npm run build" + (f" --prefix {_arg('/'.join(parts[:at]))}" if at else "")
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+    return f"<build step that produces {'/'.join(parts[:at + 1])}>"
+
+
+def fix_plan(causes: list[dict], is_dir, root: Path | None = None) -> dict:
     """Concrete, copy-pasteable fixes for a list of required items.
 
     ``worktreeinclude``: lines for `.worktreeinclude` (read by Claude Code,
@@ -171,10 +211,9 @@ def fix_plan(causes: list[dict], is_dir) -> dict:
             if "\n" not in path and "\r" not in path:  # a pattern is one line
                 plan["worktreeinclude"].append(_pattern(path, is_dir(path)))
         elif fix == "install":
-            part = next(p for p in path.split("/") if p in DEPENDENCY_DIRS)
-            plan["setup"].append(DEPENDENCY_DIRS[part])
+            plan["setup"].append(_install_step(root, path))
         elif fix == "build":
-            plan["setup"].append(f"<build step that produces {path}>")
+            plan["setup"].append(_build_step(root, path))
         elif fix == "mkdir":
             plan["setup"].append(f"mkdir -p {'-- ' if path.startswith('-') else ''}{_arg(path)}")
         elif kind == "modified":

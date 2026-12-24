@@ -6,6 +6,7 @@ import argparse
 import difflib
 import json
 import math
+import os
 import signal
 import sys
 import textwrap
@@ -14,8 +15,9 @@ from pathlib import Path
 from . import __version__
 from .engine import Analyzer, Options, UsageError, drop_tool_env_from_path, stderr_logger
 from .fix import apply_fixes, describe, shell_text, write_worktreeinclude
-from .gitutil import GitError
+from .gitutil import GitError, git
 from .secretscan import redact, secret_env_values
+from .workspace import safe_rel
 from .report import clean_text, to_text, write_reports
 
 # The four commands most people need. Everything else is listed after them.
@@ -94,7 +96,7 @@ def _quick_start() -> str:
     from .workflow import detect_projects
     command, note = "npm test", "Replace `npm test` with your own test or build command."
     try:
-        plans = detect_projects(repo_root("."))
+        plans = detect_projects(repo_root(".") and Path.cwd())
     except (GitError, UsageError, OSError):
         plans = []
         note = "Run it inside a Git repository. " + note
@@ -155,6 +157,9 @@ def _run_options(check: argparse.ArgumentParser) -> None:
     _common(check)
     check.add_argument("--setup", metavar="CMD",
                        help="command run in each checkout before the command (shell string)")
+    check.add_argument("--cwd", metavar="DIR",
+                       help="folder where the commands run, relative to the repository root (default: the folder you "
+                            "are in, or the root with --repo)")
     check.add_argument("--sibling", metavar="NAME[=PATH]", action="append", default=[],
                        help="another repository the command reads at ../NAME: each checkout gets a clean checkout "
                             "of its HEAD there (PATH defaults to ../NAME; repeatable)")
@@ -178,11 +183,32 @@ def _run_options(check: argparse.ArgumentParser) -> None:
     check.add_argument("--quiet", action="store_true", help="no progress on stderr")
 
 
+def _run_folder(args) -> str:
+    """Where the commands run in a checkout: `--cwd`, else the folder of the
+    repository from which the user launched us, as for any test command."""
+    if not hasattr(args, "cwd"):
+        return ""
+    if args.cwd is None:
+        return git(["rev-parse", "--show-prefix"], ".").strip("\n").rstrip("/") if args.repo == "." else ""
+    try:
+        parts = [p for p in args.cwd.replace(os.sep, "/").split("/") if p not in ("", ".")]
+        return safe_rel("/".join(parts)) if parts and not os.path.isabs(args.cwd) else _root_only(args.cwd)
+    except ValueError:
+        raise UsageError(f"--cwd must be a folder inside the repository, relative to its root: {args.cwd}") from None
+
+
+def _root_only(given: str) -> str:
+    if os.path.isabs(given) or given.startswith("/"):
+        raise ValueError(given)
+    return ""
+
+
 def options_from(args, command="") -> Options:
     only = set(getattr(args, "only", []) or [])
     return Options(
         command=command,
         setup=getattr(args, "setup", None),
+        cwd=_run_folder(args),
         timeout=getattr(args, "timeout", 600),
         max_experiments=getattr(args, "max_experiments", 200),
         verify_runs=getattr(args, "verify_runs", 2),
@@ -329,6 +355,7 @@ def _run(args) -> int:
             if result.status == "broken" and result.confirmed and result.causes:
                 again = ["cloneparity", "verify"]
                 again += ["--repo", args.repo] if args.repo != "." else []
+                again += ["--cwd", args.cwd] if args.cwd else []
                 again += ["--setup", args.setup] if args.setup else []
                 root = Path(result.repo)
                 elsewhere = "" if root.resolve() == Path.cwd().resolve() else str(root)

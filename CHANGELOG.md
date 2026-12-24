@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The command runs in the folder you are in: `cloneparity -- npm test` works from a package of a monorepo. It ran at the root of the checkout before; `--cwd .` keeps that, and `--repo` and the MCP server still use the root.
+
+- Large folders such as `node_modules` are no longer copied again for each run. They are kept between runs, compared entry by entry and repaired from the original when the command changed them. `--fresh-checkouts` turns this off.
+
+- Suggested install and build steps name the real command when the lock file or `package.json` tells it (`pnpm install --frozen-lockfile`, `npm run build`), once per folder.
+
+- `parity` says that environment variables were not tested without `--isolate-env`.
+
 - Windows: `cloneparity check -- npm test` works. `npm`, `npx`, `yarn`, `pnpm` and other `.cmd` or `.bat` programs could not be started unless the command was one quoted string, and the result was a misleading `baseline_failed`.
 
 - Windows: a program given by a relative path (such as `.venv\Scripts\python`) is taken from the checkout, no longer from the original repository, which could report parity for a clone that lacks it. A bare name such as `python` is the first one on `PATH`, as in a shell, no longer the Python that runs CloneParity.
