@@ -112,7 +112,10 @@ def untracked_paths(repo: Path, ignored: bool) -> list[str]:
     args = ["ls-files", "--others", "--exclude-standard", "--directory", "-z"]
     if ignored:
         args.insert(2, "--ignored")
-    return sorted(_z(git(args, repo)))
+    out = git(args, repo)
+    if out and (not out.endswith("\0") or "" in out[:-1].split("\0")):
+        raise GitError("malformed untracked-path inspection output")
+    return sorted(_z(out))
 
 
 def ignored_among(repo: Path, paths: list[str]) -> set[str]:
