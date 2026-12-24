@@ -89,6 +89,7 @@ with 130.
 Top-level fields: `tool`, `version`, `status`, `exit_code`, `message`,
 `confirmed`, `minimality`, `repo` (absolute path), `fixes`, `absolute_paths`, `commit`, `command`, `setup`, `environment`, `causes`
 (each with `kind`, `path` and `recommendation`), `alternative`, `candidates`,
-`withheld`, `excluded`, `external_links`, `unreadable`, `warnings`,
+`withheld`, `suspects` (withheld files that the failing output names: `path`,
+`state`, `experiment`, `recommendation`; a lead, never tested), `excluded`, `external_links`, `unreadable`, `warnings`,
 `experiments` and `duration`. Paths are relative to the repository, with `/`
 separators. The home directory is written as `~`.

@@ -215,7 +215,7 @@ def _options(args: dict, command: str = "", log=None, cancel=None, diagnose: boo
 
 def _compact(result) -> dict:
     d = to_dict(result, include_output=False)
-    keep = ("status", "exit_code", "message", "confirmed", "causes", "fixes", "alternative", "absolute_paths",
+    keep = ("status", "exit_code", "message", "confirmed", "causes", "suspects", "fixes", "alternative", "absolute_paths",
             "warnings", "repo", "commit", "duration", "version")
     out = {k: d[k] for k in keep if d.get(k) not in (None, [], {}, "")}
     out["experiments"] = len(d["experiments"])

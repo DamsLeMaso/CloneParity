@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cloneparity import engine  # noqa: E402
 from cloneparity.engine import Analyzer, Options, UsageError, analyze  # noqa: E402
-from cloneparity.report import to_json, to_markdown, to_text  # noqa: E402
+from cloneparity.report import to_html, to_json, to_markdown, to_text  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from helpers import TempRepo, git, requires  # noqa: E402
@@ -202,6 +202,46 @@ class EngineTests(unittest.TestCase):
         inner = analyze(repo.path, Options(command=requires("local/notes.txt")))
         self.assertEqual(inner.status, engine.BASELINE_FAILED)
         self.assertIn("local/notes.txt", inner.withheld)
+
+    def test_withheld_file_named_by_the_failure_is_a_suspect(self):
+        repo = self.make(".env\nconfig/\n", local={".env": "API=private-value-1", "config/prod.env": "B=2", "n.txt": "n"})
+        reads = lambda path: py(f"open({path!r}).read()")
+        for diagnose in (True, False):  # check, verify
+            result = analyze(repo.path, Options(command=reads(".env"), diagnose=diagnose))
+            self.assertEqual((result.status, result.exit_code), (engine.BASELINE_FAILED, 3))
+            self.assertEqual([(s["path"], s["state"]) for s in result.suspects], [(".env", "ignored")])
+            self.assertEqual((result.causes, result.fixes), ([], {}))  # a lead, not a proven cause
+            self.assertIn("not tested", result.message)
+            self.assertNotIn("another reason", result.message)
+        for text in (to_text(result), to_markdown(result), to_json(result), to_html(result)):
+            self.assertIn(".worktreeinclude", text)
+            self.assertNotIn("private-value-1", text)
+        nested = analyze(repo.path, Options(command=py(
+            "import os; open(os.path.join(os.getcwd(), 'config', 'prod.env'))")))
+        self.assertEqual([s["path"] for s in nested.suspects], ["config/prod.env"])
+
+    def test_withheld_file_not_named_is_only_listed(self):
+        repo = self.make(".env\n", local={".env": "API=1"})
+        for shown in ("KeyError: API", "missing .env.example", "missing other/.env", "missing my.env"):
+            result = analyze(repo.path, Options(command=py(f"import sys; sys.exit({shown!r})")))
+            self.assertEqual(result.suspects, [], shown)
+            self.assertIn("withheld: `.env`", result.message)
+
+    def test_no_suspect_when_the_original_tree_or_a_checkout_decides(self):
+        repo = self.make(".env\n", local={".env": "API=1", "bad.txt": "x"})
+        in_place = analyze(repo.path, Options(command=py("import sys; sys.exit('bad .env')"), baseline_in_place=True))
+        self.assertEqual(in_place.suspects, [])
+        breaks = analyze(repo.path, Options(max_experiments=2, command=py(
+            "import os, sys; sys.exit('.env' if os.path.exists('bad.txt') else 0)")))
+        self.assertEqual((breaks.status, breaks.suspects), (engine.BASELINE_FAILED, []))
+
+    def test_suspect_advice_depends_on_git_state(self):
+        repo = self.make("", tracked={"tracked.env": "A=1"}, local={"tracked.env": "A=2", "new.env": "B=1"})
+        result = analyze(repo.path, Options(command=py("import sys; sys.exit('need tracked.env, new.env')")))
+        advice = {s["path"]: (s["state"], s["recommendation"]) for s in result.suspects}
+        self.assertEqual({p: a[0] for p, a in advice.items()}, {"tracked.env": "tracked", "new.env": "untracked"})
+        self.assertNotIn(".worktreeinclude", advice["tracked.env"][1])
+        self.assertIn(".gitignore", advice["new.env"][1])
 
     # ------------------------------------------------------- reliability
     def test_flaky_result_is_not_confirmed(self):

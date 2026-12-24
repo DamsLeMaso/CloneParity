@@ -36,7 +36,7 @@ from .gitutil import (
     reset_checkout, tracked_changes, untracked_paths, uses_lfs,
 )
 from .process import RunOutcome, run_command
-from .recommend import classify, fix_plan, recommend
+from .recommend import classify, fix_plan, recommend, suspect_advice
 from .reduce import _split, ddmin
 from .secretscan import SecretGuard, redact, secret_env_values
 from .workspace import Transfer, change_time_ns, TransferLog, _within, is_link, matches, safe_rel
@@ -188,6 +188,7 @@ class Result:
     absolute_paths: list[str] = field(default_factory=list)
     fixes: dict = field(default_factory=dict)
     withheld: dict = field(default_factory=dict)
+    suspects: list[dict] = field(default_factory=list)  # withheld files the failing output names (never tested)
     external_links: list[str] = field(default_factory=list)
     unreadable: dict = field(default_factory=dict)
     excluded: list[str] = field(default_factory=list)
@@ -1061,6 +1062,8 @@ class Analyzer:
             if self.workroot is not None and not o.keep_workdir and not remove_tree(self.workroot):
                 self.warn(f"Could not fully remove the work directory {self.workroot}.")
         result.withheld = dict(sorted(self.tlog.withheld.items()))
+        if result.status in (BASELINE_FAILED, INCONCLUSIVE) and not result.causes:
+            self._name_suspects(result)
         result.external_links = sorted(self.tlog.external_links)
         result.unreadable = dict(sorted(self.tlog.unreadable.items()))
         if self.tlog.unsafe:
@@ -1220,10 +1223,35 @@ class Analyzer:
         }[fix]
         return {"kind": c.kind, "path": c.path, "effect": "breaks", "fix": fix, "recommendation": rec}
 
+    def _name_suspects(self, result: Result) -> None:
+        """Withheld files that the output of a failing checkout names. They were
+        never copied, so this is a lead, not a tested cause: the status stays."""
+        runs = [e for e in self.experiments if e.location != "original working tree"]
+        if not runs or any(e.passed for e in runs):
+            return  # a checkout passed without them, so they are not what is missing
+        outputs = [(e.id, _plain_output(e.output_tail, self.workroot)) for e in runs]
+        for rel in sorted(self.tlog.withheld):
+            seen = next((n for n, text in outputs if _names_path(text, rel)), None)
+            if seen is None or not os.path.lexists(self.repo.joinpath(*rel.split("/"))):
+                continue
+            state = ("tracked" if git(["ls-files", "-z", "--", ":(literal)" + rel], self.repo, check=False) else
+                     "ignored" if git_returncode(["check-ignore", "-q", "--", rel], self.repo) == 0 else "untracked")
+            result.suspects.append({"path": rel, "state": state, "experiment": seen,
+                                    "recommendation": suspect_advice(rel, state)})
+        if result.suspects:
+            shown = ", ".join(f"`{s['path']}`" for s in result.suspects[:3])
+            more = len(result.suspects) - 3
+            result.message += (f" Probable cause (not tested): the failing output names {shown}"
+                               + (f" and {more} more" if more > 0 else "") + ", present in your working tree but "
+                               "withheld from the checkouts as secret-looking.")
+
     def _not_copied_note(self) -> str:
         parts = []
         if self.tlog.withheld:
-            parts.append(f"{len(self.tlog.withheld)} secret-looking path(s) withheld (--allow-secret GLOB)")
+            names = sorted(self.tlog.withheld, key=lambda rel: (rel.count("/"), rel))
+            shown = ", ".join(f"`{n}`" for n in names[:3]) + (", ..." if len(names) > 3 else "")
+            parts.append(f"{len(names)} secret-looking path(s) withheld: {shown} (--allow-secret GLOB copies matching "
+                         "files into the temporary checkouts)")
         if self.tlog.external_links:
             parts.append(f"{len(self.tlog.external_links)} link(s) pointing outside the repository not copied")
         if self.tlog.unreadable:
@@ -1303,6 +1331,12 @@ class Analyzer:
         full = self.experiment(candidates, "checkout + all local state") if candidates else None
         if full is None or not full.passed:
             result.status = BASELINE_FAILED
+            note = self._not_copied_note()
+            if note:  # do not claim that no local state is missing: some of it was not copied
+                result.message = ("A fresh checkout fails, " + ("and so does a checkout with all the local state "
+                                  "CloneParity can copy." if full is not None else
+                                  "and there is no local state CloneParity can copy.") + f" Not tested: {note}")
+                return
             result.message = ("A fresh checkout fails, and so does a checkout with all local state: the command "
                               "fails for another reason (see its output)." if full is not None else
                               "A fresh checkout fails, and there is no local state it lacks: the command fails "
@@ -1400,6 +1434,19 @@ class Analyzer:
         elif result.alternative:
             result.message += (" The remaining candidates also make it pass without this set: the dependency can be "
                                "satisfied in more than one way (OR), so fixing only these items may not be the whole story.")
+
+
+def _plain_output(text: str, workroot: Path | None) -> str:
+    """Output with `/` separators and checkout paths made relative to the repository."""
+    text = re.sub(r"\\+", "/", text)
+    if workroot is not None:
+        text = re.sub(r"[^\s'\"]*/" + re.escape(workroot.name) + r"/[^/\s]+/", "", text)
+    return re.sub(r"(?<![\w./-])\./", "", text)
+
+
+def _names_path(text: str, rel: str) -> bool:
+    """Does ``text`` name exactly ``rel``: not `.env.example` or `other/.env` for `.env`?"""
+    return re.search(r"(?<![\w./-])" + re.escape(rel) + r"(?![\w-]|\.\w)", text) is not None
 
 
 def _empty_tree(path: Path) -> bool:
