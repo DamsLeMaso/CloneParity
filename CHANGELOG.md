@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `check` first tries the local items that the failing output names, one error after the other, before the blind search. On a sample with 40 candidates, three files named in turn take 17 command runs instead of 75, and one takes 7 instead of 14. Causes are tested and confirmed as before; a misleading name costs up to a few extra runs.
+
 - When every checkout fails and the output names a withheld secret-looking file such as `.env`, `check` and `verify` now report it as a suspect with a fix, in all reports and MCP results. It is still never copied or tested, and the status and exit code are unchanged. Other withheld files are listed by name.
 
 - Extended advisory Python harness review with new tautologies, identical operands, swallowed exceptions, broad exception checks, mock overrides and unreachable direct checks; exact committed-blob audit on protected gate refusals.
