@@ -431,6 +431,7 @@ def _prove(args, command, setup, cancel=None):
         raise UsageError("--repeat must be between 1 and 3")
     limit = args.max_mib * 1024 * 1024
     snapshot = _timed(timings, "capture", _capture, root, limit)
+    _check_cancel(cancel)
     env = without_git_locals(dict(os.environ))
     if args.isolate_env:
         allowed = {name.upper() for name in BASE_ENV}
