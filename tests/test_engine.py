@@ -227,6 +227,29 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(result.suspects, [], shown)
             self.assertIn("withheld: `.env`", result.message)
 
+    def test_suspect_named_far_above_the_end_of_the_output(self):
+        repo = self.make(".env\n", local={".env": "API=1"})
+        noisy = py("import sys; print('cannot open .env'); print('noise\\n' * 200); sys.exit(1)")
+        for lines in (20, 0):
+            result = analyze(repo.path, Options(command=noisy, output_lines=lines))
+            self.assertEqual([s["path"] for s in result.suspects], [".env"], lines)
+            self.assertNotIn("cannot open", result.experiments[0].output_tail)  # searched, but not added to the report
+
+    def test_output_naming_a_path(self):
+        root = Path("/tmp/cp-abc")
+        named = [(".env", "open '/tmp/cp-abc/x001/.env'"), (".env", "open 'C:\\\\John Doe\\\\cp-abc\\\\x001\\\\.env'"),
+                 (".env", "Please create ./.env."), (".env", "\x1b[31m.env\x1b[0m missing"),
+                 ("config/.env", "open config\\.env failed"), ("credentials.json", "no file credentials.json"),
+                 ("credentials", "open /tmp/cp-abc/x001/credentials: not there"),
+                 ("credentials", "No such file or directory: 'credentials'")]
+        other = [(".env", ".env.local missing"), (".env", "process.env is undefined"), (".env", "/home/x/.env"),
+                 ("credentials", "invalid credentials"), ("credentials", "KeyError: 'credentials'"),
+                 ("credentials", "user not found: bad credentials"), ("id_rsa", "id_rsa.pub")]
+        for expected, cases in ((True, named), (False, other)):
+            for rel, text in cases:
+                with self.subTest(rel=rel, text=text):
+                    self.assertEqual(engine._names_path(engine._plain_output(text, root), rel), expected)
+
     def test_no_suspect_when_the_original_tree_or_a_checkout_decides(self):
         repo = self.make(".env\n", local={".env": "API=1", "bad.txt": "x"})
         in_place = analyze(repo.path, Options(command=py("import sys; sys.exit('bad .env')"), baseline_in_place=True))

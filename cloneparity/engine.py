@@ -35,7 +35,7 @@ from .gitutil import (
     git_state, ignored_among, is_shallow, local_checkout_config, make_seed, remove_tree, repo_root, reusable_tree,
     reset_checkout, tracked_changes, untracked_paths, uses_lfs,
 )
-from .process import RunOutcome, run_command
+from .process import RunOutcome, _tail, run_command
 from .recommend import classify, fix_plan, recommend, suspect_advice
 from .reduce import _split, ddmin
 from .secretscan import SecretGuard, redact, secret_env_values
@@ -1045,6 +1045,7 @@ class Analyzer:
         try:
             self._prepare(result)
             self._analyze(result, found.candidates)
+            self._name_suspects(result)
         except BudgetExceeded:
             result.status = INCONCLUSIVE
             result.message = (f"Experiment budget ({o.max_experiments}) exhausted before a conclusion. "
@@ -1054,6 +1055,7 @@ class Analyzer:
                 result.causes = [self._cause(c) for c in best]
                 result.message += (f" The smallest passing set found so far ({len(best)} item(s)) is listed as "
                                    "a partial result: it is sufficient but neither minimal nor verified.")
+            self._name_suspects(result)
         except KeyboardInterrupt:
             result.status = INTERRUPTED
             result.message = "Interrupted; the report covers the experiments finished so far."
@@ -1062,8 +1064,6 @@ class Analyzer:
             if self.workroot is not None and not o.keep_workdir and not remove_tree(self.workroot):
                 self.warn(f"Could not fully remove the work directory {self.workroot}.")
         result.withheld = dict(sorted(self.tlog.withheld.items()))
-        if result.status in (BASELINE_FAILED, INCONCLUSIVE) and not result.causes:
-            self._name_suspects(result)
         result.external_links = sorted(self.tlog.external_links)
         result.unreadable = dict(sorted(self.tlog.unreadable.items()))
         if self.tlog.unsafe:
@@ -1225,11 +1225,14 @@ class Analyzer:
 
     def _name_suspects(self, result: Result) -> None:
         """Withheld files that the output of a failing checkout names. They were
-        never copied, so this is a lead, not a tested cause: the status stays."""
+        never copied, so this is a lead, not a tested cause: the status stays.
+        Called while the work directory still holds the complete logs."""
+        if result.causes or result.status not in (BASELINE_FAILED, INCONCLUSIVE) or not self.tlog.withheld:
+            return
         runs = [e for e in self.experiments if e.location != "original working tree"]
         if not runs or any(e.passed for e in runs):
             return  # a checkout passed without them, so they are not what is missing
-        outputs = [(e.id, _plain_output(e.output_tail, self.workroot)) for e in runs]
+        outputs = [(e.id, _plain_output(self._full_output(e), self.workroot)) for e in runs]
         for rel in sorted(self.tlog.withheld):
             seen = next((n for n, text in outputs if _names_path(text, rel)), None)
             if seen is None or not os.path.lexists(self.repo.joinpath(*rel.split("/"))):
@@ -1244,6 +1247,11 @@ class Analyzer:
             result.message += (f" Probable cause (not tested): the failing output names {shown}"
                                + (f" and {more} more" if more > 0 else "") + ", present in your working tree but "
                                "withheld from the checkouts as secret-looking.")
+
+    def _full_output(self, e: Experiment) -> str:
+        """The end of the logs of ``e`` (64 KiB each), well beyond the lines kept in reports."""
+        logs = sorted(self.workroot.joinpath("logs").glob(f"{e.id:03d}-*.log")) if self.workroot else []
+        return "\n".join(_tail(log, 1_000_000) for log in logs) or e.output_tail
 
     def _not_copied_note(self) -> str:
         parts = []
@@ -1437,16 +1445,26 @@ class Analyzer:
 
 
 def _plain_output(text: str, workroot: Path | None) -> str:
-    """Output with `/` separators and checkout paths made relative to the repository."""
+    """Output without colours, with `/` separators and each checkout path
+    replaced by a NUL, so what follows it is relative to the repository."""
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]|\x00", "", text)
     text = re.sub(r"\\+", "/", text)
     if workroot is not None:
-        text = re.sub(r"[^\s'\"]*/" + re.escape(workroot.name) + r"/[^/\s]+/", "", text)
+        text = re.sub(r"[^\s'\"]*/" + re.escape(workroot.name) + r"/[^/\s]+/", "\0", text)
     return re.sub(r"(?<![\w./-])\./", "", text)
 
 
 def _names_path(text: str, rel: str) -> bool:
-    """Does ``text`` name exactly ``rel``: not `.env.example` or `other/.env` for `.env`?"""
-    return re.search(r"(?<![\w./-])" + re.escape(rel) + r"(?![\w-]|\.\w)", text) is not None
+    """Does ``text`` name exactly ``rel``: not `.env.example` or `other/.env` for `.env`?
+
+    A name that is also a word (`credentials`) counts only as a path in the
+    checkout, or quoted on a line about a missing file."""
+    name = re.escape(rel) + r"(?![\w-]|\.\w)"
+    if not rel.isalpha():
+        return re.search(r"(?<![\w./-])" + name, text) is not None
+    return (re.search("\0" + name, text) is not None
+            or any(re.search(r"no such file|enoent|not found|cannot find|can't open|does not exist", line, re.I)
+                   and re.search(r"['\"`]" + name + r"['\"`]", line) for line in text.splitlines()))
 
 
 def _empty_tree(path: Path) -> bool:
