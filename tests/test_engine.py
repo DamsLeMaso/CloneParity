@@ -235,6 +235,18 @@ class EngineTests(unittest.TestCase):
             self.assertEqual([s["path"] for s in result.suspects], [".env"], lines)
             self.assertNotIn("cannot open", result.experiments[0].output_tail)  # searched, but not added to the report
 
+    def test_env_file_suspected_from_the_variables_of_its_template(self):
+        repo = self.make(".env\n", tracked={".env.example": "# help\nexport CP_TEST_KEY=\nCP_TEST_PORT=80\n"},
+                         local={".env": "CP_TEST_KEY=private-value\n"})
+        result = analyze(repo.path, Options(command=py("import os; os.environ['CP_TEST_KEY']")))
+        self.assertEqual((result.status, result.exit_code), (engine.BASELINE_FAILED, 3))
+        self.assertEqual([(s["path"], s["variables"]) for s in result.suspects], [(".env", ["CP_TEST_KEY"])])
+        self.assertIn("`.env` (sets `CP_TEST_KEY` according to its committed template)", result.message)
+        self.assertIn("CP_TEST_KEY", to_text(result))
+        self.assertNotIn("private-value", to_json(result) + to_text(result) + to_html(result))
+        quiet = analyze(repo.path, Options(command=py("import sys; sys.exit('CP_TEST_PORT is 80')")))
+        self.assertEqual(quiet.suspects, [])  # named, but not as missing
+
     def test_output_naming_a_path(self):
         root = Path("/tmp/cp-abc")
         named = [(".env", "open '/tmp/cp-abc/x001/.env'"), (".env", "open 'C:\\\\John Doe\\\\cp-abc\\\\x001\\\\.env'"),

@@ -10,101 +10,44 @@ CloneParity finds the local files, directories and environment variables a comma
 
 [Documentation](https://damslemaso.github.io/CloneParity/) · [MCP setup](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/MCP.md) · [Real-world validation](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/VALIDATION.md) · [Example report](https://damslemaso.github.io/CloneParity/demo-report.html) · [Releases](https://github.com/DamsLeMaso/CloneParity/releases)
 
-## Install
+## Try it
 
-> **2.0 beta candidate:** this source tree contains the experimental 2.0.0b1
-> release. Until that prerelease is published and validated, the unversioned
-> install below continues to select the stable release. After publication,
-> explicitly opt in with `pip install cloneparity==2.0.0b1` or
-> `uvx --from cloneparity==2.0.0b1 cloneparity --help`.
-> The beta plugin manifest pins the beta package and requires it to exist
-> on PyPI. The public MCP registry listing stays on the stable release.
-> See the [beta checklist](docs/BETA-CHECKLIST.md) for validation limits.
-
-Run from the root of your Git repository with [uv](https://docs.astral.sh/uv/):
+In your Git repository, with your own test or build command ([uv](https://docs.astral.sh/uv/), Python 3.10+ and Git required):
 
 ```bash
-uvx cloneparity verify -- npm test  # does a fresh checkout pass?
-uvx cloneparity check -- npm test   # if it fails, isolate the missing state
+uvx cloneparity check -- npm test
 ```
 
-Or install with `pipx install cloneparity` (or `pip install cloneparity`). Replace `npm test` with your own test or build command. Requires Python 3.10+ and Git; no third-party runtime dependencies. Supports Windows, Linux and macOS.
+It tells you which files or variables a fresh clone is missing, proves it by running the command with and without them, and suggests how to fix it. Your files are not modified. The command runs several times: use one you trust.
 
-**Use trusted commands only.** `check` executes the command multiple times. CloneParity isolates Git state, not the operating system; it is not a security sandbox.
+To install it: `pipx install cloneparity` or `pip install cloneparity`. No third-party runtime dependencies; Windows, Linux and macOS.
 
 ![Real demo: CloneParity isolates two required files and reports suggested fixes](https://raw.githubusercontent.com/DamsLeMaso/CloneParity/main/docs/demo.svg)
 
 A real run from [the demo project](https://github.com/DamsLeMaso/CloneParity/blob/main/examples/demo.py). It tested and left out unrelated files, and withheld a secret-looking .env file.
 
-## Usage
+## Commands
 
 | Command | Purpose |
 | --- | --- |
-| `cloneparity verify -- pytest -q` | Fast fresh-checkout check (one or two runs). |
-| `cloneparity check -- pytest -q` | Find and confirm the local state responsible. |
-| `cloneparity list` | Inventory what a fresh checkout lacks without running a command. |
+| `cloneparity check -- pytest -q` | Find and confirm what is missing. |
+| `cloneparity verify -- pytest -q` | Quick yes or no: does a fresh clone pass? (one or two runs) |
+| `cloneparity list` | List what a fresh clone lacks, without running anything. |
+
+Useful options:
 
 ```bash
-cloneparity check --setup "npm ci" --exclude node_modules -- npm test
-cloneparity check --isolate-env -- make test
-cloneparity check --write-worktreeinclude -- pytest
+cloneparity check --setup "npm ci" --exclude node_modules -- npm test   # install in each checkout
+cloneparity check --isolate-env -- make test                            # look for environment variables too
+cloneparity check --html report.html -- pytest                          # also --markdown and --json
 ```
 
-Reports: Markdown, JSON and HTML. See [all CLI options and exit codes](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/CLI.md).
+[All options and exit codes](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/CLI.md).
 
-## Guided diagnostics (experimental, unreleased)
+**In the 2.0 beta (this source tree, not yet on PyPI):**
 
-Configure once, then reuse the reviewed test command:
-
-```bash
-cloneparity doctor --summary
-cloneparity init --dry-run      # preview detected configuration
-cloneparity init               # write cloneparity.json (no tests run)
-cloneparity run --plan          # review the configured command
-cloneparity run                # test fresh HEAD, diagnose if broken
-cloneparity agents --install   # opt-in AGENTS.md / CLAUDE.md guidance
-cloneparity prove --against-head # test current changes before committing
-```
-
-Explicit commands still work without configuration:
-
-```bash
-cloneparity doctor              # inspect; no tests run
-cloneparity doctor --run        # explicitly run a uniquely detected project
-cloneparity gate -- npm test    # verify, then diagnose failures
-cloneparity compare /path/to/first /path/to/second
-cloneparity gui                 # optional read-only desktop interface
-```
-
-[Product roadmap](docs/ROADMAP.md) · [Guided workflows and setup verification](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/WORKFLOWS.md). Review detected commands before executing. The new workflows are CLI-first.
-
-## Advanced workflows (experimental, unreleased)
-
-- `cloneparity guardian`: preview a reviewed Stop hook for Claude Code or Codex.
-  Use `--install --target claude` or `--install --target codex` to create a
-  new project-local settings file, never overwrite one.
-- `cloneparity verify-patch`: test a reviewed patch against its exact base.
-- `cloneparity repair-missing`: produce a verified patch for explicitly selected missing files.
-- `cloneparity battle`: compare two working snapshots against one test contract.
-
-See [advanced workflows](docs/ADVANCED.md) for the approval steps, limits and
-offline validation. No model quota is required for these local CLI commands;
-real-client Stop-hook behavior is not yet validated.
-
-## Assurance research preview (2.0 beta candidate)
-
-`assure` plans affected tests from a reviewed external dependency policy,
-blocks changes to protected harness paths and distinguishes full from partial
-evidence. `hunt` experimentally reduces a failing working snapshot;
-`perf` compares paired command timings. See [assurance design and limitations](docs/ASSURANCE.md).
-The optional authenticated proof cache can reuse a recent full pass only
-under an explicitly trusted external environment contract. Default validation
-always runs fresh. No AI API or runtime dependency is needed. None of these
-commands is a sandbox.
-
-Automatic dependency discovery is available as `cloneparity infer --language python`,
-`dotnet`, `typescript` or `rust` (Rust requires Python 3.11+). It is read-only and advisory;
-it cannot authorize skipping full validation. See [inference limits](docs/ASSURANCE.md).
+- `cloneparity -- npm test` is short for `check`, and `cloneparity` alone suggests a command for your project.
+- `cloneparity check --fix -- npm test` also stages the missing files that belong in the repository and lists local ones in `.worktreeinclude`. It never commits, deletes or stages a secret-looking file, and prints how to undo.
 
 ## What it finds
 
@@ -121,11 +64,9 @@ it cannot authorize skipping full validation. See [inference limits](docs/ASSURA
 
 [Full diagnostic examples, including mixed dependencies and pollution](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/DESIGN.md#diagnostic-examples).
 
-## Coding agents and worktrees
+## For coding agents
 
 Use CloneParity before an agent claims its tests pass, or when tests fail only in a new worktree. It can generate `.worktreeinclude` entries from confirmed findings (opt-in).
-
-## For coding agents
 
 Install the MCP server directly (requires uv):
 
@@ -160,7 +101,7 @@ See [the full validation record](https://github.com/DamsLeMaso/CloneParity/blob/
 
 ## How it works
 
-CloneParity compares a clean checkout of HEAD with one containing your local state. Delta debugging reduces the relevant items, then further runs check the proposed cause. A confirmed set is 1-minimal, not necessarily the globally smallest set. Suggested fixes are hints, not automatically proven repairs.
+CloneParity compares a clean checkout of HEAD with one containing your local state, reduces the difference to the items that matter, then runs again to confirm them. A confirmed set is 1-minimal: every item in it is necessary, though a smaller set may exist. Suggested fixes are hints, not proven repairs.
 
 [Algorithm and design details](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/DESIGN.md#how-it-works).
 
@@ -176,9 +117,11 @@ External services and toolchains are not reproduced automatically, submodule con
 
 [Complete limitations](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/DESIGN.md#limitations).
 
-## Related tools
+## More
 
-See [how CloneParity differs from worktree-copy tools, CI emulators, file-access tracers and input reducers](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/DESIGN.md#related-tools).
+**Experimental commands** (2.0 beta): saved project configuration, checking uncommitted changes, agent hooks, patch verification and affected-test planning. You do not need them to use `check` and `verify`. See [guided workflows](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/WORKFLOWS.md), [advanced workflows](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/ADVANCED.md), [assurance preview](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/ASSURANCE.md) and the [beta checklist](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/BETA-CHECKLIST.md).
+
+**Related tools:** [how CloneParity differs](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/DESIGN.md#related-tools) from worktree-copy tools, CI emulators, file-access tracers and input reducers.
 
 ## Learn more
 

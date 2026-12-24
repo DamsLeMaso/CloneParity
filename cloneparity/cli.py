@@ -3,20 +3,42 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import math
 import signal
 import sys
+import textwrap
 from pathlib import Path
 
 from . import __version__
 from .engine import Analyzer, Options, UsageError, drop_tool_env_from_path, stderr_logger
+from .fix import apply_fixes, describe, shell_text, write_worktreeinclude
 from .gitutil import GitError
+from .secretscan import redact, secret_env_values
 from .report import clean_text, to_text, write_reports
+
+# The four commands most people need. Everything else is listed after them.
+MAIN_COMMANDS = ("check", "verify", "list", "mcp")
+
+QUICK_START = """\
+Tests pass here but fail in CI, a fresh clone or an agent's worktree?
+
+  cloneparity -- {command}
+      find the local files and variables that a fresh clone is missing
+  cloneparity check --fix -- {command}
+      the same, then stage or list what can be fixed (nothing is committed)
+  cloneparity verify -- {command}
+      quick yes or no: does a fresh clone pass?
+
+{note}
+The command runs several times, in temporary checkouts. All commands: cloneparity --help
+"""
 
 EPILOG = """\
 examples:
-  cloneparity check -- python -m pytest -q
+  cloneparity -- python -m pytest -q     (short for `cloneparity check -- ...`)
+  cloneparity check --fix -- pytest      (also stage or list what can be fixed)
   cloneparity verify -- npm test     (fast gate: does a fresh checkout pass?)
   cloneparity check --setup "npm ci" --html report.html -- npm test
   cloneparity check --isolate-env --json report.json -- make test
@@ -48,15 +70,51 @@ def _common(sp: argparse.ArgumentParser) -> None:
                     help="run with a minimal environment; every other variable becomes a candidate")
 
 
+class _TopParser(argparse.ArgumentParser):
+    """Lists the main commands first, then the others."""
+
+    def format_help(self) -> str:
+        sub = next(a for a in self._actions if isinstance(a, argparse._SubParsersAction))
+        about = {a.dest: a.help or "" for a in sub._choices_actions}
+
+        def table(names):
+            return "".join(f"  {name:<16}" + textwrap.fill(about[name], 78, subsequent_indent=" " * 18,
+                                                            initial_indent=" " * 18).lstrip() + "\n" for name in names)
+
+        others = [name for name in about if name not in MAIN_COMMANDS]
+        return ("usage: cloneparity [--version] [COMMAND] [options] -- YOUR TEST COMMAND\n\n"
+                + textwrap.fill(self.description, 80) + "\n\nmain commands:\n" + table(MAIN_COMMANDS)
+                + "\nadvanced and experimental commands:\n" + table(others)
+                + "\nOptions of a command: cloneparity COMMAND --help\n\n" + self.epilog)
+
+
+def _quick_start() -> str:
+    """Short guide with the test command that the project seems to use. Runs nothing."""
+    from .gitutil import repo_root
+    from .workflow import detect_projects
+    command, note = "npm test", "Replace `npm test` with your own test or build command."
+    try:
+        plans = detect_projects(repo_root("."))
+    except (GitError, UsageError, OSError):
+        plans = []
+        note = "Run it inside a Git repository. " + note
+    if plans:
+        command = " ".join(plans[0]["command"])
+        note = f"`{command}` was guessed from {plans[0]['evidence'][0]}: replace it if it is not your test command."
+        if plans[0]["setup"]:
+            note += f"\nDependencies: add --setup \"{plans[0]['setup']}\" after check or verify."
+    return QUICK_START.format(command=command, note=note)
+
+
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
+    p = _TopParser(
         prog="cloneparity",
         description="Your project works. Does a fresh clone? CloneParity finds the minimal set of local, "
                     "uncommitted things (ignored files, untracked files, local edits, environment "
                     "variables) your build or tests silently depend on.",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"cloneparity {__version__}")
-    sub = p.add_subparsers(dest="action", required=True)
+    sub = p.add_subparsers(dest="action", required=True, metavar="COMMAND", parser_class=argparse.ArgumentParser)
 
     check = sub.add_parser("check", help="find the local items a fresh clone is missing", epilog=EPILOG,
                            formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -77,6 +135,9 @@ def _parser() -> argparse.ArgumentParser:
                        help="also run the command (not the setup) once in the original working tree")
     check.add_argument("--write-worktreeinclude", action="store_true",
                        help="append the suggested patterns to the repository's .worktreeinclude")
+    check.add_argument("--fix", action="store_true",
+                       help="after a confirmed result, stage the required files that belong in the repository and "
+                            "list local ones in .worktreeinclude; never commits, deletes or stages secrets")
     for sp in (check, verify):
         sp.add_argument("command", nargs=argparse.REMAINDER,
                         help="command to run, after '--' (a single argument is run by the shell)")
@@ -168,30 +229,28 @@ def _interrupt(signum, frame):
     raise KeyboardInterrupt
 
 
-def write_worktreeinclude(repo: Path, patterns: list[str]) -> list[str]:
-    """Append the patterns missing from ``repo/.worktreeinclude``; return them."""
-    target = repo / ".worktreeinclude"
-    try:
-        existing = target.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        existing = ""
-    have = {line.strip().lstrip("/") for line in existing.splitlines()}  # `/x` already covers `x`
-    new = [p for p in patterns if p not in have]
-    if new:
-        prefix = "" if not existing or existing.endswith("\n") else "\n"
-        with open(target, "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(prefix + "# added by cloneparity\n" + "\n".join(new) + "\n")
-    return new
-
-
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="replace")  # never die on a character the console cannot show
         except (AttributeError, ValueError):
             pass
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv:
+        print(_quick_start(), end="", file=sys.stderr)
+        return 4  # nothing was checked: never 0, which means parity
+    if argv[0] == "--":
+        argv.insert(0, "check")
+    parser = _parser()
+    known = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction)).choices
+    if not argv[0].startswith("-") and argv[0] not in known:
+        close = difflib.get_close_matches(argv[0], known, 1)
+        print(f"cloneparity: unknown command `{argv[0]}`."
+              + (f" Did you mean `{close[0]}`?" if close else "")
+              + f" To check your own command: cloneparity -- {' '.join(argv)}", file=sys.stderr)
+        return 4
     try:
-        args = _parser().parse_args(argv)
+        args = parser.parse_args(argv)
     except SystemExit as exc:  # argparse exits 2, which here would mean "inconclusive"
         return 0 if exc.code in (0, None) else 4
     # Under uvx, CloneParity's own environment is first on PATH; the checked
@@ -266,7 +325,21 @@ def _run(args) -> int:
     # A report that cannot be written must not exit 1, which means "broken".
     try:
         write_reports(result, args.json, args.markdown, args.html, include_output=not args.no_output)
-        if getattr(args, "write_worktreeinclude", False) and result.fixes.get("worktreeinclude"):
+        if getattr(args, "fix", False):
+            if result.status == "broken" and result.confirmed and result.causes:
+                again = ["cloneparity", "verify"]
+                again += ["--repo", args.repo] if args.repo != "." else []
+                again += ["--setup", args.setup] if args.setup else []
+                root = Path(result.repo)
+                elsewhere = "" if root.resolve() == Path.cwd().resolve() else str(root)
+                # No `~` for the home folder here: these commands are to be pasted.
+                print("\n" + redact(describe(apply_fixes(root, result.causes),
+                                             " ".join(map(shell_text, [*again, "--", *command])), elsewhere),
+                                    secret_env_values()))
+            elif result.status != "parity":
+                print("cloneparity: --fix changed nothing: there is no confirmed list of required items",
+                      file=sys.stderr)
+        elif getattr(args, "write_worktreeinclude", False) and result.fixes.get("worktreeinclude"):
             if not result.confirmed:
                 print("cloneparity: .worktreeinclude not written: the result is not confirmed", file=sys.stderr)
                 return result.exit_code

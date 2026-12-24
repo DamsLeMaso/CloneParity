@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import time
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Sequence, Union
 
 Command = Union[str, Sequence[str]]
+NOT_STARTED = "could not start command"
 
 
 @dataclass
@@ -187,6 +189,51 @@ def _wait(proc: subprocess.Popen, timeout: float | None, cancel, counters=None) 
         delay = min(delay * 2, 0.05)
 
 
+def _windows_find(name: str, cwd: str, env: dict) -> str | None:
+    """Find a program as a Windows shell does: with the PATHEXT extensions
+    (`npm` is `npm.cmd`), and relative to ``cwd``, the checkout."""
+    values = {k.upper(): v for k, v in env.items()}
+    exts = [e for e in (values.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    known = os.path.splitext(name)[1].lower() in [e.lower() for e in exts]
+    exts = [""] if known else [*exts, ""]
+    folders = [cwd]
+    if not os.path.dirname(name):
+        folders = [os.path.join(cwd, p.strip('"')) for p in values.get("PATH", "").split(os.pathsep) if p] + folders
+    for folder in folders:
+        for ext in exts:
+            path = os.path.normpath(os.path.join(folder, name + ext))
+            if os.path.isfile(path):
+                return path
+    return None
+
+
+def _batch_line(parts: list[str]) -> str:
+    """Command line that has cmd.exe pass each part unchanged to a batch file."""
+    if any(ch in part for part in parts for ch in '"\r\n') or sum(part.count("%") for part in parts) > 1:
+        raise OSError(f"`{parts[0]}` is a batch file and an argument contains a quote, a line break or `%...%`: "
+                      "give the whole command as one quoted string instead")
+    quoted = []
+    for part in parts:
+        if not re.fullmatch(r"[\w\-./\\:@+~$#*?\[\]{}]+", part):  # others keep `if "%1"=="test"` working
+            slashes = len(part) - len(part.rstrip("\\"))
+            part = f'"{part}{chr(92) * slashes}"'
+        quoted.append(part)
+    return f'"{os.environ.get("COMSPEC") or "cmd.exe"}" /d /s /v:off /c "{" ".join(quoted)}"'
+
+
+def _windows_start(command: list[str], kwargs: dict) -> subprocess.Popen:
+    """Popen after finding the program ourselves. CreateProcess only completes
+    `.exe`, and first looks next to this Python and in the current directory
+    of this process, usually the user's repository, where it would find a
+    file that the checkout lacks."""
+    found = _windows_find(command[0], kwargs["cwd"], kwargs["env"])
+    if found is None:
+        raise FileNotFoundError(f"`{command[0]}` was not found")
+    if found.lower().endswith((".bat", ".cmd")):
+        return subprocess.Popen(_batch_line([found, *command[1:]]), **kwargs)
+    return subprocess.Popen([found, *command[1:]], **kwargs)
+
+
 def run_command(command: Command, cwd: Path, env: dict, timeout: float | None,
                 log_path: Path, tail_lines: int = 20, cancel=None, collect_resources=False) -> RunOutcome:
     """Run ``command`` (a string goes through the shell) in ``cwd``.
@@ -207,15 +254,16 @@ def run_command(command: Command, cwd: Path, env: dict, timeout: float | None,
     start = time.monotonic()
     with open(log_path, "wb") as out:
         try:
-            proc = subprocess.Popen(
-                command if shell else list(command), shell=shell, cwd=str(cwd), env=env,
-                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, **kwargs,
-            )
+            kwargs.update(cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+            if os.name == "nt" and not shell:
+                proc = _windows_start([str(part) for part in command], kwargs)
+            else:
+                proc = subprocess.Popen(command if shell else list(command), shell=shell, **kwargs)
         except OSError as exc:
             if job:
                 job.close()
             return RunOutcome(None, False, time.monotonic() - start, "",
-                              f"could not start command: {exc}")
+                              f"{NOT_STARTED}: {exc}")
         if job and not job.adopt(proc):
             job.close(kill=False)
             job = None

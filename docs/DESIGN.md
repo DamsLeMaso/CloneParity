@@ -16,9 +16,12 @@ This reference preserves the detailed behavior and trade-offs behind the [quick 
 4. **Reduction.** The items that the failing output names are restored first,
    one error after the other. If they pass together, only they are reduced;
    otherwise the whole list is. The output only chooses what to try: every
-   cause is still tested. *ddmin* (Zeller's delta debugging) finds a passing subset
+   cause is still tested. A binary search per needed
+   item, completed by *ddmin* (Zeller's delta debugging) when items interact,
+   finds a passing subset
    from which no single item can be removed. Required directories are then
-   narrowed down to the files inside them that matter. For an output folder,
+   narrowed down to the files inside them that matter, except installed
+   dependencies (`node_modules`, `.venv`...), which are reported whole. For an output folder,
    the folder alone is tried in place of its stale content.
 5. **Verification.** Run the set alone again (`--verify-runs`), then once
    without each of its items. The result is *confirmed* only if every run
