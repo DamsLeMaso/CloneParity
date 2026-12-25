@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cloneparity.cli import MAIN_COMMANDS, main  # noqa: E402
+from cloneparity.engine import UsageError  # noqa: E402
 from cloneparity.fix import apply_fixes, describe  # noqa: E402
 from cloneparity.process import run_command  # noqa: E402
 from helpers import TempRepo, git, requires  # noqa: E402
@@ -203,8 +204,39 @@ class EntryTests(unittest.TestCase):
         with mock.patch("cloneparity.cli._run", side_effect=AssertionError):
             code, _, err = run(cwd=repo.path)
         self.assertEqual(code, 4)
-        self.assertIn("cloneparity -- npm test", err)
+        self.assertIn("`npm test` was guessed from package.json", err)
         self.assertIn('--setup "npm ci"', err)
+
+    def test_check_without_a_command_runs_the_only_usual_one(self):
+        repo = TempRepo("*.dat\n", tracked={"pytest.ini": "", "web/package.json": '{"scripts": {"test": "x"}}', "docs/a": ""},
+                        local={"a.dat": "x"})
+        self.addCleanup(repo.cleanup)
+        plan = [{"id": "x", "command": requires("a.dat"), "setup": "install it", "evidence": ["some.file"]}]
+        with mock.patch("cloneparity.workflow.detect_projects", return_value=plan):
+            code, out, err = run("check", cwd=repo.path)
+            self.assertEqual(code, 1)
+            self.assertIn("ignored a.dat", out)
+            self.assertIn("guessed from some.file; to install dependencies in each clone, add --setup \"install it\"", err)
+            self.assertEqual(run("verify", "--quiet", "--repo", str(repo.path))[0], 1)
+            # An empty variable in a script is still an error.
+            code, _, err = run("check", "--", cwd=repo.path)
+        self.assertEqual((code, "missing command" in err), (4, True))
+        with mock.patch("cloneparity.cli.Analyzer", side_effect=AssertionError):  # nothing may run
+            code, _, err = run("check", cwd=repo.path / "docs")
+            self.assertEqual((code, "no test command found here" in err), (4, True))
+            with mock.patch("cloneparity.workflow.detect_projects", return_value=plan * 2):
+                code, _, err = run("verify", cwd=repo.path)
+            self.assertEqual((code, "choose one:\n  cloneparity verify -- " in err), (4, True))
+        with mock.patch("cloneparity.cli.Analyzer", side_effect=UsageError("stop")):
+            self.assertIn("Running `npm test` (guessed from package.json)", run("check", cwd=repo.path / "web")[2])
+            self.assertIn("Running `npm test`", run("check", "--cwd", "web", cwd=repo.path)[2])
+
+    def test_check_without_a_command_prefers_the_saved_one(self):
+        repo = TempRepo("", tracked={"pytest.ini": "", "t.txt": ""})
+        self.addCleanup(repo.cleanup)
+        self.assertEqual(run("init", "--", *requires("t.txt"), cwd=repo.path)[0], 0)
+        code, _, err = run("verify", cwd=repo.path)
+        self.assertEqual((code, "saved in cloneparity.json" in err), (0, True))
 
     def test_unknown_command_explains_what_to_type(self):
         code, _, err = run("pytest", "-q")
@@ -213,7 +245,11 @@ class EntryTests(unittest.TestCase):
         self.assertIn("Did you mean `check`?", run("chekc")[2])
 
     def test_help_puts_the_main_commands_first(self):
-        code, out, _ = run("--help")
+        code, short, _ = run("--help")
+        self.assertEqual(code, 0)
+        self.assertNotIn("commit-gate", short)
+        self.assertIn("cloneparity --help-all", short)
+        code, out, _ = run("--help-all")
         self.assertEqual(code, 0)
         main_part, others = out.split("advanced and experimental commands:")
         for name in MAIN_COMMANDS:

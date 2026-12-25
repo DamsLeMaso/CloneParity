@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0 - 2026-12-25
+
+- `cloneparity check` and `verify` work without a command: they run the one saved by `cloneparity init`, or the project's usual test command when there is only one, and say which. It was an error before. `check --` with nothing after it still is.
+- With Node.js, the error shown is the message and the line of your code, without the internals of Node.js. Paths are relative to the clone. Reports keep the last 40 lines of each run instead of 20, so that a long stack no longer hides the message.
+- `--help` lists only the four main commands; `--help-all` lists the others.
+
 ## 2.0.0 - 2026-12-25
 
 Options, exit codes, JSON fields and MCP parameters of 1.2.0 are kept.

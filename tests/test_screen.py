@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cloneparity import screen  # noqa: E402
 from cloneparity.engine import Result  # noqa: E402
+from cloneparity.report import excerpt  # noqa: E402
 from helpers import TempRepo, requires  # noqa: E402
 from test_fix import run  # noqa: E402
 
@@ -76,6 +77,36 @@ class ScreenTests(unittest.TestCase):
         stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
         with ON:
             screen.render(result, "-- x", stream).encode("cp1252")
+
+    def test_node_errors_without_the_internals(self):
+        at = "C:\\Temp\\cp-ab12_d34\\x001\\"
+        text = f"""> node a.js
+node:fs:622
+  return binding.open(
+                 ^
+
+Error: ENOENT: no such file or directory, open '{at}data\\u.json'
+    at Object.openSync (node:fs:622:18)
+    at Object.<anonymous> ({at}a.js:1:15)
+    at load ({at}lib.js:2:1)
+    at node:internal/main/run_main_module:33:47 {{
+  errno: -4058,
+  code: 'ENOENT',
+  path: 'C:\\\\Temp\\\\cp-ab12_d34\\\\x001\\\\data\\\\u.json'
+}}
+
+Node.js v24.19.0"""
+        self.assertEqual(excerpt(text.splitlines(), 8), [
+            "> node a.js", "Error: ENOENT: no such file or directory, open 'data\\u.json'",
+            "    at Object.<anonymous> (a.js:1:15)"])
+        # Details that the message does not repeat are kept.
+        other = ["Error: x", "    at f (/r/a.js:1:2) {", "  code: 'ERR_ASSERTION',", "  actual: 1", "}"]
+        self.assertEqual(excerpt(other, 8), ["Error: x", "    at f (/r/a.js:1:2)", *other[2:]])
+        # Nothing but internals, and other languages: the plain end of the output.
+        self.assertEqual(excerpt(["    at node:internal/x:1:2"], 8), ["    at node:internal/x:1:2"])
+        python = ['  File "/tmp/cp-ab12_d34/x001/t.py", line 1', "code: 'ENOENT'", "KeyError: 1"]
+        self.assertEqual(excerpt(python, 8), ['  File "t.py", line 1', *python[1:]])
+        self.assertEqual(excerpt(python, 1), ["KeyError: 1"])
 
     def test_when_it_is_used(self):
         terminal = mock.Mock(isatty=lambda: True)
