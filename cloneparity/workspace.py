@@ -12,9 +12,11 @@ Rules enforced here:
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -222,26 +224,50 @@ class Transfer:
             log.unreadable[rel] = exc.strerror or str(exc)
 
 
+def _digest(path: str) -> bytes:
+    digest = hashlib.blake2b(digest_size=20)
+    with open(path, "rb", buffering=0) as stream:
+        while block := stream.read(1 << 20):
+            digest.update(block)
+    return digest.digest()
+
+
 def snapshot(root: Path) -> dict[str, tuple]:
-    """What tells whether an entry under ``root`` changed: type, mode, size,
-    times and link target. Raises OSError for a folder that cannot be listed."""
-    found: dict[str, tuple] = {}
+    """What tells whether ``root`` (key "") or an entry under it changed: type,
+    mode, attributes, link target and, for a file, its links, date and content.
+
+    The content is read: dates and sizes miss a write through a hard link or a
+    memory map on Windows. Raises OSError for what cannot be read."""
+    def common(st) -> tuple:
+        return st.st_mode, getattr(st, "st_file_attributes", 0) & 0x7  # read-only, hidden, system
+
+    found: dict[str, tuple] = {"": ("folder", *common(os.lstat(root)))}
+    files: list[tuple[str, str]] = []
     stack = [(str(root), "")]
     while stack:
         folder, prefix = stack.pop()
         with os.scandir(folder) as entries:
             for entry in entries:
-                st = entry.stat(follow_symlinks=False)
                 rel = prefix + entry.name
+                st = entry.stat(follow_symlinks=False)
                 if entry.is_symlink():
                     found[rel] = ("link", os.readlink(entry.path))
                 elif getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
                     found[rel] = ("reparse point", st.st_mode, st.st_size, st.st_mtime_ns)
                 elif stat.S_ISDIR(st.st_mode):
-                    found[rel] = ("folder", st.st_mode)
+                    found[rel] = ("folder", *common(st))
                     stack.append((entry.path, rel + "/"))
+                elif stat.S_ISREG(st.st_mode):
+                    files.append((rel, entry.path))
                 else:
-                    found[rel] = ("file", st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                    found[rel] = ("special", st.st_mode)
+
+    def read(item: tuple[str, str]) -> tuple:
+        st = os.lstat(item[1])
+        return "file", *common(st), st.st_size, st.st_nlink, st.st_mtime_ns, _digest(item[1])
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+        for (rel, _), state in zip(files, pool.map(read, files, chunksize=64)):
+            found[rel] = state
     return found
 
 
@@ -316,6 +342,8 @@ class Parking:
         now = snapshot(parked)
         if now == state:
             return state
+        if now[""] != state[""]:
+            return None
         done: list[str] = []
         log = TransferLog()
         for path in sorted({p for p in (*now, *state) if now.get(p) != state.get(p)}):
@@ -330,13 +358,7 @@ class Parking:
                 name = f"{rel}/{path}"
                 self.transfer._copy_entry(self.transfer.repo.joinpath(*name.split("/")), target, name, log, skip)
             done.append(path)
-        repaired = snapshot(parked)
-
-        def same(entry):  # a file copied again keeps its content identity, not its creation or change time
-            return entry[:4]
-        if repaired.keys() != state.keys() or any(same(repaired[p]) != same(state[p]) for p in state):
-            return None
-        return repaired
+        return state if snapshot(parked) == state else None
 
 
 def _is_gitdir_pointer(path: Path) -> bool:

@@ -43,7 +43,11 @@ The command comes after `--`. With several arguments it is run directly; with
 a single argument it is run by the shell, so `-- "npm ci && npm test"` works.
 It runs with `CLONEPARITY=1` set, in the folder of each checkout that matches
 the one you are in (`packages/web` in a monorepo), or at the root of the
-checkout with `--repo`. `--cwd DIR` chooses another folder, `--cwd .` the root.
+checkout with `--repo PATH`. `--cwd DIR` chooses another folder, `--cwd .` the root.
+
+In a terminal, `check` and `verify` show one progress line and a result in plain
+language. Pipes, CI logs and agents get the detailed log and a stable text.
+Set `CLONEPARITY_SCREEN=0` or `1` to choose. For scripts, use `--json`.
 
 ## Choosing candidates (`check` and `list`)
 

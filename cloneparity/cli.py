@@ -18,6 +18,7 @@ from .fix import apply_fixes, describe, shell_text, write_worktreeinclude
 from .gitutil import GitError, git
 from .secretscan import redact, secret_env_values
 from .workspace import safe_rel
+from . import screen
 from .report import clean_text, to_text, write_reports
 
 # The four commands most people need. Everything else is listed after them.
@@ -192,6 +193,8 @@ def _run_folder(args) -> str:
         return git(["rev-parse", "--show-prefix"], ".").strip("\n").rstrip("/") if args.repo == "." else ""
     try:
         parts = [p for p in args.cwd.replace(os.sep, "/").split("/") if p not in ("", ".")]
+        if os.name == "nt" and any(":" in p for p in parts):  # another drive
+            raise ValueError(args.cwd)
         return safe_rel("/".join(parts)) if parts and not os.path.isabs(args.cwd) else _root_only(args.cwd)
     except ValueError:
         raise UsageError(f"--cwd must be a folder inside the repository, relative to its root: {args.cwd}") from None
@@ -235,7 +238,9 @@ def options_from(args, command="") -> Options:
         siblings=getattr(args, "sibling", []) or [],
         cache_dir=getattr(args, "cache_dir", None),
         diagnose=getattr(args, "action", "check") != "verify",
-        log=None if getattr(args, "quiet", True) else _progress,
+        log=None if getattr(args, "quiet", True) else (
+            screen.Progress(sys.stderr, clean_text)
+            if getattr(args, "action", "") in ("check", "verify") and screen.wanted(sys.stderr) else _progress),
     )
 
 
@@ -308,6 +313,13 @@ def main(argv: list[str] | None = None) -> int:
                 pass
 
 
+def _same_run(args, command: list[str]) -> str:
+    """The options that choose what is run, then the command, ready to paste."""
+    given = [part for name in ("repo", "cwd", "setup") if (value := getattr(args, name, None)) and (name, value) != ("repo", ".")
+             for part in ("--" + name, value)]
+    return " ".join(map(shell_text, [*given, "--", *command]))
+
+
 def _run(args) -> int:
     try:
         if args.action in {"doctor", "compare", "gate", "verify-fix", "gui", "init", "run", "agents", "prove", "guardian", "guardian-hook", "verify-patch", "repair-missing", "battle", "assure", "hunt", "perf", "infer", "commit-gate", "coverage-plan"}:
@@ -337,7 +349,11 @@ def _run(args) -> int:
             print("cloneparity: error: missing command, e.g. cloneparity check -- pytest", file=sys.stderr)
             return 4
         opts = options_from(args, command[0] if len(command) == 1 else command)
-        result = Analyzer(args.repo, opts).analyze()
+        try:
+            result = Analyzer(args.repo, opts).analyze()
+        finally:
+            if isinstance(opts.log, screen.Progress):
+                opts.log.close()
     except (GitError, UsageError) as exc:
         print(f"cloneparity: {exc}", file=sys.stderr)
         return 4
@@ -347,21 +363,22 @@ def _run(args) -> int:
         print(f"cloneparity: internal error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 4
 
-    print("\n" + to_text(result, output_lines=0 if args.no_output else 8))
+    output_lines = 0 if args.no_output else 8
+    if screen.wanted(sys.stdout):
+        print(screen.render(result, _same_run(args, command), sys.stdout, output_lines,
+                            fixing=getattr(args, "fix", False), untouched=not opts.baseline_in_place))
+    else:
+        print("\n" + to_text(result, output_lines=output_lines))
     # A report that cannot be written must not exit 1, which means "broken".
     try:
         write_reports(result, args.json, args.markdown, args.html, include_output=not args.no_output)
         if getattr(args, "fix", False):
             if result.status == "broken" and result.confirmed and result.causes:
-                again = ["cloneparity", "verify"]
-                again += ["--repo", args.repo] if args.repo != "." else []
-                again += ["--cwd", args.cwd] if args.cwd else []
-                again += ["--setup", args.setup] if args.setup else []
                 root = Path(result.repo)
                 elsewhere = "" if root.resolve() == Path.cwd().resolve() else str(root)
                 # No `~` for the home folder here: these commands are to be pasted.
-                print("\n" + redact(describe(apply_fixes(root, result.causes),
-                                             " ".join(map(shell_text, [*again, "--", *command])), elsewhere),
+                print("\n" + redact(describe(apply_fixes(root, result.causes, opts.cwd),
+                                             "cloneparity verify " + _same_run(args, command), elsewhere),
                                     secret_env_values()))
             elif result.status != "parity":
                 print("cloneparity: --fix changed nothing: there is no confirmed list of required items",

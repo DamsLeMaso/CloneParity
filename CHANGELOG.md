@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- In a terminal, `check` and `verify` show one progress line and a result in plain language: what is missing, the proof, the error and how to fix it. Pipes, CI logs, agents and reports are unchanged. `CLONEPARITY_SCREEN=0` or `1` overrides the choice.
+
+- The plugin's MCP server starts again: its configuration asked for a version that is not on PyPI.
+
 - The command runs in the folder you are in: `cloneparity -- npm test` works from a package of a monorepo. It ran at the root of the checkout before; `--cwd .` keeps that, and `--repo` and the MCP server still use the root.
 
 - Large folders such as `node_modules` are no longer copied again for each run. They are kept between runs, compared entry by entry and repaired from the original when the command changed them. `--fresh-checkouts` turns this off.

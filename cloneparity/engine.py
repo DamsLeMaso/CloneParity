@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import platform
+import posixpath
 import re
 import shutil
 import stat
@@ -475,10 +476,12 @@ class Analyzer:
         logs = self.workroot / "logs"
         logs.mkdir(exist_ok=True)
         if self.opts.cwd:
-            cwd = cwd.joinpath(*self.opts.cwd.split("/"))
+            root, cwd = cwd.resolve(), cwd.joinpath(*self.opts.cwd.split("/"))
             if not cwd.is_dir():
                 return "command", RunOutcome(None, False, 0.0, "", f"{NOT_STARTED}: the folder `{self.opts.cwd}` "
                                                                    "does not exist in this checkout")
+            if not _within(cwd.resolve(), root):  # through a link: the command would work on the original files
+                raise UsageError(f"--cwd: {self.opts.cwd} leads outside the checkout")
         if self.opts.setup and setup:
             out = run_command(self.opts.setup, cwd, env, self.opts.timeout, logs / f"{n:03d}-setup.log",
                               self.opts.output_lines, self.opts.cancel)
@@ -1144,7 +1147,8 @@ class Analyzer:
                     self.warn(f"Tools from different installations: {note}. Fix PATH, JAVA_HOME or the tool "
                               "version manager, not the repository.")
         if result.causes:
-            result.fixes = fix_plan(result.causes, lambda rel: os.path.isdir(self.repo.joinpath(*rel.split("/"))), self.repo)
+            result.fixes = fix_plan(result.causes, lambda rel: os.path.isdir(self.repo.joinpath(*rel.split("/"))), self.repo,
+                                    o.cwd)
         result.warnings = self.warnings
         result.experiments = self.experiments
         result.duration = round(time.monotonic() - started, 2)
@@ -1287,7 +1291,8 @@ class Analyzer:
             return  # a checkout passed without them, so they are not what is missing
         outputs = [(e.id, _plain_output(self._full_output(e), self.workroot)) for e in runs]
         for rel in sorted(self.tlog.withheld):
-            seen = next((n for n, text in outputs if _names_path(text, rel)), None)
+            seen = next((n for n, text in outputs if _names_path(text, rel)
+                         or self.opts.cwd and _names_path(text, posixpath.relpath(rel, self.opts.cwd))), None)
             variables: list[str] = []
             if seen is None:
                 names = self._template_variables(rel)
@@ -1440,8 +1445,9 @@ class Analyzer:
         fresh = self.experiment([], "fresh checkout, no local state")
         if not fresh.error.startswith(NOT_STARTED):
             return False  # some local state, such as a deleted script, prevents it
-        result.message = (f"The command never ran: {run.error}. Check its name and that it is installed. "
-                          "Shell syntax and aliases need the whole command as one quoted string.")
+        result.message = f"The command never ran: {run.error}." + (
+            "" if "the folder `" in run.error else " Check its name and that it is installed. "
+            "Shell syntax and aliases need the whole command as one quoted string.")
         note = self._not_copied_note()
         if note:
             result.message += f" Not tested: {note}"

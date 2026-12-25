@@ -1,39 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="838" height="676" viewBox="0 0 838 676" role="img" aria-label="cloneparity check output">
-<rect width="838" height="676" rx="8" fill="#1e1e2e"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="838" height="496" viewBox="0 0 838 496" role="img" aria-label="cloneparity check output">
+<rect width="838" height="496" rx="8" fill="#1e1e2e"/>
 <circle cx="22" cy="16" r="5" fill="#ed8796"/>
 <circle cx="40" cy="16" r="5" fill="#eed49f"/>
 <circle cx="58" cy="16" r="5" fill="#a6da95"/>
 <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" xml:space="preserve" style="white-space:pre">
 <text x="16" y="46" fill="#8bd5ca">$ cloneparity check -- python -B run_tests.py</text>
-<text x="16" y="66" fill="#e6e6e6">CloneParity 1.1.0: ~/demo-project @ 8771851d35bd</text>
-<text x="16" y="86" fill="#e6e6e6">candidates: 2 ignored, 1 untracked; 1 withheld as secret, 0 excluded</text>
-<text x="16" y="106" fill="#a6da95">[  1] PASS       baseline: checkout + all local state (3 item(s), 0.1s)</text>
-<text x="16" y="126" fill="#ed8796">[  2] FAIL       fresh checkout, no local state (0 item(s), 0.1s)</text>
-<text x="16" y="146" fill="#ed8796">[  3] FAIL       reduce (2 item(s), 0.1s)</text>
-<text x="16" y="166" fill="#ed8796">[  4] FAIL       reduce (1 item(s), 0.1s)</text>
-<text x="16" y="186" fill="#ed8796">[  5] FAIL       reduce (1 item(s), 0.1s)</text>
-<text x="16" y="206" fill="#ed8796">[  6] FAIL       reduce (1 item(s), 0.1s)</text>
-<text x="16" y="226" fill="#a6da95">[  7] PASS       reduce (2 item(s), 0.1s)</text>
-<text x="16" y="246" fill="#ed8796">[  8] FAIL       refine fixtures/ (3 item(s), 0.1s)</text>
-<text x="16" y="266" fill="#a6da95">[  9] PASS       refine fixtures/ (2 item(s), 0.1s)</text>
-<text x="16" y="286" fill="#ed8796">[ 10] FAIL       refine: only the folder fixtures (2 item(s), 0.1s)</text>
-<text x="16" y="306" fill="#a6da95">[ 11] PASS       verify: required set alone (run 1) (2 item(s), 0.1s)</text>
-<text x="16" y="326" fill="#a6da95">[ 12] PASS       verify: required set alone (run 2) (2 item(s), 0.1s)</text>
-<text x="16" y="346" fill="#ed8796">[ 13] FAIL       verify: without ignored:fixtures/users.json (1 item(s), 0.1s)</text>
-<text x="16" y="366" fill="#ed8796">[ 14] FAIL       verify: without untracked:testutil.py (1 item(s), 0.1s)</text>
-<text x="16" y="386" fill="#ed8796">[ 15] FAIL       alternatives: everything except ignored:fixtures/users.json (2 item(s), 0.1s)</text>
-<text x="16" y="406" fill="#ed8796">[ 16] FAIL       alternatives: everything except untracked:testutil.py (3 item(s), 0.1s)</text>
-<text x="16" y="426" fill="#e6e6e6"></text>
-<text x="16" y="446" fill="#f5a97f">BROKEN (confirmed): A fresh checkout fails. Restoring 2 local item(s) makes it pass. Verified:</text>
-<text x="16" y="466" fill="#e6e6e6">  the set passes on its own and every item is necessary.</text>
-<text x="16" y="486" fill="#a6adc8">required:</text>
-<text x="16" y="506" fill="#e6e6e6">  ignored fixtures/users.json [fix: commit]</text>
-<text x="16" y="526" fill="#e6e6e6">  untracked testutil.py [fix: commit]</text>
-<text x="16" y="546" fill="#a6adc8">suggested fixes (hints, not verified):</text>
-<text x="16" y="566" fill="#e6e6e6">  commit: git add -f -- fixtures/users.json   # and un-ignore it in .gitignore</text>
-<text x="16" y="586" fill="#e6e6e6">  commit: git add -- testutil.py</text>
-<text x="16" y="606" fill="#a6adc8">output of experiment 2 (fresh checkout, no local state), last lines:</text>
-<text x="16" y="626" fill="#e6e6e6">  | FAILED: No module named &#x27;testutil&#x27;</text>
-<text x="16" y="646" fill="#e6e6e6">16 experiment(s), 10.8 s, exit code 1</text>
+<text x="16" y="66" fill="#e6e6e6"></text>
+<text x="16" y="86" fill="#ed8796">✗ A fresh clone fails: 2 things it needs exist only on this computer</text>
+<text x="16" y="106" fill="#e6e6e6"></text>
+<text x="16" y="126" fill="#eed49f">    fixtures/users.json  ignored by Git               commit it</text>
+<text x="16" y="146" fill="#eed49f">    testutil.py          never added to Git           commit it</text>
+<text x="16" y="166" fill="#e6e6e6"></text>
+<text x="16" y="186" fill="#a6da95">  Proven: your command passes with these, and fails without any one of them.</text>
+<text x="16" y="206" fill="#e6e6e6"></text>
+<text x="16" y="226" fill="#8aadf4">  The error in a fresh clone</text>
+<text x="16" y="246" fill="#e6e6e6">    FAILED: No module named &#x27;testutil&#x27;</text>
+<text x="16" y="266" fill="#e6e6e6"></text>
+<text x="16" y="286" fill="#8aadf4">  How to fix it (suggestions)</text>
+<text x="16" y="306" fill="#e6e6e6">    Add to Git, then commit:</text>
+<text x="16" y="326" fill="#e6e6e6">      # remove or narrow the rule .gitignore:1:fixtures/, then:</text>
+<text x="16" y="346" fill="#e6e6e6">      git add -- fixtures</text>
+<text x="16" y="366" fill="#e6e6e6">      git add -- testutil.py</text>
+<text x="16" y="386" fill="#e6e6e6"></text>
+<text x="16" y="406" fill="#e6e6e6">    To do it for you (stages and lists files, never commits):</text>
+<text x="16" y="426" fill="#a6da95">      cloneparity check --fix -- python -B run_tests.py</text>
+<text x="16" y="446" fill="#e6e6e6"></text>
+<text x="16" y="466" fill="#e6e6e6">  13 runs, 14 s. Made in temporary clones, not in your folder.</text>
 </g>
 </svg>

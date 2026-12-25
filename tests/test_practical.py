@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import mmap
 import os
 import sys
 import unittest
@@ -59,6 +60,28 @@ class ParkingTests(unittest.TestCase):
         self.assertTrue(os.access(self.dest / "p05/index.js", os.W_OK))
         self.assertEqual(contents(self.src), {k.removeprefix("node_modules/"): v for k, v in
                                               contents(self.repo.path).items() if k.startswith("node_modules/")})
+
+    def test_writes_that_leave_no_trace_in_the_folder(self):
+        def through_a_link():
+            os.link(self.dest / "p07/index.js", self.root / "w.js")
+            (self.root / "w.js").write_text("damaged 7!", encoding="utf-8")
+
+        def through_memory():
+            with open(self.dest / "p08/index.js", "r+b") as f, mmap.mmap(f.fileno(), 0) as m:
+                m[:4] = b"EVIL"
+
+        def with_the_same_dates():
+            path = self.dest / "p09/index.js"
+            before = path.stat()
+            path.write_text("0riginal 9", encoding="utf-8")
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        for damage in (through_a_link, through_memory, with_the_same_dates):
+            with self.subTest(damage.__name__):
+                self.place()
+                damage()
+                self.parking.take_back(self.root)
+                self.place()
+                self.parking.take_back(self.root)
 
     def test_a_removed_or_replaced_folder_is_copied_again(self):
         for replace in (False, True):
@@ -139,10 +162,33 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(run("verify", "--quiet", "--repo", str(self.web), "--", *command)[0], 0)  # root, as before
         self.assertEqual(run("verify", "--quiet", "--repo", str(self.repo.path), "--cwd", "packages/web", "--",
                              *requires("t.txt"))[0], 0)
-        for bad in ("../x", str(self.web), "missing", "/"):
+        for bad in ("../x", str(self.web), "missing", "/", *(["a/D:/x"] if os.name == "nt" else [])):
             code, _, err = run("verify", "--quiet", "--cwd", bad, "--", *command, cwd=self.web)
             self.assertEqual(code, 4, bad)
             self.assertIn("--cwd", err)
+
+    def test_a_link_never_leads_back_to_the_original(self):
+        outside = Path(self.repo.tmp) / "outside"
+        outside.mkdir()
+        try:
+            os.symlink(outside, self.repo.path / "abs", target_is_directory=True)
+        except OSError:
+            self.skipTest("creating links needs a privilege")
+        git(self.repo.path, "config", "core.symlinks", "true")
+        git(self.repo.path, "add", "abs")
+        git(self.repo.path, "commit", "-qm", "link")
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.symlinks",
+                                          "GIT_CONFIG_VALUE_0": "true"}):  # the default on Linux and macOS
+            code, _, err = run("verify", "--quiet", "--repo", str(self.repo.path), "--cwd", "abs", "--",
+                               sys.executable, "-c", "open('written','w')")
+        self.assertEqual((code, list(outside.iterdir())), (4, []))
+        self.assertIn("leads outside", err)
+
+    def test_a_withheld_file_of_the_folder_is_named(self):
+        self.repo.write({"packages/web/credentials.json": "x", ".gitignore": "*.dat\ncredentials.json\n"})
+        git(self.repo.path, "commit", "-qam", "ignore")
+        code, out, _ = run("check", "--quiet", "--", sys.executable, "-c", "open('credentials.json')", cwd=self.web)
+        self.assertIn("suspected (withheld, not tested):\n  packages/web/credentials.json", out)
 
     def test_untracked_folder_is_the_cause(self):
         self.repo.write({"new/t.txt": "x"})
@@ -162,12 +208,14 @@ class SetupStepTests(unittest.TestCase):
                                      "py/uv.lock": "", "bad/package.json": "[]"})
         self.addCleanup(repo.cleanup)
 
-        def steps(*causes, root=repo.path):
+        def steps(*causes, root=repo.path, cwd=""):
             return fix_plan([{"kind": "ignored", "path": p, "fix": f} for p, f in causes], lambda _: False,
-                            root).get("setup")
+                            root, cwd).get("setup")
         self.assertEqual(steps(("web/node_modules", "install")), ["pnpm install --frozen-lockfile"])
-        self.assertEqual(steps(("py/.venv", "install")), ["uv sync"])
-        self.assertEqual(steps(("web/dist/a.js", "build"), ("web/dist/b.js", "build")), ["npm run build --prefix web"])
+        self.assertEqual(steps(("py/.venv", "install")), ["uv sync   # in py"])
+        self.assertEqual(steps(("web/dist/a.js", "build"), ("web/dist/b.js", "build")), ["npm run build   # in web"])
+        self.assertEqual(steps(("web/dist/a.js", "build"), ("web/node_modules", "install"), cwd="web"),
+                         ["pnpm install --frozen-lockfile   # in the repository root", "npm run build"])
         self.assertEqual(steps(("bad/dist/a.js", "build"), ("bad/dist/b.js", "build")),
                          ["<build step that produces bad/dist>"])
         self.assertIn("npm ci (or", steps(("node_modules", "install"), root=None)[0])

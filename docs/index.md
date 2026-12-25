@@ -13,7 +13,7 @@ uvx cloneparity check -- npm test
 
 Or install with `pipx install cloneparity`. Replace `npm test` with your own trusted command. CloneParity runs commands repeatedly in temporary checkouts; it is not a security sandbox.
 
-![cloneparity check on the demo project: progress log, then the two required files and their fixes](demo.svg)
+![CloneParity finds the two files that a fresh clone lacks, shows the error and how to fix it](demo.svg)
 
 ## Guides
 
