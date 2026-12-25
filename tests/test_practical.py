@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import mmap
 import os
+import shutil
 import sys
 import unittest
 from pathlib import Path
@@ -12,7 +13,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from cloneparity.process import _decode  # noqa: E402
 from cloneparity.recommend import fix_plan  # noqa: E402
+from cloneparity.report import excerpt  # noqa: E402
 from cloneparity.secretscan import SecretGuard  # noqa: E402
 from cloneparity.workspace import Parking, Transfer, TransferLog, snapshot  # noqa: E402
 from helpers import TempRepo, git, requires  # noqa: E402
@@ -219,6 +222,91 @@ class SetupStepTests(unittest.TestCase):
         self.assertEqual(steps(("bad/dist/a.js", "build"), ("bad/dist/b.js", "build")),
                          ["<build step that produces bad/dist>"])
         self.assertIn("npm ci (or", steps(("node_modules", "install"), root=None)[0])
+
+    def test_a_lock_file_left_out_of_the_repository_is_not_used(self):
+        for lock, package, step in (("package-lock.json", "{}", "npm install"), ("yarn.lock", "{}", "yarn install"),
+                                    ("", "{}", "npm install"), ("", '{"packageManager": "pnpm@9.1.0"}', "pnpm install")):
+            with self.subTest(lock=lock, package=package):
+                repo = TempRepo("*.lock\npackage-lock.json\n", tracked={"package.json": package},
+                                local={lock: ""} if lock else {})
+                self.addCleanup(repo.cleanup)
+                plan = fix_plan([{"kind": "ignored", "path": "node_modules"}], lambda _: True, repo.path)
+                self.assertEqual(plan["setup"], [step])
+
+
+class RealProjectTests(unittest.TestCase):
+    """What small samples do not show; each case comes from a well-known project."""
+
+    def test_a_python_without_the_test_tool_is_reported_at_once(self):
+        repo = TempRepo("*.dat\n.venv/\n", local={"a.dat": "x", "b.dat": "x", ".venv/pyvenv.cfg": "x"})
+        self.addCleanup(repo.cleanup)
+        command = [sys.executable, "-m", "no_such_tool_here", "-q"]
+        code, out, err = run("check", "--repo", str(repo.path), "--", *command)
+        self.assertEqual(code, 3, out)
+        self.assertIn("has no module `no_such_tool_here`. Activate `.venv` first", out)
+        self.assertIn("[  2]", err)
+        self.assertNotIn("[  3]", err)
+        code, out, _ = run("verify", "--repo", str(repo.path), "--quiet", "--", *command)
+        self.assertIn("has no module `no_such_tool_here`", out)
+        repo.write({"uv.lock": ""})
+        self.assertIn("`uv run ", run("verify", "--repo", str(repo.path), "--quiet", "--", *command)[1])
+
+    def test_a_missing_local_module_is_still_searched(self):
+        repo = TempRepo("tool.py\n", local={"tool.py": ""})
+        self.addCleanup(repo.cleanup)
+        code, out, _ = run("check", "--repo", str(repo.path), "--quiet", "--", sys.executable, "-m", "tool")
+        self.assertEqual(code, 1, out)
+        self.assertIn("ignored tool.py", out)
+
+    def test_names_used_by_installed_packages_are_not_secrets(self):
+        key = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
+        base = ".venv/Lib/site-packages/"
+        files = {base + "certifi/cacert.pem": "-----BEGIN CERTIFICATE-----\nAAAA\n", base + "secrets.pyi": "x: int",
+                 base + "credentials/a.py": "x", base + "own.pem": key, base + ".npmrc": "x", "secrets.py": "x"}
+        repo = TempRepo(".venv/\n", local=files)
+        self.addCleanup(repo.cleanup)
+        for content in (True, False):
+            guard = SecretGuard(scan_content=content)
+            withheld = {f for f in files if guard.reason(f, repo.path / f)}
+            self.assertEqual(withheld, {base + "own.pem", base + ".npmrc", "secrets.py"})
+            self.assertIsNone(guard.reason(base + "credentials"))
+            self.assertIsNotNone(guard.reason("credentials"))
+
+    def test_installed_packages_are_not_searched_for_paths_or_tried_empty(self):
+        repo = TempRepo("node_modules/\n", local={"node_modules/a/index.js": "x"})
+        self.addCleanup(repo.cleanup)
+        repo.write({"node_modules/.cache/x": str(repo.path)})
+        _, out, err = run("check", "--repo", str(repo.path), "--", *requires("node_modules/a/index.js"))
+        self.assertIn("ignored node_modules [fix: install]", out)
+        self.assertNotIn("absolute path", out + err)
+        self.assertNotIn("only the folder", err)
+
+    def test_output_that_is_not_utf8(self):
+        text = "ex\u00e9cutable \u00e0 l'\u00e9cole"
+        for encoding in ("cp850", "cp1252", "utf-8"):
+            data = f"plain\n{text}\n".encode(encoding)
+            self.assertEqual(_decode(data, "cp1252", "cp850"), f"plain\n{text}\n")
+
+    def test_noise_is_left_out_of_the_error(self):
+        lines = ["npm warn Unknown project config", "Error: x", "\u2139 pass 0", "\u2139 duration_ms 12.5"]
+        self.assertEqual(excerpt(lines, 5), ["Error: x"])
+        self.assertEqual(excerpt(lines[2:], 5), lines[2:])
+
+    def test_a_failed_copy_among_many_is_reported(self):
+        repo = TempRepo("node_modules/\n", local=PACKAGES)
+        self.addCleanup(repo.cleanup)
+        copy2 = shutil.copy2
+
+        def copy(src, dest, **options):
+            if str(src).endswith(os.path.join("p07", "index.js")):
+                raise PermissionError(13, "denied")
+            return copy2(src, dest, **options)
+        log, root = TransferLog(), Path(repo.tmp) / "checkout"
+        root.mkdir()
+        with mock.patch("cloneparity.workspace.shutil.copy2", copy):
+            Transfer(repo.path, SecretGuard(), []).copy("node_modules", root, log)
+        self.assertEqual(log.unreadable, {"node_modules/p07/index.js": "denied"})
+        self.assertEqual(len(contents(root)), len(contents(repo.path / "node_modules")))
 
 
 if __name__ == "__main__":

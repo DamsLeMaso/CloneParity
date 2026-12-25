@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 from .engine import Analyzer, Options, UsageError
-from .gitutil import git, gitlinks, head_commit, is_linked_worktree, is_shallow, local_checkout_config, repo_root, uses_lfs
+from .gitutil import git, gitlinks, head_commit, ignored_among, is_linked_worktree, is_shallow, local_checkout_config, repo_root, uses_lfs
 from .report import clean_text, to_dict
 from .engine import stderr_logger
 from .workspace import is_link, safe_rel
@@ -66,6 +66,11 @@ def detect_projects(root):
     """Return conventional root-level test commands; never run manifests or scripts."""
     root = Path(root)
     plans = []
+    # A lock file that .gitignore leaves out (usual for a library) is not in a clone.
+    found = [n for n in ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock",
+                         "bun.lockb", "Cargo.lock", "uv.lock") if _present(root, n)]
+    committed = set(found) - ignored_among(root, found)
+
     def add(name, command, setup, evidence):
         plans.append({"id": name, "command": command, "setup": setup, "evidence": evidence})
 
@@ -84,7 +89,7 @@ def detect_projects(root):
                 ("yarn.lock", "yarn", None),
                 ("bun.lock", "bun", "bun install --frozen-lockfile"),
                 ("bun.lockb", "bun", "bun install --frozen-lockfile"),
-            ) if _present(root, lock)]
+            ) if lock in committed]
             by_manager = {}
             for lock, manager, setup in locks:
                 by_manager.setdefault(manager, (lock, setup))
@@ -101,16 +106,18 @@ def detect_projects(root):
                if _present(root, n)]
     if markers:
         config = "\n".join(_read_manifest(root, n) or "" for n in markers if n != "setup.py")
+        # `uv run` uses the project's environment, whichever `python` is first on PATH.
+        python = ["uv", "run", "python"] if "uv.lock" in committed else ["python"]
         if "pytest.ini" in markers or re.search(r"\bpytest\b", config, re.I):
-            add("python-pytest", ["python", "-m", "pytest", "-q"], None, markers)
+            add("python-pytest", [*python, "-m", "pytest", "-q"], None, markers)
         else:
             tests = _safe_path(root, "tests")
             if tests is not None and tests.is_dir():
                 # Conventional discovery is a suggestion, not proof of a usable suite.
-                add("python-unittest", ["python", "-m", "unittest", "discover", "-s", "tests"], None, markers)
+                add("python-unittest", [*python, "-m", "unittest", "discover", "-s", "tests"], None, markers)
 
     if _present(root, "Cargo.toml"):
-        add("rust", ["cargo", "test"] + (["--locked"] if _present(root, "Cargo.lock") else []), None, ["Cargo.toml"])
+        add("rust", ["cargo", "test"] + (["--locked"] if "Cargo.lock" in committed else []), None, ["Cargo.toml"])
 
     solutions = sorted(p.name for p in root.iterdir()
                        if p.suffix.lower() in {".sln", ".slnx"} and _present(root, p.name))

@@ -78,7 +78,7 @@ Registered in the [official MCP Registry](https://registry.modelcontextprotocol.
 ## GitHub Action
 
 ```yaml
-- uses: DamsLeMaso/CloneParity@v2.1.0
+- uses: DamsLeMaso/CloneParity@v2.2.0
   with:
     mode: verify
     command: python -m pytest -q

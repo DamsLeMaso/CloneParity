@@ -81,6 +81,9 @@ by content, and the cache also covers the toolchain on `PATH`.
 - **Secrets.** Secret-looking files are withheld, not copied:
   - by name: `.env`, `*.pem`, `id_rsa`, `.npmrc`, `credentials.json`,
     `*.tfvars` and similar (`*.example`, `*.sample`, `*.template` are allowed);
+    inside installed packages (`node_modules`, `site-packages`), files such as
+    `cacert.pem` or `secrets.js` are part of the package: they are withheld
+    only if their content looks secret;
   - by content: a private key, a cloud or API token, credentials in a URL, or
     a `password = ...` assignment with a value of 12 characters or more.
 

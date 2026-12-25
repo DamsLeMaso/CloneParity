@@ -30,7 +30,9 @@ search options (`--max-experiments`, `--verify-runs`, `--no-refine`,
 
 `cloneparity check` or `verify` without a command runs the one saved by
 `cloneparity init`, else the usual test command of the folder (`npm test` when
-`package.json` has a test script, `python -m pytest -q`, `cargo test`...). It
+`package.json` has a test script, `python -m pytest -q`, or `uv run python -m
+pytest -q` with a `uv.lock`, `cargo test`...). A lock file that `.gitignore`
+leaves out is not used, because a clone does not have it. It
 says which one and why. When there are several, or none, it runs nothing and
 exits with 4; so does `check --` with nothing after it.
 
