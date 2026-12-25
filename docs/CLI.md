@@ -28,8 +28,15 @@ search options (`--max-experiments`, `--verify-runs`, `--no-refine`,
 `--no-alternatives`, `--skip-baseline`, `--baseline-in-place`,
 `--write-worktreeinclude`, `--fix`) with exit code 4.
 
-`cloneparity` alone prints a short guide with the test command that the
-project seems to use. It runs nothing and exits with 4.
+`cloneparity check` or `verify` without a command runs the one saved by
+`cloneparity init`, else the usual test command of the folder (`npm test` when
+`package.json` has a test script, `python -m pytest -q`, `cargo test`...). It
+says which one and why. When there are several, or none, it runs nothing and
+exits with 4; so does `check --` with nothing after it.
+
+`cloneparity` alone prints a short guide with that test command. It runs
+nothing and exits with 4. `--help` lists the main commands, `--help-all` the
+advanced and experimental ones too.
 
 `check --fix` acts only on a confirmed result. It stages (`git add`) the
 required files that belong in the repository and lists required local

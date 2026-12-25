@@ -10,7 +10,7 @@ import textwrap
 
 from .engine import BASELINE_FAILED, BROKEN, INCONCLUSIVE, INTERRUPTED, PARITY, Result
 from .recommend import suspect_link
-from .report import to_dict
+from .report import excerpt, to_dict
 
 VERIFIED = "Verified: the set passes on its own and every item is necessary."
 HEADLINES = {
@@ -158,11 +158,11 @@ def render(result: Result, command: str, stream, output_lines: int = 8, fixing: 
             lines += wrap(s["recommendation"], "      ")
     if output_lines and d["status"] in (BROKEN, BASELINE_FAILED, INCONCLUSIVE):
         failing = next((e for e in d["experiments"] if not e["passed"] and e.get("output_tail")), None)
-        tail = [t for t in (_plain(t) for t in failing["output_tail"].splitlines()) if t.strip()] if failing else []
+        tail = excerpt([_plain(t) for t in failing["output_tail"].splitlines()], output_lines) if failing else []
         if tail:
             where = " in a fresh clone" if failing["label"].startswith("fresh") else ""
             lines += ["", "  " + paint("bold", f"The error{where}")]
-            lines += ["    " + paint("dim", t) for t in tail[-output_lines:]]
+            lines += ["    " + paint("dim", t) for t in tail]
     fixes = d.get("fixes") or {}
     if fixes and not fixing:
         lines += ["", "  " + paint("bold", "How to fix it") + " (suggestions)"]

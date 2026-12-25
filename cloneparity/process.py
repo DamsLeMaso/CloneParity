@@ -235,7 +235,7 @@ def _windows_start(command: list[str], kwargs: dict) -> subprocess.Popen:
 
 
 def run_command(command: Command, cwd: Path, env: dict, timeout: float | None,
-                log_path: Path, tail_lines: int = 20, cancel=None, collect_resources=False) -> RunOutcome:
+                log_path: Path, tail_lines: int = 40, cancel=None, collect_resources=False) -> RunOutcome:
     """Run ``command`` (a string goes through the shell) in ``cwd``.
 
     stdout and stderr go to ``log_path``. On timeout or interruption, the

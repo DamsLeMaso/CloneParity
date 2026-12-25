@@ -27,7 +27,7 @@ MAIN_COMMANDS = ("check", "verify", "list", "mcp")
 QUICK_START = """\
 Tests pass here but fail in CI, a fresh clone or an agent's worktree?
 
-  cloneparity -- {command}
+  {short}
       find the local files and variables that a fresh clone is missing
   cloneparity check --fix -- {command}
       the same, then stage or list what can be fixed (nothing is committed)
@@ -35,11 +35,12 @@ Tests pass here but fail in CI, a fresh clone or an agent's worktree?
       quick yes or no: does a fresh clone pass?
 
 {note}
-The command runs several times, in temporary checkouts. All commands: cloneparity --help
+The command runs several times, in temporary checkouts. More commands: cloneparity --help
 """
 
 EPILOG = """\
 examples:
+  cloneparity check          (runs the test command that the project seems to use)
   cloneparity -- python -m pytest -q     (short for `cloneparity check -- ...`)
   cloneparity check --fix -- pytest      (also stage or list what can be fixed)
   cloneparity verify -- npm test     (fast gate: does a fresh checkout pass?)
@@ -74,7 +75,9 @@ def _common(sp: argparse.ArgumentParser) -> None:
 
 
 class _TopParser(argparse.ArgumentParser):
-    """Lists the main commands first, then the others."""
+    """Lists the main commands, and the others with --help-all."""
+
+    show_all = False
 
     def format_help(self) -> str:
         sub = next(a for a in self._actions if isinstance(a, argparse._SubParsersAction))
@@ -85,17 +88,54 @@ class _TopParser(argparse.ArgumentParser):
                                                             initial_indent=" " * 18).lstrip() + "\n" for name in names)
 
         others = [name for name in about if name not in MAIN_COMMANDS]
+        more = ("\nadvanced and experimental commands:\n" + table(others) if self.show_all else
+                f"\n{len(others)} advanced and experimental commands: cloneparity --help-all\n")
         return ("usage: cloneparity [--version] [COMMAND] [options] -- YOUR TEST COMMAND\n\n"
                 + textwrap.fill(self.description, 80) + "\n\nmain commands:\n" + table(MAIN_COMMANDS)
-                + "\nadvanced and experimental commands:\n" + table(others)
+                + more
                 + "\nOptions of a command: cloneparity COMMAND --help\n\n" + self.epilog)
+
+
+class _HelpAll(argparse.Action):
+    def __call__(self, parser, *_):
+        parser.show_all = True
+        parser.print_help()
+        parser.exit()
+
+
+def _guess_command(args) -> list[str] | str:
+    """The saved command (`cloneparity init`) or the only conventional test
+    command of the folder where it will run. Always announced; never a choice
+    between several."""
+    from .gitutil import repo_root
+    from .projectconfig import load_config
+    from .workflow import detect_projects
+    root, folder = repo_root(args.repo), _run_folder(args)
+    config = None if folder else load_config(root)
+    if config is not None:
+        command, source = config["command"], "saved in cloneparity.json"
+        if args.setup is None:
+            args.setup = config["setup"]
+    else:
+        where = root / folder
+        plans = detect_projects(where) if where.is_dir() else []
+        if len(plans) != 1:
+            found = "".join("\n  cloneparity " + args.action + " -- " + " ".join(p["command"]) for p in plans)
+            raise UsageError("several test commands are possible here, choose one:" + found if plans else
+                             f"no test command found here. Give yours: cloneparity {args.action} -- YOUR TEST COMMAND")
+        command, source = plans[0]["command"], "guessed from " + plans[0]["evidence"][0]
+        if plans[0]["setup"] and args.setup is None:
+            source += f"; to install dependencies in each clone, add --setup \"{plans[0]['setup']}\""
+    text = command if isinstance(command, str) else " ".join(map(shell_text, command))
+    print(clean_text(f"Running `{text}` ({source})"), file=sys.stderr)
+    return command
 
 
 def _quick_start() -> str:
     """Short guide with the test command that the project seems to use. Runs nothing."""
     from .gitutil import repo_root
     from .workflow import detect_projects
-    command, note = "npm test", "Replace `npm test` with your own test or build command."
+    command, short, note = "npm test", "", "Replace `npm test` with your own test or build command."
     try:
         plans = detect_projects(repo_root(".") and Path.cwd())
     except (GitError, UsageError, OSError):
@@ -104,9 +144,12 @@ def _quick_start() -> str:
     if plans:
         command = " ".join(plans[0]["command"])
         note = f"`{command}` was guessed from {plans[0]['evidence'][0]}: replace it if it is not your test command."
+        if len(plans) == 1:
+            short = "cloneparity check"
+            note = f"`{command}` was guessed from {plans[0]['evidence'][0]}. For another command: cloneparity -- COMMAND"
         if plans[0]["setup"]:
             note += f"\nDependencies: add --setup \"{plans[0]['setup']}\" after check or verify."
-    return QUICK_START.format(command=command, note=note)
+    return QUICK_START.format(command=command, short=short or f"cloneparity -- {command}", note=note)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -117,6 +160,7 @@ def _parser() -> argparse.ArgumentParser:
                     "variables) your build or tests silently depend on.",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"cloneparity {__version__}")
+    p.add_argument("--help-all", action=_HelpAll, nargs=0, help="also list the advanced and experimental commands")
     sub = p.add_subparsers(dest="action", required=True, metavar="COMMAND", parser_class=argparse.ArgumentParser)
 
     check = sub.add_parser("check", help="find the local items a fresh clone is missing", epilog=EPILOG,
@@ -143,7 +187,8 @@ def _parser() -> argparse.ArgumentParser:
                             "list local ones in .worktreeinclude; never commits, deletes or stages secrets")
     for sp in (check, verify):
         sp.add_argument("command", nargs=argparse.REMAINDER,
-                        help="command to run, after '--' (a single argument is run by the shell)")
+                        help="command to run, after '--' (a single argument is run by the shell; default: the "
+                             "project's usual test command, when there is only one)")
 
     lst = sub.add_parser("list", help="list candidate local state without running anything")
     _common(lst)
@@ -284,6 +329,8 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
     except SystemExit as exc:  # argparse exits 2, which here would mean "inconclusive"
         return 0 if exc.code in (0, None) else 4
+    # `check -- $COMMAND` with an empty variable is a mistake, not a request to guess.
+    args.guess = "--" not in argv
     # Under uvx, CloneParity's own environment is first on PATH; the checked
     # command must find the user's python, pytest, etc., not this one's.
     drop_tool_env_from_path()
@@ -345,6 +392,9 @@ def _run(args) -> int:
         command = list(args.command)
         if command and command[0] == "--":
             command = command[1:]
+        if not command and args.guess:
+            guessed = _guess_command(args)
+            command = [guessed] if isinstance(guessed, str) else guessed
         if not command:
             print("cloneparity: error: missing command, e.g. cloneparity check -- pytest", file=sys.stderr)
             return 4

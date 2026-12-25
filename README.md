@@ -9,10 +9,10 @@
 Something they need exists only on your computer: a file Git ignores, one you never added, a variable in your shell. CloneParity finds exactly what, and proves it by running your command with and without it.
 
 ```bash
-uvx cloneparity check -- npm test
+uvx cloneparity check
 ```
 
-Use your own test or build command. You need Git, Python 3.10+ and [uv](https://docs.astral.sh/uv/) (or `pipx install cloneparity`). Works on Windows, Linux and macOS, with no other dependency.
+It uses your project's usual test command and tells you which. To choose it: `uvx cloneparity check -- npm run build`. You need Git, Python 3.10+ and [uv](https://docs.astral.sh/uv/) (or `pipx install cloneparity`). Works on Windows, Linux and macOS, with no other dependency.
 
 ![CloneParity finds the two files that a fresh clone lacks, shows the error and how to fix it](https://raw.githubusercontent.com/DamsLeMaso/CloneParity/main/docs/demo.svg)
 
@@ -34,7 +34,8 @@ Only files that your command was shown to need are added. Files that look like s
 
 | I want to | Command |
 | --- | --- |
-| Find what is missing | `cloneparity check -- pytest -q` |
+| Find what is missing with the project's usual test command | `cloneparity check` |
+| Find what is missing with another command | `cloneparity check -- pytest -q` |
 | Let it stage the missing files (it never commits) | `cloneparity check --fix -- pytest -q` |
 | Know quickly if a fresh clone passes | `cloneparity verify -- pytest -q` |
 | List what a fresh clone lacks, without running anything | `cloneparity list` |
@@ -77,7 +78,7 @@ Registered in the [official MCP Registry](https://registry.modelcontextprotocol.
 ## GitHub Action
 
 ```yaml
-- uses: DamsLeMaso/CloneParity@v2.0.0
+- uses: DamsLeMaso/CloneParity@v2.1.0
   with:
     mode: verify
     command: python -m pytest -q

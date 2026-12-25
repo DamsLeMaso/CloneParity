@@ -147,7 +147,7 @@ class Options:
     workdir: str | None = None
     siblings: Sequence[str] = ()  # "NAME" or "NAME=PATH": other repositories the command reads at ../NAME
     cache_dir: str | None = None
-    output_lines: int = 20
+    output_lines: int = 40
     log: Callable[[str], None] | None = None
     cancel: object = None  # threading.Event-like: set() stops the analysis as an interruption
 

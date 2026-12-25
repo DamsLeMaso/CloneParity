@@ -110,11 +110,49 @@ def to_text(result: Result, max_items: int = 12, output_lines: int = 8) -> str:
     if output_lines and d["status"] in (BROKEN, BASELINE_FAILED, INCONCLUSIVE):
         failing = next((e for e in d["experiments"] if not e["passed"] and e.get("output_tail")), None)
         if failing:
-            tail = failing["output_tail"].strip().splitlines()[-output_lines:]
+            tail = excerpt(failing["output_tail"].splitlines(), output_lines)
             lines.append(f"output of experiment {failing['id']} ({failing['label']}), last lines:")
             lines += [f"  | {t}" for t in tail]
     lines.append(f"{len(d['experiments'])} experiment(s), {d['duration']:.1f} s, exit code {d['exit_code']}")
     return "\n".join(lines)
+
+
+_NODE_FRAME = re.compile(r"\s*at (?:.*[(\s])?(\S+):\d+:\d+\)?(?: \{)?$")
+_NODE_SOURCE = re.compile(r"node:\S+:\d+$")
+_NODE_DETAILS = re.compile(r"\s*(?:errno: |code: '(?:ENOENT|(?:ERR_)?MODULE_NOT_FOUND)')")
+# `<temp>/cp-ab12cd34/x001/`: the checkout, which means nothing to the reader.
+_CHECKOUT = r"cp-[a-z0-9_]{8}[\\/]+x\d{3,}[\\/]+"
+_CHECKOUT_PATH = re.compile(rf"""(?<=['"])[^'"\n]*?{_CHECKOUT}|[^\s'"(]*?{_CHECKOUT}""")
+
+
+def excerpt(lines: list[str], count: int) -> list[str]:
+    """The end of a failing output, for a reader: without the internals that
+    Node.js prints after the message, and with paths relative to the checkout.
+    Of each stack, only the first line in the project's own code is kept."""
+    lines = [_CHECKOUT_PATH.sub("", line) for line in lines if line.strip()]
+    if not any(_NODE_FRAME.match(line) for line in lines):
+        return lines[-count:]
+    kept, i, own = [], 0, False
+    while i < len(lines):
+        line, frame = lines[i], _NODE_FRAME.match(lines[i])
+        i += 1
+        if frame:
+            if not own and not re.search(r"node:|node_modules", frame[1]):
+                own = True
+                kept.append(line.removesuffix(" {"))
+            if line.endswith(" {"):  # the properties of the error, closed at a smaller indent
+                indent = len(line) - len(line.lstrip())
+                end = next((n for n in range(i, len(lines)) if lines[n].strip() == "}"
+                            and len(lines[n]) - 1 < indent), None)
+                if end is not None and any(_NODE_DETAILS.match(t) for t in lines[i:end]):
+                    i = end + 1  # they repeat the message
+            continue
+        own = False
+        if _NODE_SOURCE.match(line):  # source of Node.js itself, up to its ^ marker
+            i = next((n + 1 for n in range(i, min(i + 4, len(lines))) if not lines[n].strip(" \t^")), i)
+        elif not re.match(r"Node\.js v\d", line):
+            kept.append(line)
+    return (kept or lines)[-count:]
 
 
 def _cmd(command) -> str:

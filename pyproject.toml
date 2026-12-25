@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cloneparity"
-version = "2.0.0"
+version = "2.1.0"
 description = "Check that tests pass from a fresh clone or new git worktree, and find the uncommitted files and environment variables they depend on."
 readme = "README.md"
 license = "MIT"

@@ -30,7 +30,7 @@ jobs:
 ```
 
 `@main` follows the latest changes. To pin a version, use a release tag
-(`@v2.0.0`) or, better, a commit SHA.
+(`@v2.1.0`) or, better, a commit SHA.
 
 ## Inputs
 
