@@ -100,7 +100,8 @@ def _file_info(path, relative, budget, check_secrets=True):
             total = len(first)
             h.update(first)
             while True:
-                block = f.read(CHUNK)
+                # Read at most one byte beyond the remaining budget.
+                block = f.read(min(CHUNK, max(1, budget - total + 1)))
                 if not block:
                     break
                 total += len(block)
