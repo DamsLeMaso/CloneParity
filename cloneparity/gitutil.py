@@ -59,7 +59,7 @@ def _env() -> dict:
     env = without_git_locals(dict(os.environ), keep_config=True)
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"
-    env.setdefault("GIT_LFS_SKIP_SMUDGE", "1")
+    env["GIT_LFS_SKIP_SMUDGE"] = "1"
     return env
 
 
