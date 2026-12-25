@@ -314,6 +314,8 @@ def _writable_handler(root: str | os.PathLike):
 def remove_tree(path: str | os.PathLike, attempts: int = 5) -> bool:
     """Remove a directory tree, retrying for files briefly locked (Windows).
     Returns False if the tree could not be fully removed."""
+    if attempts < 1:
+        raise ValueError("cleanup attempts must be positive")
     for attempt in range(attempts):
         if not os.path.lexists(path):
             return True
