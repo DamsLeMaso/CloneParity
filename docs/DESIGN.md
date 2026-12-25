@@ -13,7 +13,10 @@ This reference preserves the detailed behavior and trade-offs behind the [quick 
 2. **Baseline.** Run the command in a private checkout with *all* that local
    state restored. Your working tree is only read.
 3. **Fresh checkout.** Run it with no local state. If it passes: parity.
-4. **Reduction.** *ddmin* (Zeller's delta debugging) finds a passing subset
+4. **Reduction.** The items that the failing output names are restored first,
+   one error after the other. If they pass together, only they are reduced;
+   otherwise the whole list is. The output only chooses what to try: every
+   cause is still tested. *ddmin* (Zeller's delta debugging) finds a passing subset
    from which no single item can be removed. Required directories are then
    narrowed down to the files inside them that matter. For an output folder,
    the folder alone is tried in place of its stale content.

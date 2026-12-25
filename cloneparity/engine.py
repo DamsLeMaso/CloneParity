@@ -92,6 +92,8 @@ SCAN_TOTAL_BYTES = 64 << 20
 # Copying local state into one checkout for longer than this (seconds) is
 # reported, with the items that took longest: they can be excluded.
 SLOW_COPY_SECONDS = 60.0
+# Files restored one error after the other before falling back to a blind search.
+MAX_NAMED_ROUNDS = 8
 
 
 class UsageError(ValueError):
@@ -834,6 +836,33 @@ class Analyzer:
                 result = trial
         return result
 
+    def _failed_without(self, unit: Candidate) -> list[Experiment]:
+        """The last runs that failed for want of ``unit``, among others."""
+        return [e for e in self.experiments if not e.passed and unit.key not in e.included][-MAX_NAMED_ROUNDS:]
+
+    def _reduce(self, items: list[Candidate], run, *failures: Experiment) -> list[Candidate]:
+        """ddmin over ``items``, started from the few that failing output names.
+
+        A program usually stops at the first file it misses and names it:
+        restore the named items, read the next error, and so on. The names only
+        choose what to try. If the named items pass together, ddmin reduces them
+        as it would the whole list, with the same guarantee; if the trail ends
+        first, ddmin runs on the whole list."""
+        named: list[Candidate] = []
+        text = "\n".join(self._full_output(e) for e in failures)
+        for _ in range(MAX_NAMED_ROUNDS):
+            text = _plain_output(text, self.workroot)
+            new = [c for c in items if c not in named and _mentions(text, c)]
+            if not new or len(named) + len(new) == len(items):
+                break
+            named = [c for c in items if c in named or c in new]
+            trial = run(named, "reduce: named by the error")
+            if trial.passed:
+                items = named
+                break
+            text = self._full_output(trial)
+        return ddmin(items, lambda s: run(s).passed)
+
     def _refine(self, units: list[Candidate], want_pass: bool = True, base=()) -> list[Candidate]:
         """Replace each required directory by a 1-minimal subset of its entries.
         The set ``others + children`` copies exactly what ``others + [unit]``
@@ -858,8 +887,13 @@ class Analyzer:
             known = self._cache.get(frozenset(base + result))
             if known is not None:
                 self._cache.setdefault(frozenset(base + others + children), known)
-            kept = ddmin(children, lambda s: self.experiment(base + others + list(s),
-                                                             f"refine {unit.path}/").passed == want_pass)
+            def run(s, label=f"refine {unit.path}/"):
+                return self.experiment(base + others + list(s), label)
+
+            if want_pass:
+                kept = self._reduce(children, run, *self._failed_without(unit))
+            else:
+                kept = ddmin(children, lambda s: not run(s).passed)
             rest = [c for c in children if c not in kept]
             if not want_pass and rest and not self.experiment(base + others + rest,
                                                               f"refine {unit.path}/: the other entries").passed:
@@ -1404,7 +1438,7 @@ class Analyzer:
                     result.message += f" Not tested: {note}"
                 return
 
-        causes = ddmin(candidates, lambda s: self.experiment(s, "reduce").passed)
+        causes = self._reduce(candidates, lambda s, label="reduce": self.experiment(s, label), fresh)
         if o.refine:
             causes = self._refine(causes)
             causes = self._directory_only(causes)
@@ -1465,6 +1499,21 @@ def _names_path(text: str, rel: str) -> bool:
     return (re.search("\0" + name, text) is not None
             or any(re.search(r"no such file|enoent|not found|cannot find|can't open|does not exist", line, re.I)
                    and re.search(r"['\"`]" + name + r"['\"`]", line) for line in text.splitlines()))
+
+
+def _mentions(text: str, c: Candidate) -> bool:
+    """Is ``c`` worth trying first, given this (plain) output? Looser than
+    `_names_path`: also what lies inside a folder, and a quoted module name
+    without its extension. A wrong guess costs one experiment, not the result."""
+    if not c.is_path:
+        return re.search(r"(?<!\w)" + re.escape(c.path) + r"(?!\w)", text) is not None
+    stem = re.sub(r"(?<=[^/])\.\w+$", "", c.path)
+    names = [name for name in {stem, stem.replace("/", ".")} if name in text]
+    if not names:
+        return False  # the usual case, much faster than the expressions below
+    if _names_path(text, c.path) or re.search(r"(?<![\w./-])" + re.escape(c.path) + "/", text):
+        return True
+    return any(re.search(r"['\"`]" + re.escape(name) + r"['\"`./]", text) for name in names)
 
 
 def _empty_tree(path: Path) -> bool:

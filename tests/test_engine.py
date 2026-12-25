@@ -250,6 +250,43 @@ class EngineTests(unittest.TestCase):
                 with self.subTest(rel=rel, text=text):
                     self.assertEqual(engine._names_path(engine._plain_output(text, root), rel), expected)
 
+    def test_items_named_by_the_error_are_tried_first(self):
+        files = {f"f{i:02d}.dat": "x" for i in range(24)}
+        repo = self.make("*.dat\n", local=files)
+        # Stops at the first missing file, as programs do: three errors in a row.
+        opens = "; ".join(f"open('{n}.dat').close()" for n in ("f03", "f11", "f19"))
+        result = analyze(repo.path, Options(command=py(opens)))
+        self.assertEqual([c["path"] for c in result.causes], ["f03.dat", "f11.dat", "f19.dat"])
+        self.assertTrue(result.confirmed)
+        self.assertLess(len(result.experiments), 22)  # a blind search takes over 50
+
+    def test_misleading_or_silent_errors_still_find_the_cause(self):
+        repo = self.make("*.dat\n", local={f"f{i:02d}.dat": "x" for i in range(8)})
+        for said in ("see f02.dat", "boom"):
+            cmd = py(f"import os, sys; sys.exit(0 if os.path.exists('f05.dat') else '{said}')")
+            result = analyze(repo.path, Options(command=cmd))
+            self.assertEqual([c["path"] for c in result.causes], ["f05.dat"], said)
+            self.assertTrue(result.confirmed)
+
+    def test_named_items_that_are_not_needed_are_removed(self):
+        repo = self.make("*.dat\n", local={f"f{i:02d}.dat": "x" for i in range(8)})
+        cmd = py("import os, sys; sys.exit(0 if os.path.exists('f05.dat') else 'f02.dat or f05.dat')")
+        self.assertEqual([c["path"] for c in analyze(repo.path, Options(command=cmd)).causes], ["f05.dat"])
+
+    def test_output_mentioning_a_candidate(self):
+        C = engine.Candidate
+        for expected, c, text in (
+                (True, C("ignored", "fixtures"), "open 'fixtures/data.json'"),
+                (True, C("ignored", "gen_api.py"), "No module named 'gen_api'"),
+                (True, C("ignored", "pkg/gen.py"), "No module named 'pkg.gen'"),
+                (True, C("ignored", "src/gen.ts"), "Cannot find module './src/gen'"),
+                (True, C("env", "API_URL"), "KeyError: 'API_URL'"),
+                (False, C("env", "API"), "KeyError: 'API_URL'"),
+                (False, C("ignored", "fixtures"), "other/fixtures/data.json"),
+                (False, C("ignored", "gen_api.py"), "the gen_api step failed")):
+            with self.subTest(c=c, text=text):
+                self.assertEqual(engine._mentions(engine._plain_output(text, None), c), expected)
+
     def test_no_suspect_when_the_original_tree_or_a_checkout_decides(self):
         repo = self.make(".env\n", local={".env": "API=1", "bad.txt": "x"})
         in_place = analyze(repo.path, Options(command=py("import sys; sys.exit('bad .env')"), baseline_in_place=True))
