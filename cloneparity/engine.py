@@ -37,7 +37,7 @@ from .gitutil import (
     reset_checkout, tracked_changes, untracked_paths, uses_lfs,
 )
 from .process import NOT_STARTED, RunOutcome, _tail, run_command
-from .recommend import INSTALLED_DIRS, classify, fix_plan, recommend, suspect_advice, suspect_link
+from .recommend import classify, fix_plan, is_installed_dir, recommend, suspect_advice, suspect_link
 from .reduce import _split, minimize
 from .secretscan import SecretGuard, redact, secret_env_values
 from .workspace import Parking, Transfer, change_time_ns, TransferLog, _within, is_link, matches, safe_rel
@@ -372,8 +372,8 @@ class Analyzer:
         budget = SCAN_TOTAL_BYTES
         found: list[str] = []
         for c in causes:
-            if not c.is_path or c.kind in ("deleted", "mkdir"):
-                continue
+            if not c.is_path or c.kind in ("deleted", "mkdir") or is_installed_dir(c.kind, c.path):
+                continue  # installed again rather than copied
             root = self.repo.joinpath(*c.path.split("/"))
             files = [root] if os.path.isfile(root) else []
             if os.path.isdir(root) and not is_link(root):
@@ -558,7 +558,7 @@ class Analyzer:
                 self._discard(dest)
             raise
         if self._parking:
-            self._parking.take_back(dest, self._candidate_paths)
+            self._parking.take_back(dest)
         self._release(dest)
         exp = self._record(label, f"{self.opts.layout} checkout", key, phase, out)
         self._cache[key] = exp
@@ -831,7 +831,7 @@ class Analyzer:
         copying files that the command regenerates anyway."""
         result = list(causes)
         for c in causes:
-            if c.kind not in ("ignored", "untracked"):
+            if c.kind not in ("ignored", "untracked") or is_installed_dir(c.kind, c.path):
                 continue
             src = self.repo.joinpath(*c.path.split("/"))
             if os.path.isdir(src) and not is_link(src):
@@ -895,8 +895,7 @@ class Analyzer:
             done.add(unit)
             if self._nested_checkout(unit) is not None:
                 continue  # a nested repository or worktree is one unit: its files are not the fix
-            if (want_pass and unit.is_path and unit.path.rsplit("/", 1)[-1] in INSTALLED_DIRS
-                    and classify(unit.kind, unit.path) == "install"):
+            if want_pass and unit.is_path and is_installed_dir(unit.kind, unit.path):
                 continue  # the fix is to install, whichever packages are needed
             children = self._children(unit)
             if children is None:
@@ -1416,7 +1415,7 @@ class Analyzer:
         full = self.experiment(candidates, "checkout + all local state") if candidates else None
         if full is None or not full.passed:
             result.status = BASELINE_FAILED
-            if full is not None and self._not_started(result, full):
+            if full is not None and self._not_started(result, full) or self._module_missing(result, full or fresh):
                 return
             note = self._not_copied_note()
             if note:  # do not claim that no local state is missing: some of it was not copied
@@ -1453,6 +1452,28 @@ class Analyzer:
             result.message += f" Not tested: {note}"
         return True
 
+    def _module_missing(self, result: Result, run: Experiment) -> bool:
+        """`python -m pytest` with a Python that has no pytest, with and without
+        the local state: no part of that state can change it."""
+        def missing(e: Experiment) -> str:
+            # As printed by `python -m`; an import that fails in the project quotes the name.
+            found = re.findall(r"(?m)^\S.*: No module named (\w+)\s*$", self._full_output(e))
+            return found[-1] if found else ""
+        name, command = missing(run), self.opts.command
+        text = command if isinstance(command, str) else " ".join(command)
+        folder = self.repo.joinpath(*self.opts.cwd.split("/")) if self.opts.cwd else self.repo
+        if (not name or not re.search(rf"-m\s+{name}\b", text)
+                or missing(self.experiment([], "fresh checkout, no local state")) != name
+                or any(os.path.lexists(folder / n) for n in (name, f"{name}.py"))):
+            return False
+        env = next((n for n in (".venv", "venv") if (folder / n / "pyvenv.cfg").is_file()), None)
+        result.message = (f"The command never ran: the Python it uses has no module `{name}`. " + (
+            f"Use the project's own environment: `uv run {text}`." if (folder / "uv.lock").is_file()
+            and not text.startswith("uv ") else
+            f"Activate `{env}` first, then run this again." if env else
+            f"Install `{name}` there, or activate the environment that has it."))
+        return True
+
     def _analyze(self, result: Result, candidates: list[Candidate]) -> None:
         o = self.opts
         if not o.diagnose:
@@ -1472,6 +1493,8 @@ class Analyzer:
                 if self._not_started(result, full):
                     return
                 if candidates and self._find_breaking(result, candidates):
+                    return
+                if self._module_missing(result, full):
                     return
                 if len(candidates) >= 2 and self._find_mixed(result, candidates):
                     return

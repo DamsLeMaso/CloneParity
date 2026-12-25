@@ -147,6 +147,22 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+def _decode(data: bytes, ansi: str = "mbcs", oem: str = "oem") -> str:
+    """Text of a command's output. On Windows, cmd.exe writes in the console
+    (OEM) code page and many programs in the system (ANSI) one: a line that is
+    not UTF-8 is read with the one its accented letters belong to."""
+    if os.name != "nt" and ansi == "mbcs":
+        return data.decode("utf-8", "replace")
+
+    def line_text(line: bytes) -> str:
+        try:
+            return line.decode("utf-8")
+        except UnicodeDecodeError:
+            low = sum(0x80 <= byte < 0xB0 for byte in line)
+            return line.decode(oem if low >= sum(byte >= 0xC0 for byte in line) else ansi, "replace")
+    return "\n".join(map(line_text, data.split(b"\n")))
+
+
 def _tail(path: Path, lines: int) -> str:
     try:
         with open(path, "rb") as fh:
@@ -156,7 +172,9 @@ def _tail(path: Path, lines: int) -> str:
             data = fh.read()
     except OSError:
         return ""
-    text = data.decode("utf-8", "replace").rstrip()
+    if size > 65536:  # it may start in the middle of a character
+        data = data.lstrip(bytes(range(0x80, 0xC0)))
+    text = _decode(data).rstrip()
     return "\n".join(text.splitlines()[-lines:]) if lines > 0 else ""
 
 

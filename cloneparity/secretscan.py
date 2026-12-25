@@ -34,6 +34,12 @@ THIRD_PARTY_DIRS = {
     ".tox", ".nox", "target", ".gradle", "Pods", ".m2", ".cargo", ".pnpm-store",
 }
 
+# Folders that a package manager fills from public packages. There, these names
+# are ordinary modules, type stubs or public certificates (`certifi/cacert.pem`),
+# and leaving them out breaks the package. Their content is read instead.
+PACKAGE_DIRS = {"node_modules", "bower_components", "site-packages"}
+PACKAGE_NAMES = ("*.pem", "credentials", "credentials.json", "secrets.*", "secret.*")
+
 MAX_SCAN_BYTES = 512 * 1024
 
 # (rule name, regex). When a regex has a group named "v", only that group is
@@ -101,6 +107,13 @@ def in_third_party(rel: str) -> bool:
     return any(part in THIRD_PARTY_DIRS for part in rel.split("/")[:-1])
 
 
+def _package_file(rel: str) -> bool:
+    """A name that a published package may well use, inside an installed one."""
+    *folders, name = rel.rstrip("/").split("/")
+    return (any(part in PACKAGE_DIRS for part in folders)
+            and any(fnmatchcase(name.lower(), p) for p in PACKAGE_NAMES))
+
+
 class SecretGuard:
     """Decides whether a path may be copied into a clone. Results are cached
     by (path, size, mtime) so a tree is scanned once per analysis."""
@@ -118,20 +131,25 @@ class SecretGuard:
     def reason(self, rel: str, src: Path | None = None) -> str | None:
         if self.allow or (self.allow_globs and self.allowed(rel)):
             return None
-        if is_secret_name(rel):
+        named = is_secret_name(rel)
+        if named and not _package_file(rel):
             return "secret file name"
-        if src is None or not self.scan_content or in_third_party(rel):
-            return None
+        if src is None or not named and (not self.scan_content or in_third_party(rel)):
+            return None  # what a folder holds is checked entry by entry
         try:
             st = os.stat(src)
         except OSError:
-            return None
+            return "secret file name" if named else None
+        if named and st.st_size > MAX_SCAN_BYTES:
+            return "secret file name"  # its content would be read only in part
         key = (str(src), st.st_size, st.st_mtime_ns)
         if key not in self._cache:
             try:
                 with open(src, "rb") as fh:
                     rule = scan_bytes(fh.read(MAX_SCAN_BYTES))
             except OSError:
+                if named:
+                    return "secret file name"
                 rule = None
             self._cache[key] = f"secret-like content ({rule})" if rule else None
         return self._cache[key]

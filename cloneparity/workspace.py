@@ -151,7 +151,26 @@ class Transfer:
             log.unreadable[rel] = "vanished from the working tree after discovery"
             return
         dest.parent.mkdir(parents=True, exist_ok=True)
-        self._copy_entry(src, dest, rel, log, skip)
+        files: list[tuple[Path, Path, str]] = []
+        self._copy_entry(src, dest, rel, log, skip, files)
+        if len(files) < 32:
+            for entry in files:
+                self._copy_file(*entry, log)
+            return
+        # Installed packages are thousands of small files: most of the time is spent opening them.
+        pool = ThreadPoolExecutor(min(8, os.cpu_count() or 1))
+        try:
+            for _ in pool.map(lambda entry: self._copy_file(*entry, log), files):
+                pass
+        finally:
+            pool.shutdown(cancel_futures=True)  # on Ctrl+C, without copying the rest
+
+    @staticmethod
+    def _copy_file(src: Path, dest: Path, rel: str, log: TransferLog) -> None:
+        try:
+            shutil.copy2(src, dest, follow_symlinks=False)
+        except OSError as exc:
+            log.unreadable[rel] = exc.strerror or str(exc)
 
     def make_dir(self, rel: str, root: Path, log: TransferLog) -> None:
         """Create directory ``rel`` (and its parents), empty, under ``root``."""
@@ -164,7 +183,10 @@ class Transfer:
         if dest is not None and os.path.lexists(dest):
             self._clear(dest)
 
-    def _copy_entry(self, src: Path, dest: Path, rel: str, log: TransferLog, skip=frozenset()) -> None:
+    def _copy_entry(self, src: Path, dest: Path, rel: str, log: TransferLog, skip=frozenset(),
+                    files: list | None = None) -> None:
+        """Copy one entry. With ``files``, regular files are only checked and
+        listed there, for the caller to copy once every folder exists."""
         if matches(rel, self.excludes):
             return
         link = self.link_status(src)
@@ -202,7 +224,7 @@ class Transfer:
             for name in names:
                 child = f"{rel}/{name}"
                 if child not in skip:  # copied (or not) as a candidate of its own
-                    self._copy_entry(src / name, dest / name, child, log, skip)
+                    self._copy_entry(src / name, dest / name, child, log, skip, files)
             return
         if not stat.S_ISREG(mode):
             log.unreadable[rel] = "special file (fifo, socket or device)"
@@ -218,10 +240,10 @@ class Transfer:
             return
         if os.path.lexists(dest):
             self._clear(dest)  # never write through a link present in the checkout
-        try:
-            shutil.copy2(src, dest, follow_symlinks=False)
-        except OSError as exc:
-            log.unreadable[rel] = exc.strerror or str(exc)
+        if files is None:
+            self._copy_file(src, dest, rel, log)
+        else:
+            files.append((src, dest, rel))
 
 
 def _digest(path: str) -> bytes:
@@ -276,9 +298,10 @@ class Parking:
 
     Copying thousands of files again for each experiment can take far longer
     than the command. A folder copied whole is moved out of the checkout after
-    the command, compared entry by entry with its state right after the copy,
-    and repaired from the original: what the command added is removed, what it
-    changed or removed is copied again. Any doubt discards the folder."""
+    the command. When a later experiment needs it, it is compared entry by
+    entry with its state right after the copy, and repaired from the original:
+    what the command added is removed, what it changed or removed is copied
+    again. Any doubt discards the folder."""
 
     MIN_ENTRIES = 50
 
@@ -294,7 +317,11 @@ class Parking:
         dest = self.transfer._dest(root, rel, TransferLog())
         new = dest is not None and not os.path.lexists(dest)
         if parked is not None:
-            if new:
+            try:
+                intact = new and self._repair(rel, parked, state, skip)
+            except OSError:
+                intact = False
+            if intact:
                 try:
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     os.rename(parked, dest)
@@ -312,8 +339,8 @@ class Parking:
             if len(state) >= self.MIN_ENTRIES:
                 self._placed[rel] = state
 
-    def take_back(self, root: Path, skip=frozenset()) -> None:
-        """Move the folders placed in ``root`` out of it, each in its original state."""
+    def take_back(self, root: Path) -> None:
+        """Move the folders placed in ``root`` out of it, as the command left them."""
         placed, self._placed = self._placed, {}
         for rel, state in placed.items():
             dest = self.transfer._dest(root, rel, TransferLog())
@@ -326,24 +353,18 @@ class Parking:
                 os.rename(dest, parked)
             except OSError:  # a file still in use: the checkout is cleaned as usual
                 continue
-            try:
-                repaired = self._repair(rel, parked, state, skip)
-            except OSError:
-                repaired = None
-            if repaired is None:
-                remove_tree(parked)
-            else:
-                self._parked[rel] = (parked, repaired)
+            self._parked[rel] = (parked, state)
 
     def forget(self) -> None:
         self._placed = {}
 
-    def _repair(self, rel: str, parked: Path, state: dict, skip) -> dict | None:
+    def _repair(self, rel: str, parked: Path, state: dict, skip) -> bool:
+        """Bring ``parked`` back to ``state``. False if that is not certain."""
         now = snapshot(parked)
         if now == state:
-            return state
+            return True
         if now[""] != state[""]:
-            return None
+            return False
         done: list[str] = []
         log = TransferLog()
         for path in sorted({p for p in (*now, *state) if now.get(p) != state.get(p)}):
@@ -353,12 +374,12 @@ class Parking:
             if os.name == "nt" and now.get(path, ("",))[0] == "file":
                 os.chmod(target, stat.S_IWRITE | stat.S_IREAD)  # Windows keeps read-only files
             if os.path.lexists(target) and not remove_tree(target):
-                return None
+                return False
             if path in state:
                 name = f"{rel}/{path}"
                 self.transfer._copy_entry(self.transfer.repo.joinpath(*name.split("/")), target, name, log, skip)
             done.append(path)
-        return state if snapshot(parked) == state else None
+        return snapshot(parked) == state
 
 
 def _is_gitdir_pointer(path: Path) -> bool:

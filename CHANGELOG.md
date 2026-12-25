@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.0 - 2026-12-25
+
+Found by running `cloneparity check` on well-known open source projects (express, chalk, commander.js, click, itsdangerous, itoa).
+
+- Python projects with a `uv.lock` run `uv run python -m pytest -q` by default. The first `python` on `PATH` was used, which often has no pytest, and the result was a misleading `baseline_failed`.
+- `python -m pytest` with a Python that has no pytest is reported as such, with what to do, after two runs. Up to 14 more were made before.
+- A lock file that `.gitignore` leaves out is no longer used: `cargo test --locked` blamed the missing `Cargo.lock` of libraries, and `npm ci` was suggested where it cannot work. `npm install` is suggested instead.
+- Faster with large dependency folders (express: 90 s instead of 184 s, with both versions running side by side on a busy machine): files are copied in parallel, a kept folder is compared only when it is used again, and `node_modules` or `.venv` is no longer tried empty or searched for absolute paths.
+- Files of installed packages with a secret-looking name (`certifi/cacert.pem`, `secrets.pyi`) are copied unless their content looks secret. Leaving them out could break the package.
+- Windows: accented letters printed by `cmd.exe` and other non-UTF-8 programs are readable.
+- The error shown leaves out npm configuration warnings and the counters of `node --test`.
+
 ## 2.1.0 - 2026-12-25
 
 - `cloneparity check` and `verify` work without a command: they run the one saved by `cloneparity init`, or the project's usual test command when there is only one, and say which. It was an error before. `check --` with nothing after it still is.

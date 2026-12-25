@@ -124,6 +124,20 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(json.loads(out)["verified"])
         self.assertEqual((self.root / "local.txt").read_text(), "local data")
 
+    def test_lock_files_left_out_of_the_repository_are_not_used(self):
+        self.write(".gitignore", "Cargo.lock\npackage-lock.json\nuv.lock\n")
+        for name in ("Cargo.lock", "package-lock.json", "uv.lock", "Cargo.toml"):
+            self.write(name, "")
+        self.write("package.json", '{"scripts":{"test":"node test.js"}}')
+        self.write("pyproject.toml", "[tool.pytest.ini_options]\n")
+        found = {p["id"]: p for p in detect_projects(self.root)}
+        self.assertEqual(found["rust"]["command"], ["cargo", "test"])
+        self.assertIsNone(found["node-npm"]["setup"])
+        self.assertEqual(found["python-pytest"]["command"], ["python", "-m", "pytest", "-q"])
+        self.write(".gitignore", "")
+        found = {p["id"]: p for p in detect_projects(self.root)}
+        self.assertEqual(found["python-pytest"]["command"], ["uv", "run", "python", "-m", "pytest", "-q"])
+
     def test_ambiguous_detection_requires_selection(self):
         self.write("Cargo.toml", "")
         self.write("package.json", '{"scripts":{"test":"exit 99"}}')

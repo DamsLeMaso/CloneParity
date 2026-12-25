@@ -17,8 +17,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .gitutil import ignored_among
+
 DEPENDENCY_DIRS = {
-    "node_modules": "npm ci (or pnpm install / yarn install)",
+    "node_modules": "npm ci (or npm install without a lock file, pnpm install, yarn install)",
     "bower_components": "bower install",
     ".venv": "python -m venv .venv && pip install -r requirements.txt (or uv sync / poetry install)",
     "venv": "python -m venv venv && pip install -r requirements.txt",
@@ -33,8 +35,9 @@ INSTALLERS = {  # by lock file
                      "bun.lockb": "bun install --frozen-lockfile"},
     ".venv": {"uv.lock": "uv sync", "poetry.lock": "poetry install"},
 }
+WITHOUT_LOCK = {name: f"{name} install" for name in ("npm", "pnpm", "yarn", "bun")}
 BUILD = "npm run build"
-RUNNABLE = {BUILD, *(step for steps in INSTALLERS.values() for step in steps.values())}  # as they are, in `--setup`
+RUNNABLE = {BUILD, *WITHOUT_LOCK.values(), *(step for steps in INSTALLERS.values() for step in steps.values())}  # as they are, in `--setup`
 # Filled only by an installer: which packages inside are needed is not the question.
 INSTALLED_DIRS = {"node_modules", "bower_components", ".venv", "venv", "Pods"}
 BUILD_DIRS = {"dist", "build", "out", "bin", "obj", "generated", "gen", ".next", ".nuxt", ".svelte-kit",
@@ -50,6 +53,11 @@ def _test_code(parts: list[str]) -> bool:
     name = parts[-1].lower()
     return (any(part in TEST_DIRS for part in parts[:-1]) and not any(p.startswith(".") for p in parts)
             and not name.endswith(CONFIG_EXT) and "local" not in name)
+
+
+def is_installed_dir(kind: str, path: str) -> bool:
+    """A whole folder of installed packages: the fix is to install them."""
+    return path.rsplit("/", 1)[-1] in INSTALLED_DIRS and classify(kind, path) == "install"
 
 
 def classify(kind: str, path: str) -> str:
@@ -164,10 +172,24 @@ def _install_step(root: Path | None, path: str, cwd: str) -> str:
     parts = path.split("/")
     at = next(i for i, p in enumerate(parts) if p in DEPENDENCY_DIRS)
     known = INSTALLERS.get(parts[at], {})
-    for folder in dict.fromkeys(("/".join(parts[:at]), "")) if root else ():
-        for lock, step in known.items():
-            if root.joinpath(*folder.split("/"), lock).is_file():
+    folders = list(dict.fromkeys(("/".join(parts[:at]), ""))) if root else []
+    ignored = []
+    for folder in folders:
+        locks = {f"{folder}/{lock}" if folder else lock: step for lock, step in known.items()}
+        locks = {lock: step for lock, step in locks.items() if root.joinpath(*lock.split("/")).is_file()}
+        left_out = ignored_among(root, list(locks))  # not in a clone, where `npm ci` would fail
+        for lock, step in locks.items():
+            if lock not in left_out:
                 return _in_folder(step, folder, cwd)
+            ignored.append(step.split()[0])
+    if parts[at] == "node_modules":
+        for folder in folders:
+            try:
+                package = json.loads(root.joinpath(*folder.split("/"), "package.json").read_text(encoding="utf-8"))
+                manager = str(package.get("packageManager", "")).split("@")[0]
+            except (OSError, ValueError, AttributeError):
+                continue
+            return _in_folder(WITHOUT_LOCK.get(manager) or WITHOUT_LOCK[(ignored or ["npm"])[0]], folder, cwd)
     return DEPENDENCY_DIRS[parts[at]]
 
 

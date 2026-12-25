@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # Repository-local settings that change what a checkout contains or how it
@@ -193,21 +194,23 @@ def git_state(dest: Path) -> str:
     HEAD (commit and branch), refs (including the stash), configuration,
     shallow boundary, index flags hidden from `git status`, hooks and info files."""
     h = hashlib.sha256()
-    for args in (["rev-parse", "HEAD"], ["symbolic-ref", "-q", "HEAD"],
-                 ["for-each-ref", "--format=%(refname) %(objectname)"],
-                 ["config", "--list", "-z"]):
-        h.update(git(args, dest, check=False).encode("utf-8", "replace") + b"\0")
+    with ThreadPoolExecutor(8) as pool:  # starting git is slow on Windows
+        *values, index, shallow_path, hooks, info = pool.map(lambda args: git(args, dest, check=False), (
+            ["rev-parse", "HEAD"], ["symbolic-ref", "-q", "HEAD"],
+            ["for-each-ref", "--format=%(refname) %(objectname)"], ["config", "--list", "-z"],
+            ["ls-files", "-v", "-z"], *(["rev-parse", "--git-path", n] for n in ("shallow", "hooks", "info"))))
+    for value in values:
+        h.update(value.encode("utf-8", "replace") + b"\0")
     # skip-worktree (S) and assume-unchanged (lowercase) entries survive `reset --hard`.
-    flags = [e for e in _z(git(["ls-files", "-v", "-z"], dest, check=False))
-             if e[:1] == "S" or e[:1].islower()]
+    flags = [e for e in _z(index) if e[:1] == "S" or e[:1].islower()]
     h.update("\0".join(flags).encode("utf-8", "replace") + b"\0")
-    shallow = Path(dest, git(["rev-parse", "--git-path", "shallow"], dest, check=False).strip())
+    shallow = Path(dest, shallow_path.strip())
     try:
         h.update(shallow.read_bytes())
     except OSError:
         h.update(b"not shallow")
-    for name in ("hooks", "info"):
-        folder = Path(dest, git(["rev-parse", "--git-path", name], dest, check=False).strip())
+    for name, path in (("hooks", hooks), ("info", info)):
+        folder = Path(dest, path.strip())
         try:
             for entry in sorted(os.scandir(folder), key=lambda e: e.name):
                 st = entry.stat(follow_symlinks=False)

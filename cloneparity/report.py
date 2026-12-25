@@ -120,6 +120,8 @@ def to_text(result: Result, max_items: int = 12, output_lines: int = 8) -> str:
 _NODE_FRAME = re.compile(r"\s*at (?:.*[(\s])?(\S+):\d+:\d+\)?(?: \{)?$")
 _NODE_SOURCE = re.compile(r"node:\S+:\d+$")
 _NODE_DETAILS = re.compile(r"\s*(?:errno: |code: '(?:ENOENT|(?:ERR_)?MODULE_NOT_FOUND)')")
+# Printed whatever the outcome: npm's opinion on its configuration, the counters of `node --test`.
+_NOISE = re.compile(r"npm warn |\u2139 (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) [\d.]+$", re.I)
 # `<temp>/cp-ab12cd34/x001/`: the checkout, which means nothing to the reader.
 _CHECKOUT = r"cp-[a-z0-9_]{8}[\\/]+x\d{3,}[\\/]+"
 _CHECKOUT_PATH = re.compile(rf"""(?<=['"])[^'"\n]*?{_CHECKOUT}|[^\s'"(]*?{_CHECKOUT}""")
@@ -130,6 +132,7 @@ def excerpt(lines: list[str], count: int) -> list[str]:
     Node.js prints after the message, and with paths relative to the checkout.
     Of each stack, only the first line in the project's own code is kept."""
     lines = [_CHECKOUT_PATH.sub("", line) for line in lines if line.strip()]
+    lines = [line for line in lines if not _NOISE.match(line)] or lines
     if not any(_NODE_FRAME.match(line) for line in lines):
         return lines[-count:]
     kept, i, own = [], 0, False
