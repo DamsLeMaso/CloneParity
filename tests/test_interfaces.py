@@ -289,6 +289,8 @@ class PackagingTests(unittest.TestCase):
         self.assertIn(f'version = "{__version__}"', pyproject)
         plugin = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(plugin["version"], expected_semver)
+        # The Action promises the root of the checkout, also with `working-directory` in a subfolder.
+        self.assertIn('"$CP_MODE" --cwd . ', (root / "action.yml").read_text(encoding="utf-8"))
         market = json.loads((root / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
         self.assertEqual([e["name"] for e in market["plugins"]], [plugin["name"]])
         mcp = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))

@@ -193,7 +193,7 @@ printf '%s\n' \
 | Claude Code | 2.1.325 | 2026-12-14: server connected (`claude mcp list`, isolated config) and plugin manifest valid (`claude plugin validate .`); no model-driven run (a `claude -p` run on 2026-12-13 stopped at login before any tool call) |
 | Cursor | - | not tested; config from Cursor's documentation |
 
-## Research-preview assurance planner (unreleased)
+## Research-preview assurance planner
 
 `cloneparity_assurance_plan` accepts a local `repo` and independently
 reviewed external `policy` path. It returns impact and protected-path

@@ -31,7 +31,7 @@ def synthetic_pem_boundary(label: str, *, end: bool = False) -> str:
 
 def pid_alive(pid: int) -> bool:
     if os.name == "nt":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True).stdout.decode(errors="replace")
         return str(pid) in out
     try:
         os.kill(pid, 0)
