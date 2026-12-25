@@ -1,74 +1,54 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 - 2026-12-25
 
-- In a terminal, `check` and `verify` show one progress line and a result in plain language: what is missing, the proof, the error and how to fix it. Pipes, CI logs, agents and reports are unchanged. `CLONEPARITY_SCREEN=0` or `1` overrides the choice.
+Options, exit codes, JSON fields and MCP parameters of 1.2.0 are kept.
 
-- The plugin's MCP server starts again: its configuration asked for a version that is not on PyPI.
+### Changed behaviour
 
-- The command runs in the folder you are in: `cloneparity -- npm test` works from a package of a monorepo. It ran at the root of the checkout before; `--cwd .` keeps that, and `--repo` and the MCP server still use the root.
-
-- Large folders such as `node_modules` are no longer copied again for each run. They are kept between runs, compared entry by entry and repaired from the original when the command changed them. `--fresh-checkouts` turns this off.
-
-- Suggested install and build steps name the real command when the lock file or `package.json` tells it (`pnpm install --frozen-lockfile`, `npm run build`), once per folder.
-
-- `parity` says that environment variables were not tested without `--isolate-env`.
-
-- Windows: `cloneparity check -- npm test` works. `npm`, `npx`, `yarn`, `pnpm` and other `.cmd` or `.bat` programs could not be started unless the command was one quoted string, and the result was a misleading `baseline_failed`.
-
+- The command runs in the folder you are in: `cloneparity -- npm test` works from a package of a monorepo. It ran at the root of the checkout before; `--cwd .` keeps that, and `--repo` and the MCP server still use the root. So does the GitHub Action, unless its `args` give `--cwd`.
 - Windows: a program given by a relative path (such as `.venv\Scripts\python`) is taken from the checkout, no longer from the original repository, which could report parity for a clone that lacks it. A bare name such as `python` is the first one on `PATH`, as in a shell, no longer the Python that runs CloneParity.
 
+### Better `check` and `verify`
+
+- In a terminal, `check` and `verify` show one progress line and a result in plain language: what is missing, the proof, the error and how to fix it. Pipes, CI logs, agents and reports are unchanged. `CLONEPARITY_SCREEN=0` or `1` overrides the choice.
+- Large folders such as `node_modules` are no longer copied again for each run. They are kept between runs, compared entry by entry and repaired from the original when the command changed them. `--fresh-checkouts` turns this off.
+- Suggested install and build steps name the real command when the lock file or `package.json` tells it (`pnpm install --frozen-lockfile`, `npm run build`), once per folder.
+- `parity` says that environment variables were not tested without `--isolate-env`.
+- Windows: `cloneparity check -- npm test` works. `npm`, `npx`, `yarn`, `pnpm` and other `.cmd` or `.bat` programs could not be started unless the command was one quoted string, and the result was a misleading `baseline_failed`.
 - A command that could not be started is reported as such, with the reason, without further runs.
-
 - `check --fix` stages the confirmed files that belong in the repository and lists local ones in `.worktreeinclude`, then prints how to undo it and what is left. It never commits, deletes or stages secret-looking files.
-
 - `cloneparity -- COMMAND` is short for `check`; `cloneparity` alone suggests the project's test command; an unknown command says what to type; `--help` lists the main commands first.
-
 - `node_modules`, `.venv` and similar installed folders are reported whole instead of package by package, which saves many command runs.
-
 - `check` needs fewer command runs when several items are required and the error names none of them: on a sample with 40 candidates and three required files, the whole check takes 30 runs instead of 75.
-
 - A missing variable that the committed `.env.example` (or `.sample`, `.template`, `.dist`) lists now points to the withheld `.env` as a suspect. The `.env` itself is not read.
-
 - `check` first tries the local items that the failing output names, one error after the other, before the blind search. On a sample with 40 candidates, three files named in turn take 17 command runs instead of 75, and one takes 7 instead of 14. Causes are tested and confirmed as before; a misleading name costs up to a few extra runs.
-
 - When every checkout fails and the output names a withheld secret-looking file such as `.env`, `check` and `verify` now report it as a suspect with a fix, in all reports and MCP results. It is still never copied or tested, and the status and exit code are unchanged. Other withheld files are listed by name.
 
+### Experimental commands
+
+They may change in any release; `check` and `verify` do not need them.
+
 - Extended advisory Python harness review with new tautologies, identical operands, swallowed exceptions, broad exception checks, mock overrides and unreachable direct checks; exact committed-blob audit on protected gate refusals.
-
 - Opt-in resource-aware worker planning for affected batches, bounded by explicit memory/disk estimates and available capacity; no hard resource enforcement.
-
 - Opt-in bounded affected-command batches with one private seed, independent fresh checkouts, and wave-level source/policy revalidation. Never full acceptance.
-
 - Experimental coverage-plan: pinned baseline pytest contexts, bounded test prioritization for early feedback, and a reproducible controlled NetworkX benchmark. Full acceptance remains mandatory.
-
 - Opt-in authenticated local full-test receipt cache with explicit reuse, expiry and environment/policy/snapshot invalidation. Cached results are distinct from fresh passes; trust in external inputs and key is required.
-
 - Incremental Python syntax-fact reuse on graph misses, with fresh resolution, bounded storage and randomized differential tests.
 - Advisory protected Python harness AST comparison: removed tests/checks, skip markers and trivial assertions. Never overrides protected-path refusal.
-
 - Performance Guard collects platform-specific command CPU and memory counters, with an explicit optional resource gate. POSIX max RSS and Windows job peak committed bytes are not interchangeable.
-
 - MCP working-snapshot proof: reviewed command/snapshot contract, explicit execution, compact receipts and cooperative cancellation. Cleanup failure now invalidates an otherwise passing proof verdict.
-
 - Opt-in single-slot, content-addressed advisory dependency graph cache; exact parser and runtime identity, bounded size, atomic replacement and corruption fallback. No test verdict is reused.
-
 - Advisory TypeScript package/project-reference and Rust Cargo manifest graphs, including local and inherited path dependencies. No project execution; Rust inference requires Python 3.11+.
-
 - Advisory, bounded static Python import and literal .NET ProjectReference inference via CLI and read-only MCP. Reports affected paths/projects and uncertainty without running project code or claiming test coverage.
-
 - Research preview: external pinned impact policy, protected-path gate, unsigned evidence matching, bounded regression reduction and paired command performance comparison. No persistent cache can bypass acceptance.
-
 - Experimental Guardian Stop-hook preview and explicit new-file installation for Claude Code and Codex. The local adapter is testable without model calls; actual client integration is not yet validated.
 - Experimental `verify-patch`, `repair-missing` and `battle` workflows for scoped test evidence, without applying changes to the source.
 - Independent object-copy checkouts by default with transport fallback; bounded optional reuse checks and phase timing reports. Measured on a private Windows pilot; speedups vary by workload.
-
 - Experimental `prove` command tests an uncommitted working snapshot without committing or copying ignored untracked state; optional independent HEAD comparison, repeated runs, and SHA-256 evidence report. Rejects unsupported or unsafe snapshots rather than silently dropping changes.
-
 - Configure a reviewed test command once with `init`, preview it with `run --plan`, and get a concise acceptance verdict with `run` (or JSON with `--json`).
 - Preview or explicitly install idempotent project-local agent guidance; no global configuration or mandatory hooks changed.
 - Optional human-readable doctor and comparison summaries.
-
 - Experimental guided CLI workflows: read-only `doctor`, project detection, `compare` for two worktree inventories, `gate` for verify-then-diagnose, and `verify-fix` for repeated clean-checkout setup verification.
 - Portability preflight reports submodules, checkout-specific configuration, tool availability and potentially expensive local candidates without executing project commands.
 - Optional Tkinter GUI for read-only inspection and worktree comparison; no new runtime package dependencies.

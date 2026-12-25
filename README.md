@@ -35,6 +35,7 @@ Only files that your command was shown to need are added. Files that look like s
 | I want to | Command |
 | --- | --- |
 | Find what is missing | `cloneparity check -- pytest -q` |
+| Let it stage the missing files (it never commits) | `cloneparity check --fix -- pytest -q` |
 | Know quickly if a fresh clone passes | `cloneparity verify -- pytest -q` |
 | List what a fresh clone lacks, without running anything | `cloneparity list` |
 | Install dependencies in each clone first | `cloneparity check --setup "npm ci" --exclude node_modules -- npm test` |
@@ -42,8 +43,6 @@ Only files that your command was shown to need are added. Files that look like s
 | Save a report to share | `cloneparity check --html report.html -- pytest` |
 
 [All options and exit codes](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/CLI.md) · [Example report](https://damslemaso.github.io/CloneParity/demo-report.html)
-
-**Next version (this source tree, not yet on PyPI):** `cloneparity -- npm test` is enough, `check --fix` stages the missing files for you (it never commits), the result is easier to read, and large `node_modules` folders are no longer copied again for each run. [Changes](https://github.com/DamsLeMaso/CloneParity/blob/main/CHANGELOG.md).
 
 ## What it finds
 
@@ -71,14 +70,14 @@ claude mcp add cloneparity -- uvx cloneparity mcp
 codex mcp add cloneparity -- uvx cloneparity mcp
 ```
 
-The [MCP server](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/MCP.md) exposes three tools: verify, check and list. See the [Agent Skill](https://github.com/DamsLeMaso/CloneParity/tree/main/skills/cloneparity), [plugin installation and client configurations](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/MCP.md) and [AGENTS.md guidance](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/AGENTS.md) for Claude Code, Codex, OpenCode and Cursor. A real diagnostic has been demonstrated with Codex CLI; see the validation notes for the limits of other client testing.
+The [MCP server](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/MCP.md) lets the agent verify, check and list; its other tools are experimental. See the [Agent Skill](https://github.com/DamsLeMaso/CloneParity/tree/main/skills/cloneparity), [plugin installation and client configurations](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/MCP.md) and [AGENTS.md guidance](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/AGENTS.md) for Claude Code, Codex, OpenCode and Cursor. A real diagnostic has been demonstrated with Codex CLI; see the validation notes for the limits of other client testing.
 
 Registered in the [official MCP Registry](https://registry.modelcontextprotocol.io/) as `io.github.DamsLeMaso/cloneparity` and listed on [Glama](https://glama.ai/mcp/servers/DamsLeMaso/CloneParity).
 
 ## GitHub Action
 
 ```yaml
-- uses: DamsLeMaso/CloneParity@v1.2.0
+- uses: DamsLeMaso/CloneParity@v2.0.0
   with:
     mode: verify
     command: python -m pytest -q
@@ -110,7 +109,7 @@ External services and toolchains are not reproduced automatically, submodule con
 
 ## More
 
-**Experimental commands** (2.0 beta): saved project configuration, checking uncommitted changes, agent hooks, patch verification and affected-test planning. You do not need them to use `check` and `verify`. See [guided workflows](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/WORKFLOWS.md), [advanced workflows](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/ADVANCED.md), [assurance preview](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/ASSURANCE.md) and the [beta checklist](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/BETA-CHECKLIST.md).
+**Experimental commands** (they may change in any release): saved project configuration, checking uncommitted changes, agent hooks, patch verification and affected-test planning. You do not need them to use `check` and `verify`. See [guided workflows](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/WORKFLOWS.md), [advanced workflows](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/ADVANCED.md) and the [assurance preview](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/ASSURANCE.md).
 
 **Related tools:** [how CloneParity differs](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/DESIGN.md#related-tools) from worktree-copy tools, CI emulators, file-access tracers and input reducers.
 

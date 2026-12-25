@@ -7,6 +7,8 @@ source, commits, pushes or automatically launches another agent.
 
 ## Guardian: Claude Code and Codex
 
+Experimental: tested offline only, not yet in a live Claude Code or Codex session.
+
 Install this candidate into the same environment as the agent, confirm
 `cloneparity --version` and initialize an explicit test contract:
 

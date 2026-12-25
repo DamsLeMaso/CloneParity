@@ -79,7 +79,8 @@ runs:
           check|verify) ;;
           *) echo "::error title=CloneParity::mode must be check or verify, not '$CP_MODE'"; exit 1 ;;
         esac
-        opts=("$CP_MODE" --json "$out/cloneparity.json" --markdown "$out/cloneparity.md" --html "$out/cloneparity.html")
+        # --cwd .: the command runs at the root of the checkout, as documented above.
+        opts=("$CP_MODE" --cwd . --json "$out/cloneparity.json" --markdown "$out/cloneparity.md" --html "$out/cloneparity.html")
         if [ -n "$CP_SETUP" ]; then opts+=(--setup "$CP_SETUP"); fi
         # Word splitting of the extra options is intended; glob expansion is not.
         set -f
