@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cloneparity.gitutil import remove_tree  # noqa: E402
 from cloneparity.process import run_command  # noqa: E402
 from cloneparity.recommend import classify, fix_plan, recommend  # noqa: E402
-from cloneparity.reduce import ddmin  # noqa: E402
+from cloneparity.reduce import ddmin, minimize  # noqa: E402
 from cloneparity.secretscan import is_secret_name, redact, scan_bytes  # noqa: E402
 from cloneparity.secretscan import SecretGuard  # noqa: E402
 from cloneparity.workspace import Transfer, TransferLog, safe_rel  # noqa: E402
@@ -141,6 +142,32 @@ class DdminTests(unittest.TestCase):
         result = ddmin(list("abcdef"), lambda s: "b" in s or "e" in s)
         self.assertEqual(len(result), 1)
         self.assertIn(result[0], "be")
+
+    def test_minimize_needs_few_tests(self):
+        for wanted, limit in (({27}, 7), ({5, 19, 33}, 24), (set(range(40)), 90)):
+            seen = set()
+
+            def passes(subset):
+                seen.add(tuple(subset))
+                return wanted <= set(subset)
+
+            self.assertEqual(minimize(range(40), passes), sorted(wanted))
+            self.assertLess(len(seen), limit)
+
+    def test_minimize_is_minimal_for_any_outcome(self):
+        rng = random.Random(7)
+        for _ in range(1500):
+            n, table = rng.randint(1, 7), {}
+
+            def passes(subset):
+                if len(subset) in (0, n):
+                    return bool(subset)
+                return table.setdefault(frozenset(subset), rng.random() < 0.4)
+
+            result = minimize(range(n), passes)
+            self.assertTrue(passes(result))
+            for x in result:
+                self.assertFalse(passes([y for y in result if y != x]))
 
     def test_nested_and_or(self):
         # needs x AND (y OR z)

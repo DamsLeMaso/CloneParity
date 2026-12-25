@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Windows: `cloneparity check -- npm test` works. `npm`, `npx`, `yarn`, `pnpm` and other `.cmd` or `.bat` programs could not be started unless the command was one quoted string, and the result was a misleading `baseline_failed`.
+
+- Windows: a program given by a relative path (such as `.venv\Scripts\python`) is taken from the checkout, no longer from the original repository, which could report parity for a clone that lacks it. A bare name such as `python` is the first one on `PATH`, as in a shell, no longer the Python that runs CloneParity.
+
+- A command that could not be started is reported as such, with the reason, without further runs.
+
+- `check --fix` stages the confirmed files that belong in the repository and lists local ones in `.worktreeinclude`, then prints how to undo it and what is left. It never commits, deletes or stages secret-looking files.
+
+- `cloneparity -- COMMAND` is short for `check`; `cloneparity` alone suggests the project's test command; an unknown command says what to type; `--help` lists the main commands first.
+
+- `node_modules`, `.venv` and similar installed folders are reported whole instead of package by package, which saves many command runs.
+
+- `check` needs fewer command runs when several items are required and the error names none of them: on a sample with 40 candidates and three required files, the whole check takes 30 runs instead of 75.
+
+- A missing variable that the committed `.env.example` (or `.sample`, `.template`, `.dist`) lists now points to the withheld `.env` as a suspect. The `.env` itself is not read.
+
 - `check` first tries the local items that the failing output names, one error after the other, before the blind search. On a sample with 40 candidates, three files named in turn take 17 command runs instead of 75, and one takes 7 instead of 14. Causes are tested and confirmed as before; a misleading name costs up to a few extra runs.
 
 - When every checkout fails and the output names a withheld secret-looking file such as `.env`, `check` and `verify` now report it as a suspect with a fix, in all reports and MCP results. It is still never copied or tested, and the status and exit code are unchanged. Other withheld files are listed by name.

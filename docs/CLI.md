@@ -1,6 +1,7 @@
 # Command line
 
 ```
+cloneparity -- COMMAND [ARGS...]                  (short for check)
 cloneparity verify [options] -- COMMAND [ARGS...]
 cloneparity check  [options] -- COMMAND [ARGS...]
 cloneparity list   [options] [--json]
@@ -25,7 +26,18 @@ candidates, `--setup`, `--sibling`, `--timeout`, `--repeat`, `--layout`,
 `--keep-workdir`, reports, `--no-output` and `--quiet`. It rejects the
 search options (`--max-experiments`, `--verify-runs`, `--no-refine`,
 `--no-alternatives`, `--skip-baseline`, `--baseline-in-place`,
-`--write-worktreeinclude`) with exit code 4.
+`--write-worktreeinclude`, `--fix`) with exit code 4.
+
+`cloneparity` alone prints a short guide with the test command that the
+project seems to use. It runs nothing and exits with 4.
+
+`check --fix` acts only on a confirmed result. It stages (`git add`) the
+required files that belong in the repository and lists required local
+configuration in `.worktreeinclude`, then prints what it did, how to undo it
+and what is left to do. It never commits or deletes, and it leaves to you
+secret-looking files (even with `--allow-secret`), folders, files over 10 MB
+and files that already have different staged changes. The exit code stays that
+of the analysis: 1 until the changes are committed.
 
 The command comes after `--`. With several arguments it is run directly; with
 a single argument it is run by the shell, so `-- "npm ci && npm test"` works.
@@ -89,7 +101,8 @@ with 130.
 Top-level fields: `tool`, `version`, `status`, `exit_code`, `message`,
 `confirmed`, `minimality`, `repo` (absolute path), `fixes`, `absolute_paths`, `commit`, `command`, `setup`, `environment`, `causes`
 (each with `kind`, `path` and `recommendation`), `alternative`, `candidates`,
-`withheld`, `suspects` (withheld files that the failing output names: `path`,
-`state`, `experiment`, `recommendation`; a lead, never tested), `excluded`, `external_links`, `unreadable`, `warnings`,
+`withheld`, `suspects` (withheld files that the failing output names, or env files
+whose committed template lists a variable that the output reports missing: `path`,
+`state`, `experiment`, `variables`, `recommendation`; a lead, never tested), `excluded`, `external_links`, `unreadable`, `warnings`,
 `experiments` and `duration`. Paths are relative to the repository, with `/`
 separators. The home directory is written as `~`.

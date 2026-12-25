@@ -14,6 +14,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .engine import BASELINE_FAILED, BROKEN, INCONCLUSIVE, INTERRUPTED, PARITY, Result
+from .recommend import suspect_link
 from .secretscan import redact, secret_env_values
 
 TITLES = {
@@ -94,7 +95,7 @@ def to_text(result: Result, max_items: int = 12, output_lines: int = 8) -> str:
     if d["suspects"]:
         lines.append("suspected (withheld, not tested):")
         for s in d["suspects"][:max_items]:
-            lines.append(f"  {s['path']} (named in the output of experiment {s['experiment']})")
+            lines.append(f"  {s['path']}{suspect_link(s)} (from the output of experiment {s['experiment']})")
             lines.append(f"    {s['recommendation']}")
         if len(d["suspects"]) > max_items:
             lines.append(f"  ... {len(d['suspects']) - max_items} more")
@@ -181,7 +182,7 @@ def to_markdown(result: Result, include_output: bool = True) -> str:
     if d["suspects"]:
         lines += ["## Suspected files (withheld, not tested)", "", "| File | Named in experiment | Suggested fix |",
                   "|------|--------------------:|---------------|"]
-        lines += [f"| `{_md(s['path'])}` | {s['experiment']} | {_md(s['recommendation'])} |" for s in d["suspects"]]
+        lines += [f"| `{_md(s['path'])}`{suspect_link(s)} | {s['experiment']} | {_md(s['recommendation'])} |" for s in d["suspects"]]
         lines.append("")
     if d["warnings"]:
         lines += ["## Warnings", ""] + [f"- {w}" for w in d["warnings"]] + [""]
@@ -262,7 +263,7 @@ def to_html(result: Result, include_output: bool = True) -> str:
         out.append("<h2>Suspected files (withheld, not tested)</h2><table><tr><th>File</th>"
                    "<th>Named in experiment</th><th>Suggested fix</th></tr>")
         for s in d["suspects"]:
-            out.append(f"<tr><td><code>{e(s['path'])}</code></td><td>{s['experiment']}</td>"
+            out.append(f"<tr><td><code>{e(s['path'])}</code>{e(suspect_link(s))}</td><td>{s['experiment']}</td>"
                        f"<td>{e(s['recommendation'])}</td></tr>")
         out.append("</table>")
     if d["warnings"]:

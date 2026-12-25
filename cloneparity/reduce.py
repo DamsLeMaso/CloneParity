@@ -1,4 +1,4 @@
-"""Delta debugging (ddmin) adapted to find a minimal *passing* subset."""
+"""Find a minimal *passing* subset in few test runs."""
 
 from __future__ import annotations
 
@@ -44,3 +44,42 @@ def ddmin(items: Sequence[T], passes: Callable[[list[T]], bool]) -> list[T]:
                 break
             n = min(len(current), 2 * n)
     return current
+
+
+def minimize(items: Sequence[T], passes: Callable[[list[T]], bool]) -> list[T]:
+    """Same contract as `ddmin`, in fewer tests when several items are needed.
+
+    Finds the needed items one at a time: a binary search gives the shortest
+    prefix that passes together with the items already found, so the last item
+    of that prefix is needed. After the first one, the search starts near the
+    end, at the distance where the previous one was, because needed items often
+    follow each other. If items interact so that one found is not needed after
+    all, ddmin finishes the work.
+    """
+    items = list(items)
+
+    def test(indexes: list[int]) -> bool:
+        return passes([items[i] for i in sorted(indexes)])
+
+    found: list[int] = []
+    rest = list(range(len(items)))  # found + rest always passes
+    distance = 0
+    while rest and not (found and test(found)):
+        low, high = 0, len(rest)  # found + rest[:low] fails, found + rest[:high] passes
+        jump = distance
+        while high - low > 1:
+            middle = (low + high) // 2
+            if jump:
+                middle = max(middle, high - jump)
+                jump *= 2
+            if test(found + rest[:middle]):
+                high = middle
+            else:
+                low, jump = middle, 0
+        distance = len(rest) - high + 1
+        found.append(rest[high - 1])
+        rest = rest[:high - 1]
+    result = [items[i] for i in sorted(found)]
+    if len(result) > 1 and any(passes(result[:i] + result[i + 1:]) for i in range(len(result))):
+        return ddmin(result, passes)
+    return result

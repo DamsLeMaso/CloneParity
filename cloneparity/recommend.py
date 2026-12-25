@@ -24,6 +24,8 @@ DEPENDENCY_DIRS = {
     ".gradle": "./gradlew build",
     "target": "cargo build / mvn package",
 }
+# Filled only by an installer: which packages inside are needed is not the question.
+INSTALLED_DIRS = {"node_modules", "bower_components", ".venv", "venv", "Pods"}
 BUILD_DIRS = {"dist", "build", "out", "bin", "obj", "generated", "gen", ".next", ".nuxt", ".svelte-kit",
               "coverage", "cmake-build-debug", "cmake-build-release", ".angular", ".turbo"}
 CONFIG_EXT = (".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".properties", ".xml", ".env")
@@ -131,6 +133,15 @@ def suspect_advice(path: str, state: str) -> str:
     return (f"Agent worktrees: {ignore}list{shown} in `.worktreeinclude`, so it is copied from your tree. "
             "CI and fresh clones: provide the values as CI secrets or variables and commit a template without "
             "values. Do not commit the file itself.")
+
+
+def suspect_link(suspect: dict) -> str:
+    """How the output led to a suspect that it does not name itself."""
+    names = suspect.get("variables") or []
+    if not names:
+        return ""
+    return (" (sets " + ", ".join(f"`{n}`" for n in names[:3]) + (", ..." if len(names) > 3 else "")
+            + " according to its committed template)")
 
 
 def fix_plan(causes: list[dict], is_dir) -> dict:

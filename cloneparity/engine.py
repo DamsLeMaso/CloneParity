@@ -3,7 +3,7 @@
 CloneParity runs a command in disposable checkouts of HEAD and restores
 subsets of the local state that a fresh clone does not have: git-ignored
 files, untracked files, uncommitted modifications and deletions, and
-(optionally) environment variables. Delta debugging (ddmin) then isolates a
+(optionally) environment variables. Delta debugging then isolates a
 1-minimal set of local items that the command needs.
 
 Isolation guarantee: the original repository is only read. Every command runs
@@ -35,9 +35,9 @@ from .gitutil import (
     git_state, ignored_among, is_shallow, local_checkout_config, make_seed, remove_tree, repo_root, reusable_tree,
     reset_checkout, tracked_changes, untracked_paths, uses_lfs,
 )
-from .process import RunOutcome, _tail, run_command
-from .recommend import classify, fix_plan, recommend, suspect_advice
-from .reduce import _split, ddmin
+from .process import NOT_STARTED, RunOutcome, _tail, run_command
+from .recommend import INSTALLED_DIRS, classify, fix_plan, recommend, suspect_advice, suspect_link
+from .reduce import _split, minimize
 from .secretscan import SecretGuard, redact, secret_env_values
 from .workspace import Transfer, change_time_ns, TransferLog, _within, is_link, matches, safe_rel
 
@@ -841,13 +841,13 @@ class Analyzer:
         return [e for e in self.experiments if not e.passed and unit.key not in e.included][-MAX_NAMED_ROUNDS:]
 
     def _reduce(self, items: list[Candidate], run, *failures: Experiment) -> list[Candidate]:
-        """ddmin over ``items``, started from the few that failing output names.
+        """Reduce ``items``, started from the few that failing output names.
 
         A program usually stops at the first file it misses and names it:
         restore the named items, read the next error, and so on. The names only
-        choose what to try. If the named items pass together, ddmin reduces them
+        choose what to try. If the named items pass together, they are reduced
         as it would the whole list, with the same guarantee; if the trail ends
-        first, ddmin runs on the whole list."""
+        first, the whole list is reduced."""
         named: list[Candidate] = []
         text = "\n".join(self._full_output(e) for e in failures)
         for _ in range(MAX_NAMED_ROUNDS):
@@ -861,7 +861,7 @@ class Analyzer:
                 items = named
                 break
             text = self._full_output(trial)
-        return ddmin(items, lambda s: run(s).passed)
+        return minimize(items, lambda s: run(s).passed)
 
     def _refine(self, units: list[Candidate], want_pass: bool = True, base=()) -> list[Candidate]:
         """Replace each required directory by a 1-minimal subset of its entries.
@@ -880,6 +880,9 @@ class Analyzer:
             done.add(unit)
             if self._nested_checkout(unit) is not None:
                 continue  # a nested repository or worktree is one unit: its files are not the fix
+            if (want_pass and unit.is_path and unit.path.rsplit("/", 1)[-1] in INSTALLED_DIRS
+                    and classify(unit.kind, unit.path) == "install"):
+                continue  # the fix is to install, whichever packages are needed
             children = self._children(unit)
             if children is None:
                 continue
@@ -893,7 +896,7 @@ class Analyzer:
             if want_pass:
                 kept = self._reduce(children, run, *self._failed_without(unit))
             else:
-                kept = ddmin(children, lambda s: not run(s).passed)
+                kept = minimize(children, lambda s: not run(s).passed)
             rest = [c for c in children if c not in kept]
             if not want_pass and rest and not self.experiment(base + others + rest,
                                                               f"refine {unit.path}/: the other entries").passed:
@@ -1140,7 +1143,7 @@ class Analyzer:
         if not self.experiment([], "fresh checkout, no local state").passed:
             return False
         try:
-            culprits = ddmin(candidates, lambda s: not self.experiment(s, "reduce: what breaks it").passed)
+            culprits = minimize(candidates, lambda s: not self.experiment(s, "reduce: what breaks it").passed)
             if o.refine:
                 culprits = self._refine(culprits, want_pass=False)
             confirmed = True
@@ -1185,13 +1188,13 @@ class Analyzer:
                     break
             if passing is None:
                 return False
-            required = ddmin(passing, lambda s: self.experiment(s, "reduce: what is needed").passed)
+            required = minimize(passing, lambda s: self.experiment(s, "reduce: what is needed").passed)
             if o.refine:
                 required = self._directory_only(self._refine(required))
             base = required
             if self.experiment(required + left_out, "mixed: needed set + left-out items").passed:
                 base = passing  # the breakage involves other items of the passing set
-            breaking = ddmin(left_out, lambda s: not self.experiment(base + s, "reduce: what breaks it").passed)
+            breaking = minimize(left_out, lambda s: not self.experiment(base + s, "reduce: what breaks it").passed)
             if o.refine:
                 breaking = self._refine(breaking, want_pass=False, base=base)
             confirmed = True
@@ -1269,18 +1272,37 @@ class Analyzer:
         outputs = [(e.id, _plain_output(self._full_output(e), self.workroot)) for e in runs]
         for rel in sorted(self.tlog.withheld):
             seen = next((n for n, text in outputs if _names_path(text, rel)), None)
+            variables: list[str] = []
+            if seen is None:
+                names = self._template_variables(rel)
+                seen, variables = next(((n, v) for n, text in outputs if (v := _missing_variables(text, names))),
+                                       (None, []))
             if seen is None or not os.path.lexists(self.repo.joinpath(*rel.split("/"))):
                 continue
             state = ("tracked" if git(["ls-files", "-z", "--", ":(literal)" + rel], self.repo, check=False) else
                      "ignored" if git_returncode(["check-ignore", "-q", "--", rel], self.repo) == 0 else "untracked")
-            result.suspects.append({"path": rel, "state": state, "experiment": seen,
+            result.suspects.append({"path": rel, "state": state, "experiment": seen, "variables": variables,
                                     "recommendation": suspect_advice(rel, state)})
         if result.suspects:
-            shown = ", ".join(f"`{s['path']}`" for s in result.suspects[:3])
+            shown = ", ".join(f"`{s['path']}`" + suspect_link(s) for s in result.suspects[:3])
             more = len(result.suspects) - 3
-            result.message += (f" Probable cause (not tested): the failing output names {shown}"
-                               + (f" and {more} more" if more > 0 else "") + ", present in your working tree but "
+            result.message += (" Probable cause (not tested): the failing output points to "
+                               + shown + (f" and {more} more" if more > 0 else "") + ", present in your working tree but "
                                "withheld from the checkouts as secret-looking.")
+
+    def _template_variables(self, rel: str) -> list[str]:
+        """Variables that the committed template of an env file (`.env.example`
+        for `.env`) lists and the environment lacks. The env file is not read."""
+        folder, _, name = rel.rpartition("/")
+        if not re.match(r"\.env(\.|$)", name):
+            return []
+        found: set[str] = set()
+        for base in {name, ".env"}:
+            for suffix in (".example", ".sample", ".template", ".dist"):
+                path = f"{folder}/{base}{suffix}" if folder else base + suffix
+                text = git(["show", f"{self.commit}:{path}"], self.repo, check=False)
+                found.update(re.findall(r"^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=", text, re.M))
+        return sorted(v for v in found if v not in os.environ)
 
     def _full_output(self, e: Experiment) -> str:
         """The end of the logs of ``e`` (64 KiB each), well beyond the lines kept in reports."""
@@ -1373,6 +1395,8 @@ class Analyzer:
         full = self.experiment(candidates, "checkout + all local state") if candidates else None
         if full is None or not full.passed:
             result.status = BASELINE_FAILED
+            if full is not None and self._not_started(result, full):
+                return
             note = self._not_copied_note()
             if note:  # do not claim that no local state is missing: some of it was not copied
                 result.message = ("A fresh checkout fails, " + ("and so does a checkout with all the local state "
@@ -1388,6 +1412,20 @@ class Analyzer:
         result.message = ("A fresh checkout fails but passes with your local state: the command depends on "
                           f"something not committed (among {len(candidates)} local item(s)). "
                           "Run `cloneparity check` to find which.")
+
+    def _not_started(self, result: Result, run: Experiment) -> bool:
+        """With all the local state, the program itself was not found or could not run."""
+        if not run.error.startswith(NOT_STARTED):
+            return False
+        fresh = self.experiment([], "fresh checkout, no local state")
+        if not fresh.error.startswith(NOT_STARTED):
+            return False  # some local state, such as a deleted script, prevents it
+        result.message = (f"The command never ran: {run.error}. Check its name and that it is installed. "
+                          "Shell syntax and aliases need the whole command as one quoted string.")
+        note = self._not_copied_note()
+        if note:
+            result.message += f" Not tested: {note}"
+        return True
 
     def _analyze(self, result: Result, candidates: list[Candidate]) -> None:
         o = self.opts
@@ -1405,6 +1443,8 @@ class Analyzer:
             full = self.experiment(candidates, "baseline: checkout + all local state", watch_changes=True)
             if not full.passed:
                 result.status = BASELINE_FAILED
+                if self._not_started(result, full):
+                    return
                 if candidates and self._find_breaking(result, candidates):
                     return
                 if len(candidates) >= 2 and self._find_mixed(result, candidates):
@@ -1499,6 +1539,14 @@ def _names_path(text: str, rel: str) -> bool:
     return (re.search("\0" + name, text) is not None
             or any(re.search(r"no such file|enoent|not found|cannot find|can't open|does not exist", line, re.I)
                    and re.search(r"['\"`]" + name + r"['\"`]", line) for line in text.splitlines()))
+
+
+def _missing_variables(text: str, names: Sequence[str]) -> list[str]:
+    """Those of ``names`` that a line of ``text`` reports as missing."""
+    lines = [line for line in text.splitlines()
+             if re.search(r"KeyError|missing|required|undefined|unset|unbound|not (been )?(set|defined|found|provided)|"
+                          r"must be (set|defined|provided)", line, re.I)]
+    return [v for v in names if any(re.search(r"(?<!\w)" + re.escape(v) + r"(?!\w)", line) for line in lines)]
 
 
 def _mentions(text: str, c: Candidate) -> bool:

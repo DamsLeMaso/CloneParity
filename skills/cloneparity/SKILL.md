@@ -100,7 +100,8 @@ location even after copying.
 - Secret-looking files (`.env`, keys, tokens) are withheld from
   experiments (detection is heuristic); they are listed as withheld. A result that needs one stays
   `baseline_failed` unless the user allows it (`--allow-secret GLOB`).
-  `suspects` lists the withheld files that the failing output names: a lead,
+  `suspects` lists the withheld files that the failing output names, and
+  env files whose committed template lists a variable it reports missing: a lead,
   not a tested cause. Follow its recommendation; never commit the file.
 - Each experiment runs the command once: a check costs several runs. Use
   `verify` for routine gates and `check` when something is broken.
