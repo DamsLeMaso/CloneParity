@@ -429,6 +429,9 @@ def _summary(data):
         for cause in report.get("causes", [])[:10]:
             lines.append("  " + str(cause.get("kind", "")) + " " + str(cause.get("path", "")) +
                          " (suggested fix: " + str(cause.get("fix", "?")) + ")")
+        for suspect in report.get("suspects", [])[:10]:
+            lines.append("  suspected, not tested: " + str(suspect.get("path", "")) + ". " +
+                         str(suspect.get("recommendation", "")))
         if report.get("causes"):
             lines.append("Cause verification: " + ("confirmed" if report.get("confirmed") else "not confirmed"))
         if report.get("warnings"):

@@ -120,6 +120,19 @@ def _arg(path: str) -> str:
     return "'" + path.replace("'", "'\\''") + "'"
 
 
+def suspect_advice(path: str, state: str) -> str:
+    """What to do about a withheld secret file that a fresh checkout probably
+    lacks. ``state``: "ignored", "untracked" or "tracked" in the original tree."""
+    if state == "tracked":
+        return ("The checkout had the committed version, not your local one. Move the secret out of the tracked file "
+                "before committing anything.")
+    shown = "" if "\n" in path or "\r" in path else f" `{_pattern(path, False)}`"
+    ignore = "" if state == "ignored" else "add it to `.gitignore` first (it is not ignored), then "
+    return (f"Agent worktrees: {ignore}list{shown} in `.worktreeinclude`, so it is copied from your tree. "
+            "CI and fresh clones: provide the values as CI secrets or variables and commit a template without "
+            "values. Do not commit the file itself.")
+
+
 def fix_plan(causes: list[dict], is_dir) -> dict:
     """Concrete, copy-pasteable fixes for a list of required items.
 

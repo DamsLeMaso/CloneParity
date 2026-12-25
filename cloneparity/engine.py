@@ -35,8 +35,8 @@ from .gitutil import (
     git_state, ignored_among, is_shallow, local_checkout_config, make_seed, remove_tree, repo_root, reusable_tree,
     reset_checkout, tracked_changes, untracked_paths, uses_lfs,
 )
-from .process import RunOutcome, run_command
-from .recommend import classify, fix_plan, recommend
+from .process import RunOutcome, _tail, run_command
+from .recommend import classify, fix_plan, recommend, suspect_advice
 from .reduce import _split, ddmin
 from .secretscan import SecretGuard, redact, secret_env_values
 from .workspace import Transfer, change_time_ns, TransferLog, _within, is_link, matches, safe_rel
@@ -188,6 +188,7 @@ class Result:
     absolute_paths: list[str] = field(default_factory=list)
     fixes: dict = field(default_factory=dict)
     withheld: dict = field(default_factory=dict)
+    suspects: list[dict] = field(default_factory=list)  # withheld files the failing output names (never tested)
     external_links: list[str] = field(default_factory=list)
     unreadable: dict = field(default_factory=dict)
     excluded: list[str] = field(default_factory=list)
@@ -1044,6 +1045,7 @@ class Analyzer:
         try:
             self._prepare(result)
             self._analyze(result, found.candidates)
+            self._name_suspects(result)
         except BudgetExceeded:
             result.status = INCONCLUSIVE
             result.message = (f"Experiment budget ({o.max_experiments}) exhausted before a conclusion. "
@@ -1053,6 +1055,7 @@ class Analyzer:
                 result.causes = [self._cause(c) for c in best]
                 result.message += (f" The smallest passing set found so far ({len(best)} item(s)) is listed as "
                                    "a partial result: it is sufficient but neither minimal nor verified.")
+            self._name_suspects(result)
         except KeyboardInterrupt:
             result.status = INTERRUPTED
             result.message = "Interrupted; the report covers the experiments finished so far."
@@ -1220,10 +1223,43 @@ class Analyzer:
         }[fix]
         return {"kind": c.kind, "path": c.path, "effect": "breaks", "fix": fix, "recommendation": rec}
 
+    def _name_suspects(self, result: Result) -> None:
+        """Withheld files that the output of a failing checkout names. They were
+        never copied, so this is a lead, not a tested cause: the status stays.
+        Called while the work directory still holds the complete logs."""
+        if result.causes or result.status not in (BASELINE_FAILED, INCONCLUSIVE) or not self.tlog.withheld:
+            return
+        runs = [e for e in self.experiments if e.location != "original working tree"]
+        if not runs or any(e.passed for e in runs):
+            return  # a checkout passed without them, so they are not what is missing
+        outputs = [(e.id, _plain_output(self._full_output(e), self.workroot)) for e in runs]
+        for rel in sorted(self.tlog.withheld):
+            seen = next((n for n, text in outputs if _names_path(text, rel)), None)
+            if seen is None or not os.path.lexists(self.repo.joinpath(*rel.split("/"))):
+                continue
+            state = ("tracked" if git(["ls-files", "-z", "--", ":(literal)" + rel], self.repo, check=False) else
+                     "ignored" if git_returncode(["check-ignore", "-q", "--", rel], self.repo) == 0 else "untracked")
+            result.suspects.append({"path": rel, "state": state, "experiment": seen,
+                                    "recommendation": suspect_advice(rel, state)})
+        if result.suspects:
+            shown = ", ".join(f"`{s['path']}`" for s in result.suspects[:3])
+            more = len(result.suspects) - 3
+            result.message += (f" Probable cause (not tested): the failing output names {shown}"
+                               + (f" and {more} more" if more > 0 else "") + ", present in your working tree but "
+                               "withheld from the checkouts as secret-looking.")
+
+    def _full_output(self, e: Experiment) -> str:
+        """The end of the logs of ``e`` (64 KiB each), well beyond the lines kept in reports."""
+        logs = sorted(self.workroot.joinpath("logs").glob(f"{e.id:03d}-*.log")) if self.workroot else []
+        return "\n".join(_tail(log, 1_000_000) for log in logs) or e.output_tail
+
     def _not_copied_note(self) -> str:
         parts = []
         if self.tlog.withheld:
-            parts.append(f"{len(self.tlog.withheld)} secret-looking path(s) withheld (--allow-secret GLOB)")
+            names = sorted(self.tlog.withheld, key=lambda rel: (rel.count("/"), rel))
+            shown = ", ".join(f"`{n}`" for n in names[:3]) + (", ..." if len(names) > 3 else "")
+            parts.append(f"{len(names)} secret-looking path(s) withheld: {shown} (--allow-secret GLOB copies matching "
+                         "files into the temporary checkouts)")
         if self.tlog.external_links:
             parts.append(f"{len(self.tlog.external_links)} link(s) pointing outside the repository not copied")
         if self.tlog.unreadable:
@@ -1303,6 +1339,12 @@ class Analyzer:
         full = self.experiment(candidates, "checkout + all local state") if candidates else None
         if full is None or not full.passed:
             result.status = BASELINE_FAILED
+            note = self._not_copied_note()
+            if note:  # do not claim that no local state is missing: some of it was not copied
+                result.message = ("A fresh checkout fails, " + ("and so does a checkout with all the local state "
+                                  "CloneParity can copy." if full is not None else
+                                  "and there is no local state CloneParity can copy.") + f" Not tested: {note}")
+                return
             result.message = ("A fresh checkout fails, and so does a checkout with all local state: the command "
                               "fails for another reason (see its output)." if full is not None else
                               "A fresh checkout fails, and there is no local state it lacks: the command fails "
@@ -1400,6 +1442,29 @@ class Analyzer:
         elif result.alternative:
             result.message += (" The remaining candidates also make it pass without this set: the dependency can be "
                                "satisfied in more than one way (OR), so fixing only these items may not be the whole story.")
+
+
+def _plain_output(text: str, workroot: Path | None) -> str:
+    """Output without colours, with `/` separators and each checkout path
+    replaced by a NUL, so what follows it is relative to the repository."""
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]|\x00", "", text)
+    text = re.sub(r"\\+", "/", text)
+    if workroot is not None:
+        text = re.sub(r"[^\s'\"]*/" + re.escape(workroot.name) + r"/[^/\s]+/", "\0", text)
+    return re.sub(r"(?<![\w./-])\./", "", text)
+
+
+def _names_path(text: str, rel: str) -> bool:
+    """Does ``text`` name exactly ``rel``: not `.env.example` or `other/.env` for `.env`?
+
+    A name that is also a word (`credentials`) counts only as a path in the
+    checkout, or quoted on a line about a missing file."""
+    name = re.escape(rel) + r"(?![\w-]|\.\w)"
+    if not rel.isalpha():
+        return re.search(r"(?<![\w./-])" + name, text) is not None
+    return (re.search("\0" + name, text) is not None
+            or any(re.search(r"no such file|enoent|not found|cannot find|can't open|does not exist", line, re.I)
+                   and re.search(r"['\"`]" + name + r"['\"`]", line) for line in text.splitlines()))
 
 
 def _empty_tree(path: Path) -> bool:

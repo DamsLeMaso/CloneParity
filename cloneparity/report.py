@@ -91,6 +91,13 @@ def to_text(result: Result, max_items: int = 12, output_lines: int = 8) -> str:
             lines.append(f"  {c['kind']} {c['path']} [fix: {c.get('fix', '?')}{extra}]")
         if len(group) > max_items:
             lines.append(f"  ... {len(group) - max_items} more")
+    if d["suspects"]:
+        lines.append("suspected (withheld, not tested):")
+        for s in d["suspects"][:max_items]:
+            lines.append(f"  {s['path']} (named in the output of experiment {s['experiment']})")
+            lines.append(f"    {s['recommendation']}")
+        if len(d["suspects"]) > max_items:
+            lines.append(f"  ... {len(d['suspects']) - max_items} more")
     fixes = d.get("fixes") or {}
     if fixes:
         lines.append("suggested fixes (hints, not verified):")
@@ -171,6 +178,11 @@ def to_markdown(result: Result, include_output: bool = True) -> str:
             if fixes.get("env"):
                 lines += ["Environment variables to document or set: " + ", ".join(f"`{n}`" for n in fixes["env"]), ""]
         lines += ["", "Suggested fixes are hints based on the item's kind and name, not verified diagnoses.", ""]
+    if d["suspects"]:
+        lines += ["## Suspected files (withheld, not tested)", "", "| File | Named in experiment | Suggested fix |",
+                  "|------|--------------------:|---------------|"]
+        lines += [f"| `{_md(s['path'])}` | {s['experiment']} | {_md(s['recommendation'])} |" for s in d["suspects"]]
+        lines.append("")
     if d["warnings"]:
         lines += ["## Warnings", ""] + [f"- {w}" for w in d["warnings"]] + [""]
     kinds: dict[str, int] = {}
@@ -246,6 +258,13 @@ def to_html(result: Result, include_output: bool = True) -> str:
             if fixes.get(key):
                 out.append(f"<p><b>{e(label)}</b></p><pre>" + e("\n".join(fixes[key])) + "</pre>")
         out.append("<p><i>Suggested fixes are hints based on the item's kind and name, not verified diagnoses.</i></p>")
+    if d["suspects"]:
+        out.append("<h2>Suspected files (withheld, not tested)</h2><table><tr><th>File</th>"
+                   "<th>Named in experiment</th><th>Suggested fix</th></tr>")
+        for s in d["suspects"]:
+            out.append(f"<tr><td><code>{e(s['path'])}</code></td><td>{s['experiment']}</td>"
+                       f"<td>{e(s['recommendation'])}</td></tr>")
+        out.append("</table>")
     if d["warnings"]:
         out.append("<h2>Warnings</h2><ul>" + "".join(f"<li>{e(w)}</li>" for w in d["warnings"]) + "</ul>")
     out.append("<h2>Not copied</h2><ul>")
