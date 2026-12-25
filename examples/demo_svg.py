@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "examples"))
 
+from cloneparity.fix import shell_text  # noqa: E402
 from cloneparity.gitutil import remove_tree  # noqa: E402
 from demo import make_repo  # noqa: E402
 
@@ -32,14 +33,14 @@ def run() -> list[str]:
     try:
         repo = tmp / "demo-project"
         make_repo(repo)
-        env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONUTF8": "1"}
+        env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONUTF8": "1",
+               "CLONEPARITY_SCREEN": "1", "NO_COLOR": "1"}
         out = subprocess.run([sys.executable, "-m", *COMMAND[:3], sys.executable, *COMMAND[4:]],
                              cwd=repo, env=env, capture_output=True, text=True, encoding="utf-8")
         if out.returncode != 1:
             raise SystemExit(f"unexpected exit code {out.returncode}:\n{out.stdout}{out.stderr}")
-        log = out.stderr.replace(str(repo), "~/demo-project").replace(sys.executable, "python")
-        report = out.stdout.replace(sys.executable, "python").strip("\n")
-        return ["$ " + " ".join(COMMAND), *log.rstrip("\n").splitlines(), "", *report.splitlines()]
+        report = out.stdout.replace(shell_text(sys.executable), "python").strip("\n")
+        return ["$ " + " ".join(COMMAND), "", *report.splitlines()]
     finally:
         remove_tree(tmp)
 
@@ -47,14 +48,14 @@ def run() -> list[str]:
 def colour(line: str) -> str:
     if line.startswith("$ "):
         return "#8bd5ca"
-    if line.startswith(("BROKEN", "BASELINE_FAILED")):
-        return "#f5a97f"
-    if line.startswith("[") and " PASS " in line:
-        return "#a6da95"
-    if line.startswith("[") and " FAIL " in line:
+    if line.startswith("✗"):
         return "#ed8796"
-    if line.startswith(("required:", "breaking:", "suggested fixes", "output of")):
-        return "#a6adc8"
+    if line.startswith("  Proven") or "--fix" in line:
+        return "#a6da95"
+    if "commit it" in line:
+        return "#eed49f"
+    if line.startswith(("  The error", "  How to fix")):
+        return "#8aadf4"
     return "#e6e6e6"
 
 

@@ -2,52 +2,48 @@
 
 <!-- mcp-name: io.github.DamsLeMaso/cloneparity -->
 
-[![PyPI](https://img.shields.io/pypi/v/cloneparity)](https://pypi.org/project/cloneparity/) [![Python](https://img.shields.io/pypi/pyversions/cloneparity)](https://pypi.org/project/cloneparity/) [![CI](https://github.com/DamsLeMaso/CloneParity/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/DamsLeMaso/CloneParity/actions/workflows/ci.yml) [![HOL Plugin Scanner](https://github.com/DamsLeMaso/CloneParity/actions/workflows/hol-plugin-scanner.yml/badge.svg?branch=main&event=push)](https://github.com/DamsLeMaso/CloneParity/actions/workflows/hol-plugin-scanner.yml) [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/damslemaso/cloneparity) [![Glama MCP server score](https://glama.ai/mcp/servers/DamsLeMaso/CloneParity/badges/score.svg)](https://glama.ai/mcp/servers/DamsLeMaso/CloneParity)
+[![PyPI](https://img.shields.io/pypi/v/cloneparity)](https://pypi.org/project/cloneparity/) [![Python](https://img.shields.io/pypi/pyversions/cloneparity)](https://pypi.org/project/cloneparity/) [![CI](https://github.com/DamsLeMaso/CloneParity/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/DamsLeMaso/CloneParity/actions/workflows/ci.yml)
 
-**Tests pass locally but fail in CI, a fresh clone, or an AI coding agent's Git worktree?**
+**Your tests pass. Then a teammate clones the repository, CI runs, or Claude Code opens a new worktree, and they fail.**
 
-CloneParity finds the local files, directories and environment variables a command needs. It reruns the command in clean checkouts, isolates a small set of causes and verifies them experimentally. It can also find stale local state that breaks an otherwise passing command.
-
-[Documentation](https://damslemaso.github.io/CloneParity/) · [MCP setup](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/MCP.md) · [Real-world validation](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/VALIDATION.md) · [Example report](https://damslemaso.github.io/CloneParity/demo-report.html) · [Releases](https://github.com/DamsLeMaso/CloneParity/releases)
-
-## Try it
-
-In your Git repository, with your own test or build command ([uv](https://docs.astral.sh/uv/), Python 3.10+ and Git required):
+Something they need exists only on your computer: a file Git ignores, one you never added, a variable in your shell. CloneParity finds exactly what, and proves it by running your command with and without it.
 
 ```bash
 uvx cloneparity check -- npm test
 ```
 
-It tells you which files or variables a fresh clone is missing, proves it by running the command with and without them, and suggests how to fix it. Your files are not modified. The command runs several times: use one you trust.
+Use your own test or build command. You need Git, Python 3.10+ and [uv](https://docs.astral.sh/uv/) (or `pipx install cloneparity`). Works on Windows, Linux and macOS, with no other dependency.
 
-To install it: `pipx install cloneparity` or `pip install cloneparity`. No third-party runtime dependencies; Windows, Linux and macOS.
+![CloneParity finds the two files that a fresh clone lacks, shows the error and how to fix it](https://raw.githubusercontent.com/DamsLeMaso/CloneParity/main/docs/demo.svg)
 
-![Real demo: CloneParity isolates two required files and reports suggested fixes](https://raw.githubusercontent.com/DamsLeMaso/CloneParity/main/docs/demo.svg)
+*A real run of [the demo project](https://github.com/DamsLeMaso/CloneParity/blob/main/examples/demo.py). It has six local files: CloneParity names the two that matter and never copies its `.env`.*
 
-A real run from [the demo project](https://github.com/DamsLeMaso/CloneParity/blob/main/examples/demo.py). It tested and left out unrelated files, and withheld a secret-looking .env file.
+Everything runs in temporary clones, so your folder is left alone. Your command runs several times: use one you trust.
+
+## What should I put in `.worktreeinclude`?
+
+Claude Code and other coding agents work in new Git worktrees, which lack your ignored files. `.worktreeinclude` lists the ones to copy, but nothing tells you which. Let CloneParity find them and write the list:
+
+```bash
+uvx cloneparity check --write-worktreeinclude -- npm test
+```
+
+Only files that your command was shown to need are added. Files that look like secrets are never added; CloneParity names the one your tests seem to ask for, and you decide.
 
 ## Commands
 
-| Command | Purpose |
+| I want to | Command |
 | --- | --- |
-| `cloneparity check -- pytest -q` | Find and confirm what is missing. |
-| `cloneparity verify -- pytest -q` | Quick yes or no: does a fresh clone pass? (one or two runs) |
-| `cloneparity list` | List what a fresh clone lacks, without running anything. |
+| Find what is missing | `cloneparity check -- pytest -q` |
+| Know quickly if a fresh clone passes | `cloneparity verify -- pytest -q` |
+| List what a fresh clone lacks, without running anything | `cloneparity list` |
+| Install dependencies in each clone first | `cloneparity check --setup "npm ci" --exclude node_modules -- npm test` |
+| Test environment variables too | `cloneparity check --isolate-env -- make test` |
+| Save a report to share | `cloneparity check --html report.html -- pytest` |
 
-Useful options:
+[All options and exit codes](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/CLI.md) · [Example report](https://damslemaso.github.io/CloneParity/demo-report.html)
 
-```bash
-cloneparity check --setup "npm ci" --exclude node_modules -- npm test   # install in each checkout
-cloneparity check --isolate-env -- make test                            # look for environment variables too
-cloneparity check --html report.html -- pytest                          # also --markdown and --json
-```
-
-[All options and exit codes](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/CLI.md).
-
-**In the 2.0 beta (this source tree, not yet on PyPI):**
-
-- `cloneparity -- npm test` is short for `check`, and `cloneparity` alone suggests a command for your project.
-- `cloneparity check --fix -- npm test` also stages the missing files that belong in the repository and lists local ones in `.worktreeinclude`. It never commits, deletes or stages a secret-looking file, and prints how to undo.
+**Next version (this source tree, not yet on PyPI):** `cloneparity -- npm test` is enough, `check --fix` stages the missing files for you (it never commits), the result is easier to read, and large `node_modules` folders are no longer copied again for each run. [Changes](https://github.com/DamsLeMaso/CloneParity/blob/main/CHANGELOG.md).
 
 ## What it finds
 
@@ -90,14 +86,9 @@ Registered in the [official MCP Registry](https://registry.modelcontextprotocol.
 
 See [Action inputs, outputs and CI examples](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/GITHUB_ACTION.md).
 
-## Evidence
+## Does it really work?
 
-- Eight replayed public bug cases, plus two manual public reproductions. Four additional scripted cases have not been executed.
-- Ten synthetic benchmark scenarios across Python, Node.js, Rust, .NET and Java passed in the documented Windows run. Missing toolchains are skipped in other runs.
-- The published v1.2.0 passed all nine CI jobs across Windows, Linux and macOS.
-- The HOL 3.62.0 source scan scored [100/100 with zero findings](https://github.com/DamsLeMaso/CloneParity/actions/runs/49309214885) on commit `05dffd8` (2026-12-14); this is a static scanner result, not a security certification.
-
-See [the full validation record](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/VALIDATION.md) for exact commits, timing, reproducible cases and limitations. [Release CI](https://github.com/DamsLeMaso/CloneParity/actions/runs/49240940020).
+It was replayed on eight public bugs from real projects, and on ten test scenarios in Python, Node.js, Rust, .NET and Java. Every release runs its tests on Windows, Linux and macOS. The [validation record](https://github.com/DamsLeMaso/CloneParity/blob/main/docs/VALIDATION.md) gives the exact commits, timings, how to reproduce them, and what was not tested.
 
 ## How it works
 
@@ -141,3 +132,5 @@ python benchmarks/run.py --markdown bench.md
 ## License
 
 [MIT](https://github.com/DamsLeMaso/CloneParity/blob/main/LICENSE). PyPI download counts include automated installs and are not unique users: [download statistics](https://pepy.tech/projects/cloneparity).
+
+[![HOL Plugin Scanner](https://github.com/DamsLeMaso/CloneParity/actions/workflows/hol-plugin-scanner.yml/badge.svg?branch=main&event=push)](https://github.com/DamsLeMaso/CloneParity/actions/workflows/hol-plugin-scanner.yml) [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/damslemaso/cloneparity) [![Glama MCP server score](https://glama.ai/mcp/servers/DamsLeMaso/CloneParity/badges/score.svg)](https://glama.ai/mcp/servers/DamsLeMaso/CloneParity)

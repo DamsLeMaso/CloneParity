@@ -12,9 +12,11 @@ Rules enforced here:
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -220,6 +222,143 @@ class Transfer:
             shutil.copy2(src, dest, follow_symlinks=False)
         except OSError as exc:
             log.unreadable[rel] = exc.strerror or str(exc)
+
+
+def _digest(path: str) -> bytes:
+    digest = hashlib.blake2b(digest_size=20)
+    with open(path, "rb", buffering=0) as stream:
+        while block := stream.read(1 << 20):
+            digest.update(block)
+    return digest.digest()
+
+
+def snapshot(root: Path) -> dict[str, tuple]:
+    """What tells whether ``root`` (key "") or an entry under it changed: type,
+    mode, attributes, link target and, for a file, its links, date and content.
+
+    The content is read: dates and sizes miss a write through a hard link or a
+    memory map on Windows. Raises OSError for what cannot be read."""
+    def common(st) -> tuple:
+        return st.st_mode, getattr(st, "st_file_attributes", 0) & 0x7  # read-only, hidden, system
+
+    found: dict[str, tuple] = {"": ("folder", *common(os.lstat(root)))}
+    files: list[tuple[str, str]] = []
+    stack = [(str(root), "")]
+    while stack:
+        folder, prefix = stack.pop()
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                rel = prefix + entry.name
+                st = entry.stat(follow_symlinks=False)
+                if entry.is_symlink():
+                    found[rel] = ("link", os.readlink(entry.path))
+                elif getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
+                    found[rel] = ("reparse point", st.st_mode, st.st_size, st.st_mtime_ns)
+                elif stat.S_ISDIR(st.st_mode):
+                    found[rel] = ("folder", *common(st))
+                    stack.append((entry.path, rel + "/"))
+                elif stat.S_ISREG(st.st_mode):
+                    files.append((rel, entry.path))
+                else:
+                    found[rel] = ("special", st.st_mode)
+
+    def read(item: tuple[str, str]) -> tuple:
+        st = os.lstat(item[1])
+        return "file", *common(st), st.st_size, st.st_nlink, st.st_mtime_ns, _digest(item[1])
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+        for (rel, _), state in zip(files, pool.map(read, files, chunksize=64)):
+            found[rel] = state
+    return found
+
+
+class Parking:
+    """Keeps large copied folders (`node_modules`) between experiments.
+
+    Copying thousands of files again for each experiment can take far longer
+    than the command. A folder copied whole is moved out of the checkout after
+    the command, compared entry by entry with its state right after the copy,
+    and repaired from the original: what the command added is removed, what it
+    changed or removed is copied again. Any doubt discards the folder."""
+
+    MIN_ENTRIES = 50
+
+    def __init__(self, folder: Path, transfer: Transfer):
+        self.folder, self.transfer = folder, transfer
+        self._parked: dict[str, tuple[Path, dict]] = {}
+        self._placed: dict[str, dict] = {}
+        self._count = 0
+
+    def copy(self, rel: str, root: Path, log: TransferLog, skip=frozenset()) -> None:
+        """Same result as Transfer.copy."""
+        parked, state = self._parked.pop(rel, (None, None))
+        dest = self.transfer._dest(root, rel, TransferLog())
+        new = dest is not None and not os.path.lexists(dest)
+        if parked is not None:
+            if new:
+                try:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    os.rename(parked, dest)
+                    self._placed[rel] = state
+                    return
+                except OSError:
+                    pass
+            remove_tree(parked)
+        self.transfer.copy(rel, root, log, skip)
+        if new and not is_link(dest) and dest.is_dir():
+            try:
+                state = snapshot(dest)
+            except OSError:
+                return
+            if len(state) >= self.MIN_ENTRIES:
+                self._placed[rel] = state
+
+    def take_back(self, root: Path, skip=frozenset()) -> None:
+        """Move the folders placed in ``root`` out of it, each in its original state."""
+        placed, self._placed = self._placed, {}
+        for rel, state in placed.items():
+            dest = self.transfer._dest(root, rel, TransferLog())
+            if dest is None or is_link(dest) or not dest.is_dir():
+                continue
+            self._count += 1
+            parked = self.folder / f"p{self._count:03d}"
+            try:
+                self.folder.mkdir(exist_ok=True)
+                os.rename(dest, parked)
+            except OSError:  # a file still in use: the checkout is cleaned as usual
+                continue
+            try:
+                repaired = self._repair(rel, parked, state, skip)
+            except OSError:
+                repaired = None
+            if repaired is None:
+                remove_tree(parked)
+            else:
+                self._parked[rel] = (parked, repaired)
+
+    def forget(self) -> None:
+        self._placed = {}
+
+    def _repair(self, rel: str, parked: Path, state: dict, skip) -> dict | None:
+        now = snapshot(parked)
+        if now == state:
+            return state
+        if now[""] != state[""]:
+            return None
+        done: list[str] = []
+        log = TransferLog()
+        for path in sorted({p for p in (*now, *state) if now.get(p) != state.get(p)}):
+            if any(path.startswith(top + "/") for top in done):
+                continue  # handled with its folder
+            target = parked.joinpath(*path.split("/"))
+            if os.name == "nt" and now.get(path, ("",))[0] == "file":
+                os.chmod(target, stat.S_IWRITE | stat.S_IREAD)  # Windows keeps read-only files
+            if os.path.lexists(target) and not remove_tree(target):
+                return None
+            if path in state:
+                name = f"{rel}/{path}"
+                self.transfer._copy_entry(self.transfer.repo.joinpath(*name.split("/")), target, name, log, skip)
+            done.append(path)
+        return state if snapshot(parked) == state else None
 
 
 def _is_gitdir_pointer(path: Path) -> bool:

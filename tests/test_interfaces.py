@@ -292,7 +292,6 @@ class PackagingTests(unittest.TestCase):
         market = json.loads((root / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
         self.assertEqual([e["name"] for e in market["plugins"]], [plugin["name"]])
         mcp = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))
-        expected_args = (["--from", "cloneparity==" + __version__, "cloneparity", "mcp"]
-                         if expected_semver != __version__ else ["cloneparity", "mcp"])
-        self.assertEqual(mcp["mcpServers"]["cloneparity"]["args"], expected_args)
+        # Never pinned: the plugin is installed from `main`, whose version may not be on PyPI yet.
+        self.assertEqual(mcp["mcpServers"]["cloneparity"]["args"], ["cloneparity", "mcp"])
         self.assertIn(f'version = "{__version__}"', (root / "uv.lock").read_text(encoding="utf-8"))

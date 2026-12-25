@@ -62,6 +62,14 @@ by content, and the cache also covers the toolchain on `PATH`.
   linked worktree), that copy is rebuilt. Tools that cache by absolute path
   outside the repository see the same path in successive experiments; use
   `--fresh-checkouts` if that matters.
+- **Folders kept between runs.** A folder of 50 entries or more that is copied
+  whole (`node_modules`) is moved out of the checkout after each run instead of
+  being deleted. The type, mode, date, link target and content of every entry are
+  compared with those recorded right after the copy: additions are removed,
+  and changed or missing entries are copied again from the original. If the
+  result is not the recorded state, the folder is discarded. Extended metadata
+  (access rules, named streams) is not compared; `--fresh-checkouts` copies
+  everything each time.
 - **Links.** Only relative symlinks that stay inside the repository are
   recreated. Absolute symlinks and Windows junctions are reported, not
   copied; `--allow-external-links` recreates symlinks, never junctions.

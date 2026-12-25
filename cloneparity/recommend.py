@@ -14,6 +14,9 @@ diagnoses: CloneParity proves *that* a fresh clone needs the item, not *why*.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 DEPENDENCY_DIRS = {
     "node_modules": "npm ci (or pnpm install / yarn install)",
     "bower_components": "bower install",
@@ -24,6 +27,14 @@ DEPENDENCY_DIRS = {
     ".gradle": "./gradlew build",
     "target": "cargo build / mvn package",
 }
+INSTALLERS = {  # by lock file
+    "node_modules": {"package-lock.json": "npm ci", "pnpm-lock.yaml": "pnpm install --frozen-lockfile",
+                     "yarn.lock": "yarn install", "bun.lock": "bun install --frozen-lockfile",
+                     "bun.lockb": "bun install --frozen-lockfile"},
+    ".venv": {"uv.lock": "uv sync", "poetry.lock": "poetry install"},
+}
+BUILD = "npm run build"
+RUNNABLE = {BUILD, *(step for steps in INSTALLERS.values() for step in steps.values())}  # as they are, in `--setup`
 # Filled only by an installer: which packages inside are needed is not the question.
 INSTALLED_DIRS = {"node_modules", "bower_components", ".venv", "venv", "Pods"}
 BUILD_DIRS = {"dist", "build", "out", "bin", "obj", "generated", "gen", ".next", ".nuxt", ".svelte-kit",
@@ -144,7 +155,37 @@ def suspect_link(suspect: dict) -> str:
             + " according to its committed template)")
 
 
-def fix_plan(causes: list[dict], is_dir) -> dict:
+def _in_folder(step: str, folder: str, cwd: str) -> str:
+    """Setup steps run in ``cwd``: say so when this one belongs elsewhere."""
+    return step if folder == cwd else f"{step}   # in {_arg(folder) if folder else 'the repository root'}"
+
+
+def _install_step(root: Path | None, path: str, cwd: str) -> str:
+    parts = path.split("/")
+    at = next(i for i, p in enumerate(parts) if p in DEPENDENCY_DIRS)
+    known = INSTALLERS.get(parts[at], {})
+    for folder in dict.fromkeys(("/".join(parts[:at]), "")) if root else ():
+        for lock, step in known.items():
+            if root.joinpath(*folder.split("/"), lock).is_file():
+                return _in_folder(step, folder, cwd)
+    return DEPENDENCY_DIRS[parts[at]]
+
+
+def _build_step(root: Path | None, path: str, cwd: str) -> str:
+    """One step for a build folder, however many of its files are needed."""
+    parts = path.split("/")
+    at = next((i for i, p in enumerate(parts) if p in BUILD_DIRS), len(parts) - 1)
+    if root:
+        try:
+            package = json.loads(root.joinpath(*parts[:at], "package.json").read_text(encoding="utf-8"))
+            if "build" in package.get("scripts", {}):
+                return _in_folder(BUILD, "/".join(parts[:at]), cwd)
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+    return f"<build step that produces {'/'.join(parts[:at + 1])}>"
+
+
+def fix_plan(causes: list[dict], is_dir, root: Path | None = None, cwd: str = "") -> dict:
     """Concrete, copy-pasteable fixes for a list of required items.
 
     ``worktreeinclude``: lines for `.worktreeinclude` (read by Claude Code,
@@ -153,7 +194,8 @@ def fix_plan(causes: list[dict], is_dir) -> dict:
     ``commit``: git commands; ``env``: variables to document or set.
     Only suggestions: the analysis proves the items are needed, not the fix."""
     plan: dict = {"worktreeinclude": [], "setup": [], "commit": [], "env": [], "cleanup": []}
-    for c in causes:
+    # Dependencies first: a build needs them.
+    for c in sorted(causes, key=lambda c: (c.get("fix") or classify(c["kind"], c["path"])) == "build"):
         kind, path, fix = c["kind"], c["path"], c.get("fix") or classify(c["kind"], c["path"])
         if fix == "clean":  # items that break the command (effect "breaks")
             plan["cleanup"].append(f"git clean -fd{'X' if kind == 'ignored' else ''} -- {_arg(path)}   # -n to preview")
@@ -171,10 +213,9 @@ def fix_plan(causes: list[dict], is_dir) -> dict:
             if "\n" not in path and "\r" not in path:  # a pattern is one line
                 plan["worktreeinclude"].append(_pattern(path, is_dir(path)))
         elif fix == "install":
-            part = next(p for p in path.split("/") if p in DEPENDENCY_DIRS)
-            plan["setup"].append(DEPENDENCY_DIRS[part])
+            plan["setup"].append(_install_step(root, path, cwd))
         elif fix == "build":
-            plan["setup"].append(f"<build step that produces {path}>")
+            plan["setup"].append(_build_step(root, path, cwd))
         elif fix == "mkdir":
             plan["setup"].append(f"mkdir -p {'-- ' if path.startswith('-') else ''}{_arg(path)}")
         elif kind == "modified":

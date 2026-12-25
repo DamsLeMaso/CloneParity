@@ -1,5 +1,5 @@
 {
   "mcpServers": {
-    "cloneparity": {"command": "uvx", "args": ["--from", "cloneparity==2.0.0b1", "cloneparity", "mcp"]}
+    "cloneparity": {"command": "uvx", "args": ["cloneparity", "mcp"]}
   }
 }
