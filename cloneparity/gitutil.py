@@ -329,5 +329,6 @@ def remove_tree(path: str | os.PathLike, attempts: int = 5) -> bool:
                 shutil.rmtree(path, onerror=_writable_handler(path))
         if not os.path.lexists(path):
             return True
-        time.sleep(0.2 * (attempt + 1))
+        if attempt + 1 < attempts:
+            time.sleep(0.2 * (attempt + 1))
     return not os.path.lexists(path)
