@@ -429,6 +429,10 @@ def _prove(args, command, setup, cancel=None):
         raise UsageError("--max-mib must be between 1 and 8192")
     if not 1 <= args.repeat <= 3:
         raise UsageError("--repeat must be between 1 and 3")
+    if args.expect_snapshot is not None:
+        expected = args.expect_snapshot.lower()
+        if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
+            raise UsageError("--expect-snapshot requires a 64-digit SHA-256")
     limit = args.max_mib * 1024 * 1024
     snapshot = _timed(timings, "capture", _capture, root, limit)
     env = without_git_locals(dict(os.environ))
@@ -475,9 +479,6 @@ def _prove(args, command, setup, cancel=None):
         data["timing_seconds"]["total"] = round(time.monotonic() - started, 6)
 
     if args.expect_snapshot is not None:
-        expected = args.expect_snapshot.lower()
-        if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
-            raise UsageError("--expect-snapshot requires a 64-digit SHA-256")
         data["expected_snapshot_matches"] = expected == snapshot.fingerprint
         if not data["expected_snapshot_matches"]:
             data["snapshot_status"] = "stale_evidence"
