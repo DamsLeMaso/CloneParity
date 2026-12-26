@@ -63,13 +63,13 @@ def _env() -> dict:
     return env
 
 
-def git(args: list[str], cwd: str | os.PathLike, check: bool = True, input: str | None = None) -> str:
+def git(args: list[str], cwd: str | os.PathLike, check: bool = True, input: str | None = None, *, allowed_returncodes: tuple[int, ...] = (0,)) -> str:
     proc = subprocess.run(
         ["git", "-c", "core.quotepath=off", *args], cwd=str(cwd), env=_env(), input=input,
         stdin=subprocess.DEVNULL if input is None else None, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace",
     )
-    if check and proc.returncode != 0:
+    if check and proc.returncode not in allowed_returncodes:
         raise GitError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
     return proc.stdout
 
@@ -120,7 +120,7 @@ def ignored_among(repo: Path, paths: list[str]) -> set[str]:
     ignore. Git does not list ignored files inside untracked directories."""
     if not paths:
         return set()
-    out = git(["check-ignore", "-z", "--stdin"], repo, check=False, input="\0".join(paths) + "\0")
+    # --stdin uses exit 1 for no matches, but other failures must not be\n    # interpreted as an empty ignored set.\n    args = ["check-ignore", "-z", "--stdin"]\n    out = git(args, repo, input="\0".join(paths) + "\0", allowed_returncodes=(0, 1))
     return set(_z(out))
 
 
