@@ -128,8 +128,12 @@ def changed_paths(repo: Path) -> list[tuple[str, str]]:
     """(status, path) of tracked paths whose working-tree state differs from HEAD."""
     out = git(["diff", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames",
                "-z", "HEAD", "--"], repo)
-    items = _z(out)
-    return [(items[i][0], items[i + 1]) for i in range(0, len(items) - 1, 2)]
+    if not out:
+        return []
+    items = out.split("\0")
+    if items.pop() != "" or len(items) % 2 or not all(items):
+        raise GitError("malformed Git name-status output")
+    return [(items[i], items[i + 1]) for i in range(0, len(items), 2)]
 
 
 def gitlinks(repo: Path) -> set[str]:
