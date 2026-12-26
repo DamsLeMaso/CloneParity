@@ -165,9 +165,14 @@ def is_linked_worktree(repo: Path) -> bool:
 
 
 def uses_lfs(repo: Path) -> bool:
-    out = git(["grep", "-I", "-l", "filter=lfs", "HEAD", "--", ".gitattributes", "*/.gitattributes"],
-              repo, check=False)
-    return bool(out.strip())
+    # grep distinguishes a successful match (0), no match (1) and errors.
+    # Do not let a failed inspection masquerade as an unsupported-feature check
+    # that passed. Quiet mode avoids collecting all matching path names.
+    code = git_returncode(["grep", "-I", "-F", "-q", "-e", "filter=lfs", "HEAD", "--",
+                           ".gitattributes", "*/.gitattributes"], repo)
+    if code not in (0, 1):
+        raise GitError(f"Git LFS attribute inspection failed (exit {code})")
+    return code == 0
 
 
 def make_seed(repo: Path, dest: Path) -> None:
