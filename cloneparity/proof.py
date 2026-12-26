@@ -136,6 +136,18 @@ def _checked_index(root):
     return "\0".join(staged) + ("\0" if staged else "")
 
 
+def _check_case_collisions(paths):
+    """Reject aliases of directory prefixes as well as complete paths."""
+    seen = {}
+    for path in paths:
+        parts = path.split("/")
+        for i in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:i])
+            previous = seen.setdefault(prefix.casefold(), prefix)
+            if previous != prefix:
+                raise UsageError("case-colliding changed paths cannot be represented safely")
+
+
 def _capture(root, limit):
     commit = head_commit(root)
     if gitlinks(root) or uses_lfs(root):
@@ -146,8 +158,8 @@ def _capture(root, limit):
     paths = sorted(modified | untracked)
     if len(paths) > MAX_FILES:
         raise UsageError("proof snapshot exceeds the 10000 changed-path limit")
-    if os.name == "nt" and len({path.casefold() for path in paths}) != len(paths):
-        raise UsageError("case-colliding changed paths cannot be represented safely")
+    if os.name == "nt":
+        _check_case_collisions(paths)
     entries = []
     remaining = limit
     for relative in paths:
