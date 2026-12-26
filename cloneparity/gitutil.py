@@ -194,21 +194,25 @@ def git_state(dest: Path) -> str:
     HEAD (commit and branch), refs (including the stash), configuration,
     shallow boundary, index flags hidden from `git status`, hooks and info files."""
     h = hashlib.sha256()
-    with ThreadPoolExecutor(8) as pool:  # starting git is slow on Windows
-        *values, index, shallow_path, hooks, info = pool.map(lambda args: git(args, dest, check=False), (
-            ["rev-parse", "HEAD"], ["symbolic-ref", "-q", "HEAD"],
-            ["for-each-ref", "--format=%(refname) %(objectname)"], ["config", "--list", "-z"],
-            ["ls-files", "-v", "-z"], *(["rev-parse", "--git-path", n] for n in ("shallow", "hooks", "info"))))
-    for value in values:
+    # Runs twice per experiment and starting git is slow on Windows: one process
+    # answers all rev-parse questions. %(HEAD) marks the ref HEAD points to, and
+    # the HEAD file names it even when that branch has no commit yet.
+    with ThreadPoolExecutor(4) as pool:
+        parsed, refs, config, index = pool.map(lambda args: git(args, dest, check=False), (
+            ["rev-parse", *(a for n in ("HEAD", "shallow", "hooks", "info") for a in ("--git-path", n)), "HEAD"],
+            ["for-each-ref", "--format=%(HEAD) %(refname) %(objectname)"], ["config", "--list", "-z"],
+            ["ls-files", "-v", "-z"]))
+    head_path, shallow_path, hooks, info, head = (parsed.split("\n", 4) + [""] * 5)[:5]
+    for value in (head, refs, config):
         h.update(value.encode("utf-8", "replace") + b"\0")
     # skip-worktree (S) and assume-unchanged (lowercase) entries survive `reset --hard`.
     flags = [e for e in _z(index) if e[:1] == "S" or e[:1].islower()]
     h.update("\0".join(flags).encode("utf-8", "replace") + b"\0")
-    shallow = Path(dest, shallow_path.strip())
-    try:
-        h.update(shallow.read_bytes())
-    except OSError:
-        h.update(b"not shallow")
+    for name, path in (("HEAD", head_path), ("shallow", shallow_path)):
+        try:
+            h.update(Path(dest, path.strip()).read_bytes() + b"\0")
+        except OSError:
+            h.update(f"no {name}\0".encode())
     for name, path in (("hooks", hooks), ("info", info)):
         folder = Path(dest, path.strip())
         try:
