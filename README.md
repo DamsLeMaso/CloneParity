@@ -123,7 +123,7 @@ External services and toolchains are not reproduced automatically, submodule con
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v
+python tests/parallel.py
 python benchmarks/run.py --markdown bench.md
 ```
 

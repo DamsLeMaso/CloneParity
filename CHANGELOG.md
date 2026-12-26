@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Development: `python tests/parallel.py` runs the test suite in several processes.
+
 ## 2.2.0 - 2026-12-25
 
 Found by running `cloneparity check` on well-known open source projects (express, chalk, commander.js, click, itsdangerous, itoa).
