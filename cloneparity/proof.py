@@ -159,6 +159,8 @@ def _capture(root, limit):
                 raise UsageError("untracked file disappeared during capture")
             entries.append(Entry(relative, "deleted"))
             continue
+        except OSError as exc:
+            raise UsageError("cannot inspect snapshot file: " + clean_text(relative)) from exc
         size, digest, executable = _file_info(path, relative, remaining)
         entries.append(Entry(relative, "untracked" if relative in untracked else "changed",
                              size, digest, executable))
