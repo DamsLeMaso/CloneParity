@@ -117,12 +117,19 @@ def _file_info(path, relative, budget, check_secrets=True):
         raise UsageError("cannot read snapshot file: " + clean_text(relative)) from exc
 
 
-def _checked_index(root):
+def _checked_index(root, include_untracked=False):
     """Read stages and visibility flags together; preserve the stage-only digest."""
-    rows = git(["ls-files", "--stage", "-v", "-z"], root).split("\0")
+    args = ["ls-files", "--stage", "-v", "-z"]
+    if include_untracked:
+        args.extend(["--others", "--exclude-standard"])
+    rows = git(args, root).split("\0")
+    untracked = set()
     staged = []
     for row in rows:
         if not row:
+            continue
+        if include_untracked and row.startswith("? "):
+            untracked.add(row[2:])
             continue
         if row[0] == "S" or row[0].islower():
             raise UsageError("proof does not support sparse or assume-unchanged index entries")
@@ -133,16 +140,16 @@ def _checked_index(root):
         if len(meta) != 3 or meta[0] == "160000" or meta[2] != "0":
             raise UsageError("proof requires a resolved index without submodules")
         staged.append(entry)
-    return "\0".join(staged) + ("\0" if staged else "")
+    digest_input = "\0".join(staged) + ("\0" if staged else "")
+    return (digest_input, untracked) if include_untracked else digest_input
 
 
 def _capture(root, limit):
     commit = head_commit(root)
     if gitlinks(root) or uses_lfs(root):
         raise UsageError("proof snapshots do not yet support repositories with submodules or Git LFS")
-    staged = _checked_index(root)
+    staged, untracked = _checked_index(root, include_untracked=True)
     modified = {path for _, path in changed_paths(root)}
-    untracked = {path for path in git(["ls-files", "--others", "--exclude-standard", "-z"], root).split("\0") if path}
     paths = sorted(modified | untracked)
     if len(paths) > MAX_FILES:
         raise UsageError("proof snapshot exceeds the 10000 changed-path limit")
