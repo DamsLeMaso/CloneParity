@@ -209,7 +209,7 @@ def git_state(dest: Path) -> str:
     shallow = Path(dest, git(["rev-parse", "--git-path", "shallow"], dest).strip())
     try:
         h.update(shallow.read_bytes())
-    except OSError:
+    except FileNotFoundError:
         h.update(b"not shallow")
     for name in ("hooks", "info"):
         folder = Path(dest, git(["rev-parse", "--git-path", name], dest).strip())
@@ -217,7 +217,7 @@ def git_state(dest: Path) -> str:
             for entry in sorted(os.scandir(folder), key=lambda e: e.name):
                 st = entry.stat(follow_symlinks=False)
                 h.update(f"{name}/{entry.name}|{st.st_size}|{st.st_mtime_ns}\n".encode())
-        except OSError:
+        except FileNotFoundError:
             h.update(f"{name}: missing\n".encode())
     return h.hexdigest()
 
