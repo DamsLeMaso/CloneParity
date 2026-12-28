@@ -216,7 +216,7 @@ def git_state(dest: Path) -> str:
         try:
             for entry in sorted(os.scandir(folder), key=lambda e: e.name):
                 st = entry.stat(follow_symlinks=False)
-                h.update(f"{name}/{entry.name}|{st.st_size}|{st.st_mtime_ns}\n".encode())
+                h.update(f"{name}/{entry.name}|{st.st_mode}|{st.st_size}|{st.st_mtime_ns}\n".encode())
         except OSError:
             h.update(f"{name}: missing\n".encode())
     return h.hexdigest()
