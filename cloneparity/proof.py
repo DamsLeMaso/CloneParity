@@ -143,9 +143,10 @@ def _capture(root, limit):
     staged = _checked_index(root)
     modified = {path for _, path in changed_paths(root)}
     untracked = {path for path in git(["ls-files", "--others", "--exclude-standard", "-z"], root).split("\0") if path}
-    paths = sorted(modified | untracked)
+    paths = modified | untracked
     if len(paths) > MAX_FILES:
         raise UsageError("proof snapshot exceeds the 10000 changed-path limit")
+    paths = sorted(paths)
     if os.name == "nt" and len({path.casefold() for path in paths}) != len(paths):
         raise UsageError("case-colliding changed paths cannot be represented safely")
     entries = []
