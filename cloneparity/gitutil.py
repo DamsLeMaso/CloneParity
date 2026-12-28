@@ -317,7 +317,8 @@ def remove_tree(path: str | os.PathLike, attempts: int = 5) -> bool:
     for attempt in range(attempts):
         if not os.path.lexists(path):
             return True
-        if _is_link(path) or os.path.isfile(path):
+        # A FIFO or socket is not a directory either; unlink it without traversal.
+        if _is_link(path) or not os.path.isdir(path):
             try:
                 _unlink_link(path)
             except OSError:
