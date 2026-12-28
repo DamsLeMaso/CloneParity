@@ -237,6 +237,9 @@ def _scan_tree(root: Path, writable: bool) -> bool:
                     st = entry.stat(follow_symlinks=False)
                     if entry.is_symlink() or getattr(st, "st_file_attributes", 0) & 0x400:
                         return True
+                    # Resetting a hardlinked working file can affect another checkout or path.
+                    if stat.S_ISREG(st.st_mode) and st.st_nlink != 1:
+                        return True
                     if check_writable and not st.st_mode & stat.S_IWUSR:
                         return True
                     if stat.S_ISDIR(st.st_mode):
