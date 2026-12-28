@@ -304,7 +304,10 @@ def _writable_handler(root: str | os.PathLike):
             parent = os.path.dirname(os.path.abspath(path))
             if (parent == top or parent.startswith(top + os.sep)) and not _is_link(parent):
                 os.chmod(parent, os.lstat(parent).st_mode | stat.S_IRWXU)
-            os.chmod(path, stat.S_IRWXU if os.path.isdir(path) else stat.S_IWRITE | stat.S_IREAD)
+            # chmod on a hardlink changes the shared inode, potentially outside root.
+            st = os.lstat(path)
+            if not (stat.S_ISREG(st.st_mode) and st.st_nlink > 1):
+                os.chmod(path, stat.S_IRWXU if stat.S_ISDIR(st.st_mode) else stat.S_IWRITE | stat.S_IREAD)
             func(path)
         except OSError:
             pass
