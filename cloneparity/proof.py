@@ -62,6 +62,7 @@ def _relative(value):
     if (not value or any(not part or part in {".", ".."} or part.lower() == ".git"
                          or part.rstrip(" .").split(".", 1)[0].upper() in RESERVED
                          or part.endswith((" ", "."))
+                         or any(0xD800 <= ord(c) <= 0xDFFF for c in part)
                          or any(c in part for c in '\\:*?"<>|')
                          or any(ord(c) < 32 or ord(c) == 127 or c == "\ufffd" for c in part)
                          for part in parts)
