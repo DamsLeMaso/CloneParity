@@ -82,7 +82,7 @@ def git_returncode(args: list[str], cwd: str | os.PathLike) -> int:
 
 def git_version() -> str:
     try:
-        return git(["--version"], ".").strip()
+        return git(["--version"], ".").strip() or "unknown"
     except (GitError, OSError):
         return "unknown"
 
