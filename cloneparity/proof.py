@@ -129,8 +129,13 @@ def _checked_index(root):
         if len(row) < 3 or row[:2] != "H ":
             raise UsageError("proof requires a resolved index without submodules")
         entry = row[2:]
-        meta = entry.split("\t", 1)[0].split()
-        if len(meta) != 3 or meta[0] == "160000" or meta[2] != "0":
+        header, separator, path = entry.partition("\t")
+        meta = header.split()
+        if (not separator or not path or len(meta) != 3
+                or meta[0] not in {"100644", "100755", "120000"}
+                or len(meta[1]) not in (40, 64)
+                or any(c not in "0123456789abcdef" for c in meta[1])
+                or meta[2] != "0"):
             raise UsageError("proof requires a resolved index without submodules")
         staged.append(entry)
     return "\0".join(staged) + ("\0" if staged else "")
