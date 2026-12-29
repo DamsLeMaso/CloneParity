@@ -121,6 +121,7 @@ def _checked_index(root):
     """Read stages and visibility flags together; preserve the stage-only digest."""
     rows = git(["ls-files", "--stage", "-v", "-z"], root).split("\0")
     staged = []
+    seen_paths = set()
     for row in rows:
         if not row:
             continue
@@ -132,6 +133,10 @@ def _checked_index(root):
         meta = entry.split("\t", 1)[0].split()
         if len(meta) != 3 or meta[0] == "160000" or meta[2] != "0":
             raise UsageError("proof requires a resolved index without submodules")
+        path = entry.partition("\t")[2]
+        if path in seen_paths:
+            raise UsageError("proof index contains duplicate paths")
+        seen_paths.add(path)
         staged.append(entry)
     return "\0".join(staged) + ("\0" if staged else "")
 
