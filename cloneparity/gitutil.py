@@ -235,7 +235,8 @@ def _scan_tree(root: Path, writable: bool) -> bool:
             with os.scandir(folder) as entries:
                 for entry in entries:
                     st = entry.stat(follow_symlinks=False)
-                    if entry.is_symlink() or getattr(st, "st_file_attributes", 0) & 0x400:
+                    if (entry.is_symlink() or getattr(st, "st_file_attributes", 0) & 0x400
+                            or not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode))):
                         return True
                     if check_writable and not st.st_mode & stat.S_IWUSR:
                         return True
