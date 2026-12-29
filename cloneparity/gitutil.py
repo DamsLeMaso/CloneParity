@@ -217,6 +217,12 @@ def git_state(dest: Path) -> str:
             for entry in sorted(os.scandir(folder), key=lambda e: e.name):
                 st = entry.stat(follow_symlinks=False)
                 h.update(f"{name}/{entry.name}|{st.st_size}|{st.st_mtime_ns}\n".encode())
+                if stat.S_ISREG(st.st_mode):
+                    with open(entry.path, "rb") as stream:
+                        content = hashlib.sha256()
+                        for block in iter(lambda: stream.read(1024 * 1024), b""):
+                            content.update(block)
+                    h.update(content.digest())
         except OSError:
             h.update(f"{name}: missing\n".encode())
     return h.hexdigest()
