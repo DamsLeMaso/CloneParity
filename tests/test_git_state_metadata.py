@@ -1,12 +1,13 @@
 """Unreadable Git metadata must not look absent."""
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from cloneparity.gitutil import git_state
+from cloneparity.gitutil import _metadata_stamp, git_state, stat_change_ns
 
 NAMES = ("HEAD", "shallow", "hooks", "info")
 COMBINED = ["rev-parse", *(a for n in NAMES for a in ("--git-path", n))]
@@ -46,6 +47,21 @@ class GitStateMetadataTests(unittest.TestCase):
                 patch.object(Path, "read_bytes", side_effect=FileNotFoundError), \
                 patch("cloneparity.gitutil.os.scandir", side_effect=FileNotFoundError):
             self.assertEqual(len(git_state(Path("."))), 64)
+
+    def test_windows_stamp_compares_creation_time_across_lstat_and_fstat(self):
+        values = dict(st_dev=1, st_ino=2, st_mode=stat.S_IFREG | 0o644,
+                      st_size=3, st_nlink=1, st_mtime_ns=4, st_file_attributes=0)
+        path_st = SimpleNamespace(st_ctime_ns=100, st_birthtime_ns=100, **values)
+        # On Windows path stat copies CreationTime into st_ctime, while
+        # fstat reports NTFS ChangeTime there; st_birthtime_ns is the same.
+        handle_st = SimpleNamespace(st_ctime_ns=200, st_birthtime_ns=100, **values)
+        changed_st = SimpleNamespace(st_ctime_ns=200, st_birthtime_ns=101, **values)
+        with patch("cloneparity.gitutil.os", SimpleNamespace(name="nt")):
+            self.assertEqual(_metadata_stamp(path_st), _metadata_stamp(handle_st))
+            self.assertEqual(stat_change_ns(handle_st), 100)
+            self.assertNotEqual(_metadata_stamp(path_st), _metadata_stamp(changed_st))
+        with patch("cloneparity.gitutil.os", SimpleNamespace(name="posix")):
+            self.assertEqual(stat_change_ns(handle_st), 200)
 
 
 class GitStateReadIdentityTests(unittest.TestCase):

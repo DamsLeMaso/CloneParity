@@ -19,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .engine import UsageError
-from .gitutil import GitError, _env, git, head_commit, remove_tree, repo_root
+from .gitutil import GitError, _env, git, head_commit, remove_tree, repo_root, stat_change_ns
 from .projectconfig import load_config
 from .proof import _capture, _file_info, _make_checkout, _path, _private_seed, prove
 from .workspace import is_link
@@ -98,7 +98,7 @@ def _read_bounded(path, limit, label):
         after = os.fstat(fd)
     finally:
         os.close(fd)
-    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
+    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, stat_change_ns(st), st.st_mode)
     if len(raw) > limit or len(raw) != before.st_size or stamp(before) != stamp(after):
         raise UsageError(label)
     return raw

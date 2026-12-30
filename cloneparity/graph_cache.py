@@ -9,6 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .gitutil import stat_change_ns
 from .inference import (Graph, MAX_EDGES, MAX_ISSUES, MAX_LINKED_INPUTS,
                         MAX_FILE_BYTES, FACT_WARNINGS, python_facts, python_graph)
 
@@ -132,7 +133,7 @@ def _load(path):
         after = os.fstat(fd)
     finally:
         os.close(fd)
-    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
+    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, stat_change_ns(st), st.st_mode)
     if len(raw) > MAX_CACHE_BYTES:
         raise ValueError("oversized graph cache")
     if len(raw) != before.st_size or stamp(before) != stamp(after):

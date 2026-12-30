@@ -231,9 +231,23 @@ def checkout(seed: Path, dest: Path, commit: str, layout: str) -> None:
     git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit], dest)
 
 
+def stat_change_ns(st) -> int:
+    """Comparable change time for path lstat and open-handle fstat results.
+
+    On Windows, CPython path stat reports creation time as st_ctime while
+    fstat reports NTFS ChangeTime; st_birthtime_ns is creation time on both,
+    so comparing it avoids a false "changed while reading" on every file.
+    POSIX keeps st_ctime, which tracks metadata changes."""
+    if os.name == "nt":
+        birth = getattr(st, "st_birthtime_ns", None)
+        if birth is not None:
+            return birth
+    return st.st_ctime_ns
+
+
 def _metadata_stamp(st) -> tuple:
     return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_nlink,
-            st.st_mtime_ns, st.st_ctime_ns, getattr(st, "st_file_attributes", 0) & 0x400)
+            st.st_mtime_ns, stat_change_ns(st), getattr(st, "st_file_attributes", 0) & 0x400)
 
 
 def _read_hook(path: str, st: os.stat_result) -> bytes:

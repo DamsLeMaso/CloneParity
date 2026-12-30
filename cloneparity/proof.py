@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 
 from . import __version__
 from .engine import BASE_ENV, UsageError
-from .gitutil import GitError, changed_paths, git, gitlinks, head_commit, remove_tree, repo_root, uses_lfs, without_git_locals
+from .gitutil import GitError, changed_paths, git, gitlinks, head_commit, remove_tree, repo_root, uses_lfs, without_git_locals, stat_change_ns
 from .process import run_command
 from .report import clean_text
 from .secretscan import MAX_SCAN_BYTES, is_secret_name, scan_bytes, secret_env_values
@@ -96,7 +96,7 @@ def _path(root, relative, parts=None):
 
 
 def _file_stamp(st):
-    return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_mode, st.st_dev)
+    return (st.st_size, st.st_mtime_ns, stat_change_ns(st), st.st_ino, st.st_mode, st.st_dev)
 
 
 def _handle_stamp(st):
@@ -376,7 +376,7 @@ def _reuse_fingerprint(root, diagnostics=None, max_seconds=REUSE_SCAN_SECONDS):
             raise ValueError("reuse time budget exceeded")
 
     def stamp(st):
-        return (st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
+        return (st.st_mode, st.st_size, st.st_mtime_ns, stat_change_ns(st),
                 st.st_ino, st.st_dev, st.st_nlink, getattr(st, "st_file_attributes", 0))
 
     def open_stamp(st):

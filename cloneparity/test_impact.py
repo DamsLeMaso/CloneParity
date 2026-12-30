@@ -8,6 +8,8 @@ import re
 import stat
 from pathlib import Path
 
+from .gitutil import stat_change_ns
+
 MAX_REPORT = 32 * 1024 * 1024
 MAX_INVENTORY = 4 * 1024 * 1024
 MAX_TESTS = 100000
@@ -156,7 +158,7 @@ def analyze(coverage_raw, manifest_raw, expected_manifest, base, changes, blocke
 
 def _stamp(st):
     return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_nlink,
-            st.st_mtime_ns, st.st_ctime_ns, getattr(st, "st_file_attributes", 0) & 0x400)
+            st.st_mtime_ns, stat_change_ns(st), getattr(st, "st_file_attributes", 0) & 0x400)
 
 
 def _read_external(root, path, limit):

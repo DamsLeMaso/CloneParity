@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Callable, Sequence, Union
 
 from . import __version__
-from .gitutil import GIT_LOCAL_ENV, without_git_locals
+from .gitutil import GIT_LOCAL_ENV, without_git_locals, stat_change_ns
 from .gitutil import (
     GitError, changed_paths, checkout, git, git_returncode, git_version, gitlinks, head_commit, is_linked_worktree,
     git_state, ignored_among, is_shallow, local_checkout_config, make_seed, remove_tree, repo_root, reusable_tree,
@@ -105,7 +105,7 @@ def _read_regular(path, limit, allow_larger=False):
         after = os.fstat(fd)
     finally:
         os.close(fd)
-    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
+    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, stat_change_ns(st), st.st_mode)
     if not allow_larger and len(raw) > limit:
         raise ValueError("oversized cache file")
     if stamp(before) != stamp(after):
@@ -740,7 +740,7 @@ class Analyzer:
                 after = os.fstat(fd)
             finally:
                 os.close(fd)
-            stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_mode)
+            stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, stat_change_ns(s), s.st_mode)
             if total != st.st_size or stamp(st) != stamp(after):
                 raise ValueError("file changed while reading")
             digest = h.hexdigest()

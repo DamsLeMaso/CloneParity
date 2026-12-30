@@ -19,7 +19,7 @@ from typing import Iterable
 
 from .codeparse import (ParsedFile, language_for, parse_text, _CALL_KEYWORDS)
 from .engine import UsageError
-from .gitutil import GitError, changed_paths, git, repo_root
+from .gitutil import GitError, changed_paths, git, repo_root, stat_change_ns
 from .workspace import safe_rel
 
 MAX_FILES = 100000
@@ -172,7 +172,7 @@ def _read_regular(root: Path, rel: str, limit: int,
         after = os.fstat(fd)
     finally:
         os.close(fd)
-    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
+    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, stat_change_ns(st), st.st_mode)
     raw = b"".join(chunks)
     if len(raw) > limit or len(raw) != before.st_size or stamp(before) != stamp(after):
         return None, "changed during read"
@@ -761,7 +761,7 @@ def _stat_signature(root: Path, paths: list[str]) -> tuple:
     for path in paths:
         try:
             st = os.lstat(os.path.join(root_str, path))
-            rows.append((path, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_mode))
+            rows.append((path, st.st_size, st.st_mtime_ns, stat_change_ns(st), st.st_ino, st.st_mode))
         except OSError:
             rows.append((path, None))
     return tuple(rows)

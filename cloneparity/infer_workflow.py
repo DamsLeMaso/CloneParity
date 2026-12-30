@@ -8,7 +8,7 @@ from pathlib import Path, PurePosixPath
 import sys
 
 from .engine import UsageError
-from .gitutil import git, repo_root
+from .gitutil import git, repo_root, stat_change_ns
 from .inference import (MAX_FILES, MAX_BYTES, MAX_FILE_BYTES, python_graph,
                         dotnet_graph, owners, describe)
 from .proof import _capture, _path, _relative
@@ -59,7 +59,7 @@ def _read(root, name, remaining):
         after = os.fstat(fd)
     finally:
         os.close(fd)
-    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
+    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, stat_change_ns(st), st.st_mode)
     if len(raw) > limit or len(raw) != before.st_size or stamp(before) != stamp(after):
         raise UsageError("inference input changed during reading")
     return raw

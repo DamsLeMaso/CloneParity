@@ -23,7 +23,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Sequence
 
-from .gitutil import _unlink_link, remove_tree
+from .gitutil import _unlink_link, remove_tree, stat_change_ns
 from .secretscan import SecretGuard
 
 _REPARSE_POINT = 0x400
@@ -250,7 +250,7 @@ class Transfer:
 
 def _stamp(st) -> tuple:
     return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_nlink,
-            st.st_mtime_ns, st.st_ctime_ns, getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
+            st.st_mtime_ns, stat_change_ns(st), getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
 
 
 def _digest_bytes(payload: bytes) -> bytes:

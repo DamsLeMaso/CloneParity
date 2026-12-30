@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from .gitutil import stat_change_ns
 
 FORMAT = "cloneparity-local-proof-v1"
 FILENAME = "cloneparity-proof-v1.json"
@@ -68,7 +69,7 @@ def _regular(path, limit, private=False):
         after = os.fstat(fd)
     finally:
         os.close(fd)
-    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_mode)
+    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, stat_change_ns(s), s.st_mode)
     if len(raw) > limit:
         raise ValueError("unsafe proof cache input")
     if len(raw) != before.st_size or stamp(before) != stamp(after):

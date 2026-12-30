@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 from .engine import Analyzer, Options, UsageError
-from .gitutil import git, gitlinks, head_commit, ignored_among, is_linked_worktree, is_shallow, local_checkout_config, repo_root, uses_lfs
+from .gitutil import git, gitlinks, head_commit, ignored_among, is_linked_worktree, is_shallow, local_checkout_config, repo_root, uses_lfs, stat_change_ns
 from .report import clean_text, to_dict
 from .engine import stderr_logger
 from .workspace import is_link, safe_rel
@@ -69,7 +69,7 @@ def _read_regular(p, limit, before=None):
         after = os.fstat(fd)
     finally:
         os.close(fd)
-    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_mode)
+    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, stat_change_ns(s), s.st_mode)
     if len(data) > limit or len(data) != before.st_size or stamp(before) != stamp(after):
         return None
     return data, after

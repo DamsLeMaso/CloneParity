@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 from . import __version__
 from .engine import UsageError
-from .gitutil import repo_root, _env, git_version
+from .gitutil import repo_root, _env, git_version, stat_change_ns
 from . import proof_cache
 from .policy import MAX_POLICY_BYTES, PolicyError, digest, parse_policy, plan
 from .projectconfig import _credential_check
@@ -60,7 +60,7 @@ def _read(root, path, limit):
         after = os.fstat(fd)
     finally:
         os.close(fd)
-    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_mode)
+    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, stat_change_ns(s), s.st_mode)
     if len(raw) > limit:
         raise UsageError("file exceeds size budget")
     if len(raw) != st.st_size or stamp(st) != stamp(after):

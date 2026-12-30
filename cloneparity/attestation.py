@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from .gitutil import stat_change_ns
 
 TYPE = 'application/vnd.in-toto+json'
 STATEMENT = 'https://in-toto.io/Statement/v1'
@@ -45,7 +46,7 @@ def decode(raw):
 
 def _stamp(st):
     return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_nlink,
-            st.st_mtime_ns, st.st_ctime_ns, getattr(st, 'st_file_attributes', 0) & 0x400)
+            st.st_mtime_ns, stat_change_ns(st), getattr(st, 'st_file_attributes', 0) & 0x400)
 
 
 def _unsafe(st, limit, private):

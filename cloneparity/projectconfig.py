@@ -10,6 +10,7 @@ from pathlib import Path
 from .engine import UsageError
 from .secretscan import scan_bytes, secret_env_values
 from .workspace import is_link
+from .gitutil import stat_change_ns
 
 CONFIG_NAME = "cloneparity.json"
 CONFIG_LIMIT = 65536
@@ -82,7 +83,7 @@ def _read(path: Path, limit: int):
         after = os.fstat(fd)
     finally:
         os.close(fd)
-    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_mode)
+    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, stat_change_ns(s), s.st_mode)
     if len(data) > limit:
         raise UsageError(f"file is too large: {path.name}")
     if len(data) != st.st_size or stamp(st) != stamp(after):
