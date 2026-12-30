@@ -39,6 +39,7 @@ def _read_worktreeinclude(target: Path):
     if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
             or getattr(st, "st_file_attributes", 0) & 0x400):
         raise OSError(f"{target.name} is not a regular file")
+    expected = _stamp(st, path=target)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(target, flags)
@@ -48,7 +49,7 @@ def _read_worktreeinclude(target: Path):
         opened = os.fstat(fd)
         if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
                 or getattr(opened, "st_file_attributes", 0) & 0x400
-                or _stamp(opened) != _stamp(st)):
+                or _stamp(opened, fd=fd) != expected):
             raise OSError(f"{target.name} changed while reading")
         chunks = []
         size = 0
@@ -56,11 +57,12 @@ def _read_worktreeinclude(target: Path):
             chunks.append(chunk)
             size += len(chunk)
         after = os.fstat(fd)
+        after_stamp = _stamp(after, fd=fd)
     finally:
         os.close(fd)
     if (not stat.S_ISREG(after.st_mode) or after.st_nlink != 1
             or getattr(after, "st_file_attributes", 0) & 0x400
-            or _stamp(after) != _stamp(st) or after.st_size != size):
+            or after_stamp != expected or after.st_size != size):
         raise OSError(f"{target.name} changed while reading")
     return st, b"".join(chunks).decode("utf-8")
 

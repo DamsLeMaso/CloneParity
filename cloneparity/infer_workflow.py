@@ -37,6 +37,7 @@ def _read(root, name, remaining):
     if (not stat.S_ISREG(before.st_mode) or before.st_size > limit
             or getattr(before, "st_file_attributes", 0) & 0x400):
         raise UsageError("inference requires regular files within the byte budget")
+    before_change = stat_change_ns(before, path=path)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
@@ -57,10 +58,12 @@ def _read(root, name, remaining):
             remaining_bytes -= len(chunk)
         raw = b"".join(chunks)
         after = os.fstat(fd)
+        after_change = stat_change_ns(after, fd=fd)
     finally:
         os.close(fd)
-    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, stat_change_ns(st), st.st_mode)
-    if len(raw) > limit or len(raw) != before.st_size or stamp(before) != stamp(after):
+    stamp = lambda st, change: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, change, st.st_mode)
+    if (len(raw) > limit or len(raw) != before.st_size
+            or stamp(before, before_change) != stamp(after, after_change)):
         raise UsageError("inference input changed during reading")
     return raw
 

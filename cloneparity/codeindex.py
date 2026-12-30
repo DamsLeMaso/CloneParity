@@ -152,6 +152,7 @@ def _read_regular(root: Path, rel: str, limit: int,
         return None, "not a regular file"
     if before.st_size > limit:
         return None, "file too large"
+    before_change = stat_change_ns(before, path=target)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(target, flags)
@@ -170,11 +171,13 @@ def _read_regular(root: Path, rel: str, limit: int,
             chunks.append(chunk)
             remaining -= len(chunk)
         after = os.fstat(fd)
+        after_change = stat_change_ns(after, fd=fd)
     finally:
         os.close(fd)
-    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, stat_change_ns(st), st.st_mode)
+    stamp = lambda st, change: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, change, st.st_mode)
     raw = b"".join(chunks)
-    if len(raw) > limit or len(raw) != before.st_size or stamp(before) != stamp(after):
+    if (len(raw) > limit or len(raw) != before.st_size
+            or stamp(before, before_change) != stamp(after, after_change)):
         return None, "changed during read"
     return raw, None
 
@@ -759,9 +762,11 @@ def _stat_signature(root: Path, paths: list[str]) -> tuple:
     rows = []
     root_str = os.fspath(root)
     for path in paths:
+        full = os.path.join(root_str, path)
         try:
-            st = os.lstat(os.path.join(root_str, path))
-            rows.append((path, st.st_size, st.st_mtime_ns, stat_change_ns(st), st.st_ino, st.st_mode))
+            st = os.lstat(full)
+            rows.append((path, st.st_size, st.st_mtime_ns, stat_change_ns(st, path=full),
+                         st.st_ino, st.st_mode))
         except OSError:
             rows.append((path, None))
     return tuple(rows)

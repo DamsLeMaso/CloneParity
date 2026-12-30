@@ -43,10 +43,12 @@ def _safe_path(root, relative):
         return None
 
 
-def _read_regular(p, limit, before=None):
+def _read_regular(p, limit, before=None, before_change=None):
     """Read a bounded regular file, checking the opened handle matches ``before``."""
     if before is None:
         before = p.lstat()
+    if before_change is None:
+        before_change = stat_change_ns(before, path=p)
     if (not stat.S_ISREG(before.st_mode) or before.st_size > limit
             or getattr(before, "st_file_attributes", 0) & 0x400):
         return None
@@ -67,10 +69,12 @@ def _read_regular(p, limit, before=None):
             remaining -= len(chunk)
         data = b"".join(chunks)
         after = os.fstat(fd)
+        after_change = stat_change_ns(after, fd=fd)
     finally:
         os.close(fd)
-    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, stat_change_ns(s), s.st_mode)
-    if len(data) > limit or len(data) != before.st_size or stamp(before) != stamp(after):
+    stamp = lambda s, change: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, change, s.st_mode)
+    if (len(data) > limit or len(data) != before.st_size
+            or stamp(before, before_change) != stamp(after, after_change)):
         return None
     return data, after
 
@@ -280,9 +284,10 @@ def _signature(analyzer, relative):
         if (not stat.S_ISREG(st.st_mode) or st.st_size > COMPARE_LIMIT
                 or getattr(st, "st_file_attributes", 0) & 0x400):
             return None
+        before_change = stat_change_ns(st, path=p)
         if analyzer.guard.reason(relative, p):
             return None
-        result = _read_regular(p, COMPARE_LIMIT, st)
+        result = _read_regular(p, COMPARE_LIMIT, st, before_change)
         if result is None:
             return None
         data, after = result

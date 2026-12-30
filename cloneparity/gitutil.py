@@ -231,23 +231,93 @@ def checkout(seed: Path, dest: Path, commit: str, layout: str) -> None:
     git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit], dest)
 
 
-def stat_change_ns(st) -> int:
+_NT_EPOCH_OFFSET = 116_444_736_000_000_000
+_NT_API = None
+
+
+def _nt_api():
+    global _NT_API
+    if _NT_API is None:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+        k32.GetFileInformationByHandleEx.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                                                     wintypes.DWORD)
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        _NT_API = (ctypes, wintypes, k32)
+    return _NT_API
+
+
+def _nt_file_change_time_ns(handle):
+    """NTFS ChangeTime of an open handle, in nanoseconds since the Unix epoch."""
+    try:
+        ctypes, _, k32 = _nt_api()
+        info = (ctypes.c_int64 * 5)()  # FILE_BASIC_INFO: 4 times + attributes (padded)
+        if not k32.GetFileInformationByHandleEx(handle, 0, info, ctypes.sizeof(info)):
+            return None
+        # ChangeTime counts 100 ns units since 1601; convert to the Unix epoch
+        # of st_mtime_ns and time.time_ns(), which it is compared with.
+        return (info[3] - _NT_EPOCH_OFFSET) * 100
+    except (OSError, AttributeError, ImportError, TypeError, ValueError):
+        return None
+
+
+def _nt_fd_change_time_ns(fd):
+    try:
+        import msvcrt
+        handle = msvcrt.get_osfhandle(fd)
+    except (OSError, AttributeError, ImportError, ValueError):
+        return None
+    if handle is None or handle == -1:
+        return None
+    return _nt_file_change_time_ns(handle)
+
+
+def _nt_path_change_time_ns(path):
+    try:
+        _, wintypes, k32 = _nt_api()
+        # FILE_READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING,
+        # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        handle = k32.CreateFileW(os.fsdecode(path), 0x80, 7, None, 3, 0x02000000 | 0x00200000, None)
+        if handle in (None, wintypes.HANDLE(-1).value):
+            return None
+        try:
+            return _nt_file_change_time_ns(handle)
+        finally:
+            k32.CloseHandle(handle)
+    except (OSError, AttributeError, ImportError, TypeError, ValueError):
+        return None
+
+
+def stat_change_ns(st, path=None, fd=None) -> int:
     """Comparable change time for path lstat and open-handle fstat results.
 
-    On Windows, CPython path stat reports creation time as st_ctime while
-    fstat reports NTFS ChangeTime; st_birthtime_ns is creation time on both,
-    so comparing it avoids a false "changed while reading" on every file.
-    POSIX keeps st_ctime, which tracks metadata changes."""
-    if os.name == "nt":
-        birth = getattr(st, "st_birthtime_ns", None)
-        if birth is not None:
-            return birth
-    return st.st_ctime_ns
+    POSIX: st_ctime_ns. Windows: the NTFS ChangeTime, read from a handle to
+    ``path`` or to the open ``fd`` (CPython path stat reports creation time
+    as st_ctime, and older fstat did too). Without a handle, fall back to
+    creation time, which is at least the same value for lstat and fstat."""
+    if os.name != "nt":
+        return st.st_ctime_ns
+    if fd is not None:
+        value = _nt_fd_change_time_ns(fd)
+        if value is not None:
+            return value
+    if path is not None:
+        value = _nt_path_change_time_ns(path)
+        if value is not None:
+            return value
+    birth = getattr(st, "st_birthtime_ns", None)
+    return st.st_ctime_ns if birth is None else birth
 
 
-def _metadata_stamp(st) -> tuple:
+def _metadata_stamp(st, path=None, fd=None) -> tuple:
     return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_nlink,
-            st.st_mtime_ns, stat_change_ns(st), getattr(st, "st_file_attributes", 0) & 0x400)
+            st.st_mtime_ns, stat_change_ns(st, path=path, fd=fd),
+            getattr(st, "st_file_attributes", 0) & 0x400)
 
 
 def _read_hook(path: str, st: os.stat_result) -> bytes:
@@ -256,13 +326,13 @@ def _read_hook(path: str, st: os.stat_result) -> bytes:
             or getattr(st, "st_file_attributes", 0) & 0x400):
         raise OSError(f"hook is not a regular file: {path}")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    expected = _metadata_stamp(st, path=path)
     fd = os.open(path, flags)
     try:
         opened = os.fstat(fd)
-        expected = _metadata_stamp(st)
         if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
                 or getattr(opened, "st_file_attributes", 0) & 0x400
-                or _metadata_stamp(opened) != expected):
+                or _metadata_stamp(opened, fd=fd) != expected):
             raise OSError(f"hook changed while reading: {path}")
         content = hashlib.sha256()
         size = 0
@@ -270,11 +340,12 @@ def _read_hook(path: str, st: os.stat_result) -> bytes:
             content.update(block)
             size += len(block)
         after = os.fstat(fd)
+        after_stamp = _metadata_stamp(after, fd=fd)
     finally:
         os.close(fd)
     if (size != st.st_size or not stat.S_ISREG(after.st_mode) or after.st_nlink != 1
             or getattr(after, "st_file_attributes", 0) & 0x400
-            or _metadata_stamp(after) != expected):
+            or after_stamp != expected):
         raise OSError(f"hook changed while reading: {path}")
     try:
         current = os.lstat(path)
@@ -282,7 +353,7 @@ def _read_hook(path: str, st: os.stat_result) -> bytes:
         raise OSError(f"hook changed while reading: {path}") from None
     if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
             or getattr(current, "st_file_attributes", 0) & 0x400
-            or _metadata_stamp(current) != expected):
+            or _metadata_stamp(current, path=path) != expected):
         raise OSError(f"hook changed while reading: {path}")
     return content.digest()
 
@@ -303,16 +374,16 @@ def _read_git_file(path: Path, label: str) -> bytes | None:
             or getattr(st, "st_file_attributes", 0) & 0x400):
         raise OSError(f"{label} is not a regular file: {path}")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    expected = _metadata_stamp(st, path=path)
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:
         raise OSError(f"{label} changed while reading: {path}") from None
     try:
         opened = os.fstat(fd)
-        expected = _metadata_stamp(st)
         if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
                 or getattr(opened, "st_file_attributes", 0) & 0x400
-                or _metadata_stamp(opened) != expected):
+                or _metadata_stamp(opened, fd=fd) != expected):
             raise OSError(f"{label} changed while reading: {path}")
         chunks = []
         size = 0
@@ -320,11 +391,12 @@ def _read_git_file(path: Path, label: str) -> bytes | None:
             chunks.append(block)
             size += len(block)
         after = os.fstat(fd)
+        after_stamp = _metadata_stamp(after, fd=fd)
     finally:
         os.close(fd)
     if (size != st.st_size or not stat.S_ISREG(after.st_mode) or after.st_nlink != 1
             or getattr(after, "st_file_attributes", 0) & 0x400
-            or _metadata_stamp(after) != expected):
+            or after_stamp != expected):
         raise OSError(f"{label} changed while reading: {path}")
     try:
         current = path.lstat()
@@ -332,7 +404,7 @@ def _read_git_file(path: Path, label: str) -> bytes | None:
         raise OSError(f"{label} changed while reading: {path}") from None
     if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
             or getattr(current, "st_file_attributes", 0) & 0x400
-            or _metadata_stamp(current) != expected):
+            or _metadata_stamp(current, path=path) != expected):
         raise OSError(f"{label} changed while reading: {path}")
     return b"".join(chunks)
 
@@ -422,7 +494,9 @@ def git_state(dest: Path) -> str:
         if folder_st is None:
             raise OSError(f"{name} appeared while inspecting: {folder}")
         for entry in entries:
-            st = entry.stat(follow_symlinks=False)
+            # DirEntry.stat on Windows can omit fields lstat reports (st_nlink),
+            # so read the full stat through lstat.
+            st = os.lstat(entry.path)
             h.update(f"{name}/{entry.name}|{st.st_mode}|{st.st_size}|{st.st_mtime_ns}"
                      f"|{st.st_nlink}|{getattr(st, 'st_file_attributes', 0)}\n".encode())
             if stat.S_ISLNK(st.st_mode):
@@ -435,7 +509,8 @@ def git_state(dest: Path) -> str:
             after_folder = folder.lstat()
         except FileNotFoundError:
             raise OSError(f"{name} changed while inspecting: {folder}") from None
-        if _metadata_stamp(after_folder) != _metadata_stamp(folder_st):
+        if (_metadata_stamp(after_folder, path=folder)
+                != _metadata_stamp(folder_st, path=folder)):
             raise OSError(f"{name} changed while inspecting: {folder}")
     return h.hexdigest()
 
@@ -443,7 +518,8 @@ def _scan_tree(root: Path, writable: bool) -> bool:
     """True if the tree holds a link, a junction or another reparse point,
     a directory that cannot be listed, or (when ``writable``) a read-only entry
     outside the top-level `.git`, where git keeps its objects read-only.
-    Uses os.scandir: on Windows, DirEntry.stat needs no extra system call."""
+    Uses os.scandir to list names and lstat for full metadata, since Windows
+    DirEntry.stat can omit fields such as st_nlink."""
     try:
         root_stat = root.lstat()
     except OSError:
@@ -459,8 +535,9 @@ def _scan_tree(root: Path, writable: bool) -> bool:
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:
-                    st = entry.stat(follow_symlinks=False)
-                    if (entry.is_symlink() or getattr(st, "st_file_attributes", 0) & 0x400
+                    st = os.lstat(entry.path)
+                    if (stat.S_ISLNK(st.st_mode)
+                            or getattr(st, "st_file_attributes", 0) & 0x400
                             or not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode))):
                         return True
                     # Resetting a hardlinked working file can affect another checkout or path.

@@ -248,9 +248,10 @@ class Transfer:
             files.append((src, dest, rel))
 
 
-def _stamp(st) -> tuple:
+def _stamp(st, path=None, fd=None) -> tuple:
     return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_nlink,
-            st.st_mtime_ns, stat_change_ns(st), getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
+            st.st_mtime_ns, stat_change_ns(st, path=path, fd=fd),
+            getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
 
 
 def _digest_bytes(payload: bytes) -> bytes:
@@ -271,11 +272,13 @@ def atomic_replace(target: Path, payload: bytes, expected, *, label: str,
     is fingerprinted before writing so a concurrent in-place edit is still
     detected.  A rename never writes through a link or into a shared inode,
     and the target is re-checked immediately before it is replaced."""
+    expected_stamp = None
     if expected is not None:
         if _unsafe_expected(expected):
             raise OSError(f"refusing to write {label} to unsafe path: {target}")
         if not expected.st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH):
             raise PermissionError(f"could not write {label}: {target}")
+        expected_stamp = _stamp(expected, path=target)
         if expected_digest is None:
             expected_digest = _digest(str(target), expected)
     nofollow = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
@@ -338,7 +341,7 @@ def atomic_replace(target: Path, payload: bytes, expected, *, label: str,
             return
         else:
             if (current is None or _unsafe_expected(current)
-                    or _stamp(current) != _stamp(expected)):
+                    or _stamp(current, path=target) != expected_stamp):
                 raise OSError(f"{label} path changed while writing: {target}")
             try:
                 unchanged = _digest(str(target), expected) == expected_digest
@@ -350,7 +353,8 @@ def atomic_replace(target: Path, payload: bytes, expected, *, label: str,
                 final = target.lstat()
             except FileNotFoundError:
                 final = None
-            if final is None or _unsafe_expected(final) or _stamp(final) != _stamp(expected):
+            if (final is None or _unsafe_expected(final)
+                    or _stamp(final, path=target) != expected_stamp):
                 raise OSError(f"{label} path changed while writing: {target}")
         os.replace(tmp, target)
         tmp = None
@@ -368,13 +372,13 @@ _READ_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY
 
 
 def _digest(path: str, expected=None) -> bytes:
+    expected_stamp = _stamp(expected, path=path) if expected is not None else None
     fd = os.open(path, _READ_FLAGS)
     try:
         opened = os.fstat(fd)
-        expected_stamp = _stamp(expected) if expected is not None else None
         if (not stat.S_ISREG(opened.st_mode)
                 or getattr(opened, "st_file_attributes", 0) & _REPARSE_POINT
-                or (expected_stamp is not None and _stamp(opened) != expected_stamp)):
+                or (expected_stamp is not None and _stamp(opened, fd=fd) != expected_stamp)):
             raise OSError("file changed while being hashed")
         digest = hashlib.blake2b(digest_size=20)
         if expected is not None:
@@ -396,10 +400,11 @@ def _digest(path: str, expected=None) -> bytes:
                     break
                 digest.update(block)
         after = os.fstat(fd)
+        after_stamp = _stamp(after, fd=fd)
     finally:
         os.close(fd)
     if (getattr(after, "st_file_attributes", 0) & _REPARSE_POINT
-            or (expected_stamp is not None and _stamp(after) != expected_stamp)):
+            or (expected_stamp is not None and after_stamp != expected_stamp)):
         raise OSError("file changed while being hashed")
     return digest.digest()
 
@@ -426,8 +431,8 @@ def snapshot(root: Path) -> dict[str, tuple]:
                 if os.name != "nt" and entry.is_file(follow_symlinks=False):
                     files.append((rel, entry.path))
                     continue
-                st = entry.stat(follow_symlinks=False)
-                if entry.is_symlink():
+                st = os.lstat(entry.path)
+                if stat.S_ISLNK(st.st_mode):
                     found[rel] = ("link", os.readlink(entry.path))
                 elif getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
                     found[rel] = ("reparse point", st.st_mode, st.st_size, st.st_mtime_ns)
@@ -565,36 +570,8 @@ def _is_gitdir_pointer(path: Path) -> bool:
 
 
 def change_time_ns(path, st: os.stat_result):
-    """Time of the last change to a file's content or metadata, or None.
+    """Time of the last change to a file's content or metadata.
 
     POSIX: st_ctime. Windows: the NTFS ChangeTime (st_ctime there is the
-    creation time), read with GetFileInformationByHandleEx(FileBasicInfo)."""
-    if os.name != "nt":
-        return st.st_ctime_ns
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.CreateFileW.restype = wintypes.HANDLE
-        k32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
-        k32.GetFileInformationByHandleEx.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
-                                                     wintypes.DWORD)
-        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        info = (ctypes.c_int64 * 5)()  # FILE_BASIC_INFO: 4 times + attributes (padded)
-        # FILE_READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING,
-        # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
-        handle = k32.CreateFileW(str(path), 0x80, 7, None, 3, 0x02000000 | 0x00200000, None)
-        if handle in (None, wintypes.HANDLE(-1).value):
-            return None
-        try:
-            if not k32.GetFileInformationByHandleEx(handle, 0, info, ctypes.sizeof(info)):
-                return None
-        finally:
-            k32.CloseHandle(handle)
-        # ChangeTime counts 100 ns units since 1601; convert to the Unix epoch
-        # of st_mtime_ns and time.time_ns(), which it is compared with.
-        return (info[3] - 116_444_736_000_000_000) * 100
-    except (OSError, AttributeError, ImportError):
-        return None
+    creation time), read from a handle to ``path``."""
+    return stat_change_ns(st, path=path)

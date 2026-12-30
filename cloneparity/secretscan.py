@@ -138,19 +138,21 @@ class SecretGuard:
             return "secret file name"
         if src is None or not named and (not self.scan_content or in_third_party(rel)):
             return None  # what a folder holds is checked entry by entry
-        def stamp(st):
+        def stamp(st, change):
             return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_nlink,
-                    st.st_mtime_ns, stat_change_ns(st),
+                    st.st_mtime_ns, change,
                     getattr(st, "st_file_attributes", 0) & 0x400)
         try:
             st = os.lstat(src)
         except OSError:
             return "secret file name" if named else None
-        if (not stat.S_ISREG(st.st_mode) or stamp(st)[-1]):
+        if not stat.S_ISREG(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
             return "secret file name" if named else None
         if named and st.st_size > MAX_SCAN_BYTES:
             return "secret file name"  # its content would be read only in part
-        key = (str(src), *stamp(st))
+        before_change = stat_change_ns(st, path=src)
+        before_stamp = stamp(st, before_change)
+        key = (str(src), *before_stamp)
         if key in self._cache:
             return self._cache[key]
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
@@ -160,7 +162,8 @@ class SecretGuard:
             return "secret file name" if named else None
         try:
             opened = os.fstat(fd)
-            if stamp(opened) != stamp(st) or not stat.S_ISREG(opened.st_mode):
+            if (stamp(opened, stat_change_ns(opened, fd=fd)) != before_stamp
+                    or not stat.S_ISREG(opened.st_mode)):
                 return "secret file name" if named else None
             chunks = []
             remaining = MAX_SCAN_BYTES
@@ -172,9 +175,10 @@ class SecretGuard:
                 remaining -= len(chunk)
             data = b"".join(chunks)
             after = os.fstat(fd)
+            after_stamp = stamp(after, stat_change_ns(after, fd=fd))
         finally:
             os.close(fd)
-        if stamp(after) != stamp(st):
+        if after_stamp != before_stamp:
             # The file changed while being scanned: do not cache a stale verdict.
             return "secret file name" if named else None
         rule = scan_bytes(data)

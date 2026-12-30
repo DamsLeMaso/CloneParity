@@ -44,9 +44,9 @@ def decode(raw):
                       parse_constant=lambda _: (_ for _ in ()).throw(ValueError('invalid JSON constant')))
 
 
-def _stamp(st):
+def _stamp(st, change):
     return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_nlink,
-            st.st_mtime_ns, stat_change_ns(st), getattr(st, 'st_file_attributes', 0) & 0x400)
+            st.st_mtime_ns, change, getattr(st, 'st_file_attributes', 0) & 0x400)
 
 
 def _unsafe(st, limit, private):
@@ -60,6 +60,8 @@ def read(path, limit=LIMIT, private=False):
     st = path.lstat()
     if _unsafe(st, limit, private):
         raise ValueError('unsafe evidence or key file')
+    before_change = stat_change_ns(st, path=path)
+    before_stamp = _stamp(st, before_change)
     flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     try:
         fd = os.open(path, flags)
@@ -67,7 +69,8 @@ def read(path, limit=LIMIT, private=False):
         raise ValueError('unsafe evidence or key file') from exc
     try:
         opened = os.fstat(fd)
-        if _unsafe(opened, limit, private) or _stamp(opened) != _stamp(st):
+        if (_unsafe(opened, limit, private)
+                or _stamp(opened, stat_change_ns(opened, fd=fd)) != before_stamp):
             raise ValueError('unsafe evidence or key file')
         chunks = []
         remaining = limit + 1
@@ -79,9 +82,10 @@ def read(path, limit=LIMIT, private=False):
             remaining -= len(chunk)
         raw = b''.join(chunks)
         after = os.fstat(fd)
+        after_stamp = _stamp(after, stat_change_ns(after, fd=fd))
     finally:
         os.close(fd)
-    if len(raw) != st.st_size or len(raw) > limit or _stamp(after) != _stamp(st):
+    if len(raw) != st.st_size or len(raw) > limit or after_stamp != before_stamp:
         raise ValueError('input changed or exceeds size limit')
     return raw
 

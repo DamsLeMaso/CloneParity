@@ -44,6 +44,7 @@ def _regular(path, limit, private=False):
             or getattr(before, "st_file_attributes", 0) & 0x400
             or (private and os.name != "nt" and before.st_mode & 0o077)):
         raise ValueError("unsafe proof cache input")
+    before_change = stat_change_ns(before, path=path)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
@@ -67,12 +68,13 @@ def _regular(path, limit, private=False):
             remaining -= len(chunk)
         raw = b"".join(chunks)
         after = os.fstat(fd)
+        after_change = stat_change_ns(after, fd=fd)
     finally:
         os.close(fd)
-    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, stat_change_ns(s), s.st_mode)
+    stamp = lambda s, change: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, change, s.st_mode)
     if len(raw) > limit:
         raise ValueError("unsafe proof cache input")
-    if len(raw) != before.st_size or stamp(before) != stamp(after):
+    if len(raw) != before.st_size or stamp(before, before_change) != stamp(after, after_change):
         raise ValueError("proof cache input changed")
     return raw
 

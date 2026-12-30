@@ -59,6 +59,7 @@ def _read(path: Path, limit: int):
         return None
     if st.st_size > limit:
         raise UsageError(f"file is too large: {path.name}")
+    before_change = stat_change_ns(st, path=path)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
@@ -81,12 +82,13 @@ def _read(path: Path, limit: int):
             remaining -= len(chunk)
         data = b"".join(chunks)
         after = os.fstat(fd)
+        after_change = stat_change_ns(after, fd=fd)
     finally:
         os.close(fd)
-    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, stat_change_ns(s), s.st_mode)
+    stamp = lambda s, change: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, change, s.st_mode)
     if len(data) > limit:
         raise UsageError(f"file is too large: {path.name}")
-    if len(data) != st.st_size or stamp(st) != stamp(after):
+    if len(data) != st.st_size or stamp(st, before_change) != stamp(after, after_change):
         raise UsageError(f"{path.name} changed while reading")
     return data
 

@@ -48,20 +48,52 @@ class GitStateMetadataTests(unittest.TestCase):
                 patch("cloneparity.gitutil.os.scandir", side_effect=FileNotFoundError):
             self.assertEqual(len(git_state(Path("."))), 64)
 
-    def test_windows_stamp_compares_creation_time_across_lstat_and_fstat(self):
+    def test_windows_stamp_reads_ntfs_change_time_for_path_and_handle(self):
         values = dict(st_dev=1, st_ino=2, st_mode=stat.S_IFREG | 0o644,
                       st_size=3, st_nlink=1, st_mtime_ns=4, st_file_attributes=0)
         path_st = SimpleNamespace(st_ctime_ns=100, st_birthtime_ns=100, **values)
         # On Windows path stat copies CreationTime into st_ctime, while
-        # fstat reports NTFS ChangeTime there; st_birthtime_ns is the same.
+        # fstat may report NTFS ChangeTime there; neither is reliable across
+        # both calls, so the real ChangeTime is read from a handle.
         handle_st = SimpleNamespace(st_ctime_ns=200, st_birthtime_ns=100, **values)
         changed_st = SimpleNamespace(st_ctime_ns=200, st_birthtime_ns=101, **values)
-        with patch("cloneparity.gitutil.os", SimpleNamespace(name="nt")):
-            self.assertEqual(_metadata_stamp(path_st), _metadata_stamp(handle_st))
-            self.assertEqual(stat_change_ns(handle_st), 100)
-            self.assertNotEqual(_metadata_stamp(path_st), _metadata_stamp(changed_st))
+        with patch("cloneparity.gitutil.os", SimpleNamespace(name="nt")), \
+                patch("cloneparity.gitutil._nt_path_change_time_ns", return_value=300) as path_change, \
+                patch("cloneparity.gitutil._nt_fd_change_time_ns", return_value=300) as fd_change:
+            self.assertEqual(stat_change_ns(path_st, path="p"), 300)
+            path_change.assert_called_once_with("p")
+            self.assertEqual(stat_change_ns(handle_st, fd=7), 300)
+            fd_change.assert_called_once_with(7)
+            self.assertEqual(_metadata_stamp(path_st, path="p"),
+                             _metadata_stamp(handle_st, fd=7))
+            with patch("cloneparity.gitutil._nt_fd_change_time_ns", return_value=301):
+                self.assertNotEqual(_metadata_stamp(path_st, path="p"),
+                                    _metadata_stamp(handle_st, fd=7))
+        with patch("cloneparity.gitutil.os", SimpleNamespace(name="nt")), \
+                patch("cloneparity.gitutil._nt_path_change_time_ns", return_value=None), \
+                patch("cloneparity.gitutil._nt_fd_change_time_ns", return_value=None):
+            self.assertEqual(stat_change_ns(path_st), 100)
+            self.assertEqual(stat_change_ns(changed_st), 101)
         with patch("cloneparity.gitutil.os", SimpleNamespace(name="posix")):
             self.assertEqual(stat_change_ns(handle_st), 200)
+
+    def test_windows_change_time_uses_unix_epoch_nanoseconds(self):
+        import ctypes
+        from cloneparity import gitutil
+
+        info = (ctypes.c_int64 * 5)()
+        handle = object()
+
+        class FakeKernel32:
+            def GetFileInformationByHandleEx(self, got, cls, buf, size):
+                self.seen = (got, cls, size)
+                buf[3] = gitutil._NT_EPOCH_OFFSET + 123
+                return 1
+
+        fake = FakeKernel32()
+        with patch("cloneparity.gitutil._nt_api", return_value=(ctypes, None, fake)):
+            self.assertEqual(gitutil._nt_file_change_time_ns(handle), 12300)
+        self.assertEqual(fake.seen[0], handle)
 
 
 class GitStateReadIdentityTests(unittest.TestCase):

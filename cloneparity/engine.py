@@ -85,6 +85,7 @@ def _read_regular(path, limit, allow_larger=False):
             or (not allow_larger and before.st_size > limit)
             or getattr(before, "st_file_attributes", 0) & 0x400):
         raise ValueError("unsafe cache file")
+    before_change = stat_change_ns(before, path=path)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags)
     try:
@@ -103,12 +104,13 @@ def _read_regular(path, limit, allow_larger=False):
             remaining -= len(chunk)
         raw = b"".join(chunks)
         after = os.fstat(fd)
+        after_change = stat_change_ns(after, fd=fd)
     finally:
         os.close(fd)
-    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, stat_change_ns(st), st.st_mode)
+    stamp = lambda st, change: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, change, st.st_mode)
     if not allow_larger and len(raw) > limit:
         raise ValueError("oversized cache file")
-    if stamp(before) != stamp(after):
+    if stamp(before, before_change) != stamp(after, after_change):
         raise ValueError("cache file changed while reading")
     if not allow_larger and len(raw) != before.st_size:
         raise ValueError("cache file changed while reading")
@@ -738,10 +740,11 @@ class Analyzer:
                     total += len(block)
                     h.update(block)
                 after = os.fstat(fd)
+                after_change = stat_change_ns(after, fd=fd)
             finally:
                 os.close(fd)
-            stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, stat_change_ns(s), s.st_mode)
-            if total != st.st_size or stamp(st) != stamp(after):
+            stamp = lambda s, change: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, change, s.st_mode)
+            if total != st.st_size or stamp(st, changed) != stamp(after, after_change):
                 raise ValueError("file changed while reading")
             digest = h.hexdigest()
         self._memo_used[k] = digest

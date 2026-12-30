@@ -95,15 +95,15 @@ def _path(root, relative, parts=None):
     return current
 
 
-def _file_stamp(st):
-    return (st.st_size, st.st_mtime_ns, stat_change_ns(st), st.st_ino, st.st_mode, st.st_dev)
+def _file_stamp(st, change):
+    return (st.st_size, st.st_mtime_ns, change, st.st_ino, st.st_mode, st.st_dev)
 
 
-def _handle_stamp(st):
+def _handle_stamp(st, change):
     # Windows fstat may omit identity fields exposed by lstat.
     if os.name == "nt":
-        return (stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns)
-    return _file_stamp(st)
+        return (stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns, change)
+    return _file_stamp(st, change)
 
 
 def _file_info(path, relative, budget, check_secrets=True, *, before=None, parts=None,
@@ -120,9 +120,13 @@ def _file_info(path, relative, budget, check_secrets=True, *, before=None, parts
             raise UsageError("snapshot withheld a possible secret: " + clean_text(relative))
         if check_secrets and secret_bytes is None:
             secret_bytes = tuple(value.encode("utf-8") for value in secret_env_values())
+        before_change = stat_change_ns(before, path=path)
+        before_stamp = _handle_stamp(before, before_change)
         h = hashlib.sha256()
         with path.open("rb") as f:
-            if _handle_stamp(os.fstat(f.fileno())) != _handle_stamp(before):
+            fd = f.fileno()
+            opened = os.fstat(fd)
+            if _handle_stamp(opened, stat_change_ns(opened, fd=fd)) != before_stamp:
                 raise UsageError("a working file changed while being captured: " + clean_text(relative))
             first = f.read(min(MAX_SCAN_BYTES, budget + 1))
             if check_secrets and (scan_bytes(first) or any(value in first for value in secret_bytes)):
@@ -140,10 +144,13 @@ def _file_info(path, relative, budget, check_secrets=True, *, before=None, parts
                 if total > budget:
                     raise UsageError("snapshot exceeds the byte limit")
                 h.update(block)
-            if _handle_stamp(os.fstat(f.fileno())) != _handle_stamp(before):
+            after_handle = os.fstat(fd)
+            if _handle_stamp(after_handle, stat_change_ns(after_handle, fd=fd)) != before_stamp:
                 raise UsageError("a working file changed while being captured: " + clean_text(relative))
         after = path.lstat()
-        if (_file_stamp(before) != _file_stamp(after) or total != before.st_size
+        after_change = stat_change_ns(after, path=path)
+        if (_file_stamp(before, before_change) != _file_stamp(after, after_change)
+                or total != before.st_size
                 or stat.S_ISLNK(after.st_mode)
                 or getattr(after, "st_file_attributes", 0) & 0x400):
             raise UsageError("a working file changed while being captured: " + clean_text(relative))
@@ -375,17 +382,17 @@ def _reuse_fingerprint(root, diagnostics=None, max_seconds=REUSE_SCAN_SECONDS):
         if time.monotonic() >= deadline:
             raise ValueError("reuse time budget exceeded")
 
-    def stamp(st):
-        return (st.st_mode, st.st_size, st.st_mtime_ns, stat_change_ns(st),
+    def stamp(st, change):
+        return (st.st_mode, st.st_size, st.st_mtime_ns, change,
                 st.st_ino, st.st_dev, st.st_nlink, getattr(st, "st_file_attributes", 0))
 
-    def open_stamp(st):
+    def open_stamp(st, change):
         # Windows fstat may omit fields available via lstat (notably file
         # attributes). Keep the full path stamp before/after, but compare
         # only portable handle fields on Windows.
         if os.name == "nt":
-            return (stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns)
-        return stamp(st)
+            return (stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns, change)
+        return stamp(st, change)
 
     def visit(path, relative):
         nonlocal remaining, count
@@ -396,7 +403,9 @@ def _reuse_fingerprint(root, diagnostics=None, max_seconds=REUSE_SCAN_SECONDS):
         before = path.lstat()
         if stat.S_ISLNK(before.st_mode) or getattr(before, "st_file_attributes", 0) & 0x400:
             raise ValueError("linked checkout entry")
-        digest.update(json.dumps([relative, stamp(before)], ensure_ascii=True,
+        before_change = stat_change_ns(before, path=path)
+        before_stamp = stamp(before, before_change)
+        digest.update(json.dumps([relative, before_stamp], ensure_ascii=True,
                                  separators=(",", ":")).encode() + b"\0")
         if stat.S_ISDIR(before.st_mode):
             with os.scandir(path) as entries:
@@ -413,8 +422,11 @@ def _reuse_fingerprint(root, diagnostics=None, max_seconds=REUSE_SCAN_SECONDS):
                 raise ValueError("reuse byte limit")
             h = hashlib.sha256()
             size = 0
+            expected_handle = open_stamp(before, before_change)
             with path.open("rb") as stream:
-                if open_stamp(os.fstat(stream.fileno())) != open_stamp(before):
+                fd = stream.fileno()
+                opened = os.fstat(fd)
+                if open_stamp(opened, stat_change_ns(opened, fd=fd)) != expected_handle:
                     raise ValueError("checkout file changed")
                 while True:
                     check_time()
@@ -425,7 +437,8 @@ def _reuse_fingerprint(root, diagnostics=None, max_seconds=REUSE_SCAN_SECONDS):
                     if size > before.st_size:
                         raise ValueError("checkout file changed")
                     h.update(block)
-                if open_stamp(os.fstat(stream.fileno())) != open_stamp(before):
+                after_handle = os.fstat(fd)
+                if open_stamp(after_handle, stat_change_ns(after_handle, fd=fd)) != expected_handle:
                     raise ValueError("checkout file changed")
             if size != before.st_size:
                 raise ValueError("checkout file changed")
@@ -433,7 +446,8 @@ def _reuse_fingerprint(root, diagnostics=None, max_seconds=REUSE_SCAN_SECONDS):
             digest.update(h.digest())
         else:
             raise ValueError("unsupported checkout entry")
-        if stamp(path.lstat()) != stamp(before):
+        after = path.lstat()
+        if stamp(after, stat_change_ns(after, path=path)) != before_stamp:
             raise ValueError("checkout changed during fingerprint")
 
     try:

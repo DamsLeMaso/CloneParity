@@ -156,9 +156,9 @@ def analyze(coverage_raw, manifest_raw, expected_manifest, base, changes, blocke
                             "Priority is an early-feedback hint only; never use it to authorize merge."]}
 
 
-def _stamp(st):
+def _stamp(st, change):
     return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_nlink,
-            st.st_mtime_ns, stat_change_ns(st), getattr(st, "st_file_attributes", 0) & 0x400)
+            st.st_mtime_ns, change, getattr(st, "st_file_attributes", 0) & 0x400)
 
 
 def _read_external(root, path, limit):
@@ -167,6 +167,8 @@ def _read_external(root, path, limit):
     if (path.resolve().is_relative_to(root) or not stat.S_ISREG(st.st_mode)
             or st.st_size > limit or st.st_nlink != 1 or getattr(st, "st_file_attributes", 0) & 0x400):
         raise ValueError("expected bounded external regular evidence file")
+    before_change = stat_change_ns(st, path=path)
+    before_stamp = _stamp(st, before_change)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
@@ -174,7 +176,8 @@ def _read_external(root, path, limit):
         raise ValueError("evidence file changed or cannot be read safely") from exc
     try:
         opened = os.fstat(fd)
-        if _stamp(opened) != _stamp(st) or not stat.S_ISREG(opened.st_mode):
+        if (_stamp(opened, stat_change_ns(opened, fd=fd)) != before_stamp
+                or not stat.S_ISREG(opened.st_mode)):
             raise ValueError("evidence file changed")
         chunks = []
         remaining = limit + 1
@@ -186,9 +189,10 @@ def _read_external(root, path, limit):
             remaining -= len(chunk)
         raw = b"".join(chunks)
         after = os.fstat(fd)
+        after_stamp = _stamp(after, stat_change_ns(after, fd=fd))
     finally:
         os.close(fd)
-    if len(raw) != st.st_size or len(raw) > limit or _stamp(after) != _stamp(st):
+    if len(raw) != st.st_size or len(raw) > limit or after_stamp != before_stamp:
         raise ValueError("evidence file changed")
     return raw
 
