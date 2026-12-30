@@ -119,12 +119,13 @@ or execute the analysed code.
 
 Common options: `--repo PATH`, repeatable `--include GLOB`/`--exclude GLOB`,
 `--json`, `--budget N` (clamped to 64..200000), `--detail
-summary|signature|snippet|code`, `--fusion weighted|rrf`, `--language LANG`,
-`--kind KIND`, `--path PREFIX`, `--limit N`, `--focus PATH_OR_SYMBOL`,
-`--no-dependencies`, `--no-dedupe`. Invalid usage exits with code 4. Tokens are
-estimated as `ceil(chars / 4)` and metrics report tokens used, a naive baseline
-and the saved percentage. The MCP tools of the same names are documented in
-[MCP.md](MCP.md).
+summary|signature|snippet|code`, `--fusion rrf|weighted` (default `rrf`),
+`--language LANG`, `--kind KIND`, `--path PREFIX`, `--limit N`, `--focus
+PATH_OR_SYMBOL`, `--no-dependencies`, `--no-dedupe`; `context` also accepts
+`--no-architecture`, `--no-recent`, `--recent-commits N` and `--full-code`.
+Invalid usage exits with code 4. Tokens are estimated as `ceil(chars / 4)` and
+metrics report tokens used, a naive baseline and the saved percentage. The MCP
+tools of the same names are documented in [MCP.md](MCP.md).
 
 ## Exit codes
 

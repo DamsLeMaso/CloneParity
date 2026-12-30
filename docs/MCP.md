@@ -177,13 +177,14 @@ budgets and result counts. Results are advisory navigation, not proof.
 | `cloneparity_search` | `repo`, `query`, `limit`, `budget`, `detail`, `fusion`, `include`, `exclude` | Hybrid BM25F + symbol/path/graph ranking; supports `lang:`, `kind:`, `path:` filters in `query`. |
 | `cloneparity_symbol` | `repo`, `name`, `budget`, `detail`, `include_dependencies`, `include`, `exclude` | Find a symbol definition by name or qualified name and return bounded detail. |
 | `cloneparity_ast` | `repo`, `pattern`, `language`, `limit`, `include`, `exclude` | Structural AST search (Python, `$name`/`$*name`) or token-pattern search for other languages. |
-| `cloneparity_context` | `repo`, `query`, `focus`, `budget`, `detail`, `fusion`, `include_dependencies`, `include`, `exclude` | Progressive context for a task, with budget, optional focus and dependency hints. |
+| `cloneparity_context` | `repo`, `query`, `focus`, `budget`, `detail`, `fusion`, `language`, `include_dependencies`, `include_architecture`, `include_recent`, `recent_commits`, `full_code`, `dedupe`, `include`, `exclude` | Progressive context for a task, with budget, optional focus, dependency hints, architecture/cycle summary, recent Git changes, session continuity and optional full-file code. |
 
 All return text content and `structuredContent` with `metrics` (budget, tokens
 used, naive baseline, saved percentage). Detail levels are `summary`,
-`signature`, `snippet` and `code`; `fusion` is `weighted` (default) or `rrf`.
-The server keeps a per-session deduplication ledger: a code block already sent
-in the session is replaced by a short marker. Tokens are estimated as
+`signature`, `snippet` and `code`; `fusion` is `rrf` (default) or `weighted`.
+The server keeps a per-session, per-repository deduplication/continuity ledger:
+a code block already sent in the session for that repository is replaced by a
+short marker, and context responses can include recent session files/queries. Tokens are estimated as
 `ceil(chars / 4)`.
 
 ## What the agent should know
