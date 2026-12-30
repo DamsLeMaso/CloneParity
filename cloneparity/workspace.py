@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import secrets
 import shutil
 import stat
 from concurrent.futures import ThreadPoolExecutor
@@ -249,6 +250,69 @@ class Transfer:
 def _stamp(st) -> tuple:
     return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_nlink,
             st.st_mtime_ns, st.st_ctime_ns, getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
+
+
+def atomic_replace(target: Path, payload: bytes, expected, *, label: str) -> None:
+    """Replace ``target`` atomically, only if it still matches ``expected``.
+    ``expected`` is the lstat result read by the caller, or None if absent."""
+    if expected is not None:
+        if (not stat.S_ISREG(expected.st_mode) or expected.st_nlink != 1
+                or getattr(expected, "st_file_attributes", 0) & _REPARSE_POINT):
+            raise OSError(f"refusing to write {label} to unsafe path: {target}")
+        if not expected.st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH):
+            raise PermissionError(f"could not write {label}: {target}")
+    nofollow = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = None
+    tmp = None
+    try:
+        for _ in range(10):
+            candidate = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp")
+            try:
+                fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o666)
+                tmp = candidate
+                break
+            except FileExistsError:
+                continue
+        if fd is None:
+            raise OSError(f"could not write {label}: {target}")
+        view = memoryview(payload)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError(f"could not write {label}: {target}")
+            view = view[written:]
+        opened = os.fstat(fd)
+        if opened.st_size != len(payload):
+            raise OSError(f"could not write complete {label}: {target}")
+        if expected is not None:
+            mode = stat.S_IMODE(expected.st_mode)
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, mode)
+            else:
+                os.chmod(tmp, mode)
+        os.close(fd)
+        fd = None
+        try:
+            current = target.lstat()
+        except FileNotFoundError:
+            current = None
+        if expected is None:
+            if current is not None:
+                raise OSError(f"{label} path appeared while writing: {target}")
+        elif (current is None or current.st_dev != expected.st_dev or current.st_ino != expected.st_ino
+              or not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
+              or getattr(current, "st_file_attributes", 0) & _REPARSE_POINT):
+            raise OSError(f"{label} path changed while writing: {target}")
+        os.replace(tmp, target)
+        tmp = None
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def _digest(path: str, expected=None) -> bytes:

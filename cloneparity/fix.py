@@ -14,7 +14,7 @@ from pathlib import Path
 from .gitutil import GitError, git, git_returncode
 from .recommend import RUNNABLE, _arg, fix_plan
 from .secretscan import is_secret_name, scan_bytes
-from .workspace import is_link
+from .workspace import atomic_replace, is_link
 
 MAX_STAGED_BYTES = 10 << 20
 
@@ -36,7 +36,7 @@ def _read_worktreeinclude(target: Path):
         st = target.lstat()
     except FileNotFoundError:
         return None, ""
-    if (is_link(target) or not stat.S_ISREG(st.st_mode)
+    if (is_link(target) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
             or getattr(st, "st_file_attributes", 0) & 0x400):
         raise OSError(f"{target.name} is not a regular file")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
@@ -44,7 +44,7 @@ def _read_worktreeinclude(target: Path):
     try:
         opened = os.fstat(fd)
         if ((opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino)
-                or not stat.S_ISREG(opened.st_mode)):
+                or not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1):
             raise OSError(f"{target.name} changed while reading")
         chunks = []
         while chunk := os.read(fd, 1 << 20):
@@ -52,7 +52,7 @@ def _read_worktreeinclude(target: Path):
         after = os.fstat(fd)
     finally:
         os.close(fd)
-    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_mode)
+    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_nlink, s.st_mtime_ns, s.st_ctime_ns, s.st_mode)
     if stamp(st) != stamp(after) or after.st_size != len(b"".join(chunks)):
         raise OSError(f"{target.name} changed while reading")
     return st, b"".join(chunks).decode("utf-8")
@@ -66,27 +66,8 @@ def write_worktreeinclude(repo: Path, patterns: list[str]) -> list[str]:
     new = [p for p in patterns if p not in have]
     if new:
         prefix = "" if not existing or existing.endswith("\n") else "\n"
-        payload = (prefix + "# added by cloneparity\n" + "\n".join(new) + "\n").encode("utf-8")
-        nofollow = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-        if st is None:
-            try:
-                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o666)
-            except FileExistsError:
-                raise OSError(f"{target.name} appeared while updating") from None
-        else:
-            fd = os.open(target, os.O_WRONLY | os.O_APPEND | nofollow)
-            opened = os.fstat(fd)
-            if ((opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino)
-                    or not stat.S_ISREG(opened.st_mode)):
-                os.close(fd)
-                raise OSError(f"{target.name} changed while updating")
-        try:
-            view = memoryview(payload)
-            while view:
-                written = os.write(fd, view)
-                view = view[written:]
-        finally:
-            os.close(fd)
+        payload = (existing + prefix + "# added by cloneparity\n" + "\n".join(new) + "\n").encode("utf-8")
+        atomic_replace(target, payload, st, label=target.name)
     return new
 
 

@@ -231,6 +231,40 @@ def checkout(seed: Path, dest: Path, commit: str, layout: str) -> None:
     git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit], dest)
 
 
+def _read_hook(path: str, st: os.stat_result) -> bytes:
+    """Digest a regular hook without following a substituted link."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        opened = os.fstat(fd)
+        expected = (st.st_dev, st.st_ino, st.st_mode, st.st_size,
+                    st.st_mtime_ns, st.st_ctime_ns)
+        if (not stat.S_ISREG(opened.st_mode)
+                or (opened.st_dev, opened.st_ino, opened.st_mode, opened.st_size,
+                    opened.st_mtime_ns, opened.st_ctime_ns) != expected):
+            raise OSError(f"hook changed while reading: {path}")
+        content = hashlib.sha256()
+        size = 0
+        while block := os.read(fd, 1024 * 1024):
+            content.update(block)
+            size += len(block)
+        after = os.fstat(fd)
+    finally:
+        os.close(fd)
+    if (size != st.st_size
+            or (after.st_dev, after.st_ino, after.st_mode, after.st_size,
+                after.st_mtime_ns, after.st_ctime_ns) != expected):
+        raise OSError(f"hook changed while reading: {path}")
+    try:
+        current = os.lstat(path)
+    except FileNotFoundError:
+        raise OSError(f"hook changed while reading: {path}") from None
+    if (current.st_dev, current.st_ino, current.st_mode, current.st_size,
+            current.st_mtime_ns, current.st_ctime_ns) != expected:
+        raise OSError(f"hook changed while reading: {path}")
+    return content.digest()
+
+
 def git_state(dest: Path) -> str:
     """Fingerprint of the git state a command could change in a checkout:
     HEAD (commit and branch), refs (including the stash), configuration,
@@ -266,12 +300,9 @@ def git_state(dest: Path) -> str:
         for entry in entries:
             st = entry.stat(follow_symlinks=False)
             h.update(f"{name}/{entry.name}|{st.st_mode}|{st.st_size}|{st.st_mtime_ns}\n".encode())
-            if stat.S_ISREG(st.st_mode):
-                with open(entry.path, "rb") as stream:
-                    content = hashlib.sha256()
-                    for block in iter(lambda: stream.read(1024 * 1024), b""):
-                        content.update(block)
-                h.update(content.digest())
+            if (stat.S_ISREG(st.st_mode)
+                    and not getattr(st, "st_file_attributes", 0) & 0x400):
+                h.update(_read_hook(entry.path, st))
     return h.hexdigest()
 
 def _scan_tree(root: Path, writable: bool) -> bool:
