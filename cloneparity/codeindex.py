@@ -222,8 +222,36 @@ class CodeIndex:
                             candidates.append(symbol)
         else:
             needle = name.lower()
-            candidates = [s for syms in self.by_lower.values() for s in syms
-                          if needle in s["name"].lower() or needle in s["qualname"].lower()]
+            seen_ids: set[str] = set()
+            candidates = []
+            # Scan the unique lower-case keys rather than every symbol; the
+            # keys already group equal names, and sorting restores the
+            # path/line order callers previously observed.
+            for lower, syms in self.by_lower.items():
+                if needle in lower:
+                    for symbol in syms:
+                        if symbol["id"] not in seen_ids:
+                            seen_ids.add(symbol["id"])
+                            candidates.append(symbol)
+            for lower, syms in self.by_qual_lower.items():
+                if needle in lower:
+                    for symbol in syms:
+                        if symbol["id"] not in seen_ids:
+                            seen_ids.add(symbol["id"])
+                            candidates.append(symbol)
+            candidates.sort(key=lambda s: (s["path"], s["line"], s["qualname"]))
+        if exact:
+            needle = name.lower()
+            declaration_kinds = {"function", "class", "struct", "interface", "trait",
+                                 "enum", "type", "namespace", "module", "const", "variable"}
+            # Ambiguous short names are common (`url_for` as a public function
+            # and as a class method). Prefer the exact short name, top-level
+            # declarations, then definitions over methods/headings.
+            candidates.sort(key=lambda s: (
+                0 if s["name"].lower() == needle else 1,
+                0 if "." not in s["qualname"] else 1,
+                0 if s["kind"] in declaration_kinds else (1 if s["kind"] == "method" else 2),
+                s["path"], s["line"], s["qualname"]))
         out = []
         for symbol in candidates:
             if language and symbol["language"] != language:

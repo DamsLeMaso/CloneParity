@@ -25,7 +25,7 @@ MAX_SNIPPET_CHARS = 2400
 _VAR = "__cp_var_"
 _STAR = "__cp_star_"
 _IGNORED_FIELDS = {"ctx", "type_comment", "type_ignores", "type_params"}
-_OPTIONAL_FIELDS = {"annotation", "returns", "decorator_list"}
+_OPTIONAL_FIELDS = {"annotation", "returns", "decorator_list", "cause"}
 
 
 def _scan_python_pattern(pattern: str) -> str:

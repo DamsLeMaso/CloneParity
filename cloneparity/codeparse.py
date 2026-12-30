@@ -13,6 +13,7 @@ Python reference implementation and optional native accelerators.
 from __future__ import annotations
 
 import ast
+import heapq
 import re
 from dataclasses import dataclass, field
 
@@ -165,9 +166,19 @@ def _py_signature(node: ast.AST, name: str) -> str:
 
 
 def _py_callees(node: ast.AST) -> list[str]:
+    """Collect calls evaluated in this scope, not inside nested defs/classes.
+
+    Nested functions and classes are indexed as their own symbols and their
+    calls are attributed to those symbols, so an outer function must not
+    inherit every call from its nested scopes.
+    """
     names: list[str] = []
     seen: set[str] = set()
-    for child in ast.walk(node):
+    stack = list(reversed(list(ast.iter_child_nodes(node))))
+    while stack:
+        child = stack.pop()
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
         if isinstance(child, ast.Call):
             fn = child.func
             if isinstance(fn, ast.Name):
@@ -175,11 +186,90 @@ def _py_callees(node: ast.AST) -> list[str]:
             elif isinstance(fn, ast.Attribute):
                 name = fn.attr
             else:
-                continue
+                name = ""
             if name and name not in seen:
                 seen.add(name)
                 names.append(name)
+        stack.extend(reversed(list(ast.iter_child_nodes(child))))
     return names
+
+
+def _python_fallback(path: str, text: str, parsed: ParsedFile) -> None:
+    """Best-effort declarations/imports for a file the AST parser rejected.
+
+    This is a line-oriented fallback, not a full parse: it recovers top-level
+    and nested ``class``/``def`` declarations and imports so a single syntax
+    error does not make an otherwise navigable file invisible.
+    """
+    lines = text.splitlines()
+    if not lines:
+        return
+    indents: list[int | None] = []
+    for line in lines:
+        stripped = line.strip()
+        indents.append(len(line) - len(line.lstrip()) if stripped else None)
+    # For each line, the next non-blank line with indentation <= this line.
+    next_le = [len(lines)] * len(lines)
+    stack: list[int] = []
+    for idx in range(len(lines) - 1, -1, -1):
+        indent = indents[idx]
+        if indent is None:
+            continue
+        while stack and (indents[stack[-1]] is not None and indents[stack[-1]] > indent):
+            stack.pop()
+        next_le[idx] = stack[-1] if stack else len(lines)
+        stack.append(idx)
+
+    def end_line(start: int) -> int:
+        j = next_le[start]
+        while j > start + 1 and not lines[j - 1].strip():
+            j -= 1
+        return max(start + 1, j)
+
+    scope_stack: list[tuple[int, str, str]] = []  # (indent, qualname, kind)
+    for idx, line in enumerate(lines):
+        if len(parsed.symbols) >= MAX_SYMBOLS_PER_FILE:
+            break
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = indents[idx] or 0
+        while scope_stack and indent <= scope_stack[-1][0]:
+            scope_stack.pop()
+        parent_qual = scope_stack[-1][1] if scope_stack else ""
+        parent_kind = scope_stack[-1][2] if scope_stack else ""
+        match = re.match(r"^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(", stripped)
+        if match:
+            name = match.group(1)
+            qual = f"{parent_qual}.{name}" if parent_qual else name
+            kind = "method" if parent_kind == "class" else "function"
+            sig = _clip(stripped.rstrip(":").rstrip())
+            parsed.symbols.append(_symbol(name, qual, kind, idx + 1, end_line(idx), sig, "", parent_qual))
+            scope_stack.append((indent, qual, kind))
+            continue
+        match = re.match(r"^class\s+([A-Za-z_]\w*)", stripped)
+        if match:
+            name = match.group(1)
+            qual = f"{parent_qual}.{name}" if parent_qual else name
+            sig = _clip(stripped.rstrip(":").rstrip())
+            parsed.symbols.append(_symbol(name, qual, "class", idx + 1, end_line(idx), sig, "", parent_qual))
+            scope_stack.append((indent, qual, "class"))
+            continue
+        match = re.match(r"^import\s+(.+)", stripped)
+        if match:
+            for part in match.group(1).split(","):
+                module = part.strip().split(" as ")[0].strip()
+                if module:
+                    parsed.imports.append({"module": module, "level": 0, "names": []})
+            continue
+        match = re.match(r"^from\s+(\.*[\w.]*)\s+import\s+(.+)", stripped)
+        if match:
+            module = match.group(1)
+            level = len(module) - len(module.lstrip("."))
+            names = [part.strip().split(" as ")[0].strip()
+                     for part in match.group(2).strip("()").split(",")]
+            parsed.imports.append({"module": module.lstrip("."), "level": level,
+                                   "names": [name for name in names if name]})
 
 
 def parse_python(path: str, text: str) -> ParsedFile:
@@ -188,6 +278,10 @@ def parse_python(path: str, text: str) -> ParsedFile:
         tree = ast.parse(text, filename=path)
     except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
         parsed.errors.append(type(exc).__name__)
+        try:
+            _python_fallback(path, text, parsed)
+        except (RecursionError, MemoryError):
+            pass
         return parsed
     imports: list[dict] = []
     for node in ast.walk(tree):
@@ -199,7 +293,7 @@ def parse_python(path: str, text: str) -> ParsedFile:
                             "names": [alias.name for alias in node.names]})
     parsed.imports = imports
 
-    def add_scope(body: list[ast.stmt], prefix: str, parent: str) -> None:
+    def add_scope(body: list[ast.stmt], prefix: str, parent: str, parent_kind: str) -> None:
         for node in body:
             if len(parsed.symbols) >= MAX_SYMBOLS_PER_FILE:
                 return
@@ -211,30 +305,23 @@ def parse_python(path: str, text: str) -> ParsedFile:
                 for base in node.bases:
                     if isinstance(base, ast.Name):
                         parsed.refs.append([qual, base.id])
-                add_scope(node.body, qual, qual)
+                add_scope(node.body, qual, qual, "class")
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 qual = f"{prefix}.{node.name}" if prefix else node.name
-                kind = "method" if parent and _parent_is_class(parsed, parent) else "function"
+                kind = "method" if parent_kind == "class" else "function"
                 parsed.symbols.append(_symbol(
                     node.name, qual, kind, node.lineno, getattr(node, "end_lineno", node.lineno) or node.lineno,
                     _py_signature(node, node.name), _doc_first_line(ast.get_docstring(node)), parent))
                 for callee in _py_callees(node):
                     parsed.refs.append([qual, callee])
                 # Nested functions/classes are indexed with their enclosing qualified name.
-                add_scope(node.body, qual, qual)
+                add_scope(node.body, qual, qual, kind)
 
     try:
-        add_scope(tree.body, "", "")
+        add_scope(tree.body, "", "", "")
     except (RecursionError, MemoryError):
         parsed.errors.append("RecursionError")
     return parsed
-
-
-def _parent_is_class(parsed: ParsedFile, qualname: str) -> bool:
-    for symbol in parsed.symbols:
-        if symbol["qualname"] == qualname:
-            return symbol["kind"] == "class"
-    return False
 
 
 # ---------------------------------------------------------------------------
@@ -403,6 +490,18 @@ class _Source:
         self.language = language
         self.tokens = tokenize(text, language)
         self.match = _match_brackets(self.tokens)
+        # Bracket nesting depth before each token, computed once so class-body
+        # membership checks stay O(1) instead of rescanning the token prefix.
+        depth_before: list[int] = []
+        depth = 0
+        for tok in self.tokens:
+            depth_before.append(depth)
+            if tok.kind == "punct":
+                if tok.value in "([{":
+                    depth += 1
+                elif tok.value in ")]}":
+                    depth = max(0, depth - 1)
+        self.depth_before = depth_before
 
     def sig(self, start: int, end: int) -> str:
         if start < 0 or end >= len(self.tokens) or start > end:
@@ -429,6 +528,12 @@ def _call_refs(src: _Source, symbols: list[dict]) -> list[list[str]]:
                    "interface", "impl", "type", "macro_rules", "namespace", "module",
                    "public", "private", "protected", "static", "async", "pub", "unsafe"}
     tokens = src.tokens
+    # Sweep call lines against symbol spans with a heap keyed by span length:
+    # the shortest active span is the innermost enclosing symbol.
+    heap: list[tuple[int, int, int, str]] = []
+    span_pos = 0
+    owner_line = -1
+    owner_qual = ""
     for idx, tok in enumerate(tokens):
         if tok.kind != "ident" or tok.value in _CALL_KEYWORDS:
             continue
@@ -443,11 +548,17 @@ def _call_refs(src: _Source, symbols: list[dict]) -> list[list[str]]:
                 continue
             if prev.value in ("pub", "unsafe") and idx >= 2 and tokens[idx - 2].value in ("fn", "func", "function"):
                 continue
-        caller, best = "", 10 ** 9
-        for start, end, qual in spans:
-            if start <= tok.line <= end and (end - start) < best:
-                caller, best = qual, end - start
-        refs.append([caller, tok.value])
+        line = tok.line
+        if line != owner_line:
+            while span_pos < len(spans) and spans[span_pos][0] <= line:
+                start, end, qual = spans[span_pos]
+                heapq.heappush(heap, (end - start, span_pos, end, qual))
+                span_pos += 1
+            while heap and heap[0][2] < line:
+                heapq.heappop(heap)
+            owner_qual = heap[0][3] if heap else ""
+            owner_line = line
+        refs.append([owner_qual, tok.value])
     return refs
 
 
@@ -569,27 +680,31 @@ def parse_js(path: str, text: str, language: str) -> ParsedFile:
             j = i + 1 if value == "function" else i + 2
             if j < n and toks[j].value == "*":
                 j += 1
-            if j < n and toks[j].kind == "ident" and j + 1 < n and toks[j + 1].value == "(":
+            if j < n and toks[j].kind == "ident":
                 name = toks[j].value
-                pclose = src.close(j + 1)
-                if pclose > j + 1:
-                    brace = pclose + 1
-                    # Optional return type annotation before the body.
-                    while brace < n and toks[brace].value not in ("{", ";"):
-                        if toks[brace].value == "(" and brace in src.match:
-                            brace = src.match[brace] + 1
-                            continue
-                        brace += 1
-                    if brace < n and toks[brace].value == "{":
-                        close = src.close(brace)
-                        end_idx = close if close > brace else brace
-                    else:
-                        end_idx = pclose
-                    parent = _enclosing_range(class_ranges, i)
-                    qual = f"{parent}.{name}" if parent else name
-                    add_symbol(name, qual, "method" if parent else "function", i, end_idx, start, brace - 1, parent)
-                    i = max(end_idx, i + 1)
-                    continue
+                param_open = j + 1
+                if param_open < n and toks[param_open].value == "<":
+                    param_open = _skip_js_type_params(toks, param_open, n)
+                if param_open < n and toks[param_open].value == "(":
+                    pclose = src.close(param_open)
+                    if pclose > param_open:
+                        brace = pclose + 1
+                        # Optional return type annotation before the body.
+                        while brace < n and toks[brace].value not in ("{", ";"):
+                            if toks[brace].value == "(" and brace in src.match:
+                                brace = src.match[brace] + 1
+                                continue
+                            brace += 1
+                        if brace < n and toks[brace].value == "{":
+                            close = src.close(brace)
+                            end_idx = close if close > brace else brace
+                        else:
+                            end_idx = pclose
+                        parent = _enclosing_range(class_ranges, i)
+                        qual = f"{parent}.{name}" if parent else name
+                        add_symbol(name, qual, "method" if parent else "function", i, end_idx, start, brace - 1, parent)
+                        i = max(end_idx, i + 1)
+                        continue
         # Arrow / function expression assigned to a variable: const name = (...) => ...
         if value in ("const", "let", "var") and i + 1 < n and toks[i + 1].kind == "ident":
             name = toks[i + 1].value
@@ -605,16 +720,15 @@ def parse_js(path: str, text: str, language: str) -> ParsedFile:
                     k += 1
                     if k < n and toks[k].kind == "ident":
                         k += 1
+                if k < n and toks[k].value == "<":
+                    # Generic arrow function: `const compose = <T>(...) => ...`
+                    k = _skip_js_type_params(toks, k, n)
                 params_open = k
                 if k < n and toks[k].value == "(":
                     pclose = src.close(k)
                     if pclose > k:
-                        after = pclose + 1
-                        if after < n and toks[after].value == ":":
-                            after += 1
-                            while after < n and toks[after].value not in ("=>", ";", "{"):
-                                after += 1
-                        if after < n and toks[after].value in ("=>", "{"):
+                        after = _js_arrow_after_params(toks, pclose, n)
+                        if after >= 0 and toks[after].value in ("=>", "{"):
                             if toks[after].value == "=>":
                                 end_idx = _js_expression_end(src, after + 1)
                             else:
@@ -693,18 +807,49 @@ def _innermost_class(ranges, index):
 
 def _at_class_body_depth(src: _Source, body_open: int, index: int) -> bool:
     """True when ``index`` is directly inside the class body, not a nested block."""
+    if index <= body_open or index >= len(src.depth_before):
+        return False
+    return src.depth_before[index] == src.depth_before[body_open] + 1
+
+
+def _skip_js_type_params(toks, start: int, n: int) -> int:
+    """Return the index just after a balanced ``<...>`` type parameter list."""
     depth = 0
-    for j in range(body_open + 1, index):
-        tok = src.tokens[j]
-        if tok.kind != "punct":
-            continue
-        if tok.value in "([{":
+    j = start
+    while j < n:
+        value = toks[j].value
+        if value == "<":
             depth += 1
-        elif tok.value in ")]}":
-            if depth == 0:
-                return False
+        elif value == ">":
             depth -= 1
-    return depth == 0
+            if depth == 0:
+                return j + 1
+        elif value in (";", "{", "}"):
+            return start
+        j += 1
+    return start
+
+
+def _js_arrow_after_params(toks, pclose: int, n: int) -> int:
+    """Find the top-level ``=>`` or body ``{`` after an arrow's parameter list."""
+    after = pclose + 1
+    if after >= n:
+        return -1
+    if toks[after].value != ":":
+        return after
+    j = after + 1
+    depth = 0
+    while j < n:
+        value = toks[j].value
+        if value in ("(", "[", "<"):
+            depth += 1
+        elif value in (")", "]", ">"):
+            if depth > 0:
+                depth -= 1
+        elif depth == 0 and value in ("=>", "{", ";"):
+            return j
+        j += 1
+    return -1
 
 
 def _js_expression_end(src: _Source, start: int) -> int:

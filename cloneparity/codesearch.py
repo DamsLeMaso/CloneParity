@@ -198,8 +198,18 @@ class Retriever:
         self.b = b
         self.paths = sorted(index.files)
         self.path_tokens = {path: _path_tokens(path) for path in self.paths}
+        self._build_path_index()
         self._build_bm25()
         self._build_symbol_index()
+
+    def _build_path_index(self) -> None:
+        self.path_exact: dict[str, set[str]] = {}
+        self.path_trigram: dict[str, set[str]] = {}
+        for path in self.paths:
+            for token in set(self.path_tokens.get(path) or ()):
+                self.path_exact.setdefault(token, set()).add(path)
+                if len(token) >= 3:
+                    self.path_trigram.setdefault(token[:3], set()).add(path)
 
     # -- index construction -------------------------------------------------
     def _build_bm25(self) -> None:
@@ -238,20 +248,31 @@ class Retriever:
         self.sym_name_tokens: list[set[str]] = []
         self.sym_qual_tokens: list[set[str]] = []
         self.sym_sig_tokens: list[set[str]] = []
+        self.sym_by_lower_name: dict[str, list[int]] = {}
+        self.sym_by_lower_qual: dict[str, list[int]] = {}
         for idx, symbol in enumerate(self.index.symbols):
             name_tokens = tokenize_code(symbol["name"])
             qual_tokens = tokenize_code(symbol["qualname"])
             sig_tokens = set(tokenize_code(symbol["signature"] + " " + symbol["doc"]))
-            self.sym_lower_names.append(symbol["name"].lower())
-            self.sym_lower_quals.append(symbol["qualname"].lower())
+            name_lower = symbol["name"].lower()
+            qual_lower = symbol["qualname"].lower()
+            self.sym_lower_names.append(name_lower)
+            self.sym_lower_quals.append(qual_lower)
             self.sym_name_tokens.append(set(name_tokens))
             self.sym_qual_tokens.append(set(qual_tokens))
             self.sym_sig_tokens.append(sig_tokens)
+            self.sym_by_lower_name.setdefault(name_lower, []).append(idx)
+            self.sym_by_lower_qual.setdefault(qual_lower, []).append(idx)
             for term in set(name_tokens) | set(qual_tokens) | sig_tokens:
                 self.sym_by_term.setdefault(term, []).append(idx)
 
     def invalidate(self) -> None:
-        pass
+        """Rebuild derived search structures from the current index."""
+        self.paths = sorted(self.index.files)
+        self.path_tokens = {path: _path_tokens(path) for path in self.paths}
+        self._build_path_index()
+        self._build_bm25()
+        self._build_symbol_index()
 
     # -- signals ------------------------------------------------------------
     def _bm25_scores(self, terms: list[str]) -> dict[str, float]:
@@ -279,9 +300,13 @@ class Retriever:
         # not the snake/camel-split tokens (so `compute_total` still gets the
         # exact-name bonus).
         if lowered and " " not in lowered:
-            for idx, name_lower in enumerate(self.sym_lower_names):
-                if lowered in name_lower or lowered in self.sym_lower_quals[idx]:
-                    candidates.add(idx)
+            # Scan the unique lower-case keys instead of every symbol.
+            for name_lower, indices in self.sym_by_lower_name.items():
+                if lowered in name_lower:
+                    candidates.update(indices)
+            for qual_lower, indices in self.sym_by_lower_qual.items():
+                if lowered in qual_lower:
+                    candidates.update(indices)
         scores: dict[str, float] = {}
         matched: dict[str, list[tuple[float, dict]]] = {}
         for idx in sorted(candidates):
@@ -294,7 +319,9 @@ class Retriever:
             name_lower = self.sym_lower_names[idx]
             qual_lower = self.sym_lower_quals[idx]
             if lowered and (name_lower == lowered or qual_lower == lowered):
-                score += 6.0
+                # An exact identifier declaration is much stronger evidence
+                # than many test/helper names merely containing the substring.
+                score += 12.0
             elif lowered and lowered in name_lower:
                 score += 2.5
             for term in sorted(term_set):
@@ -309,32 +336,43 @@ class Retriever:
             # Prefer definitions over headings/docs when scores tie.
             if symbol["kind"] == "heading":
                 score *= 0.4
-            scores[symbol["path"]] = scores.get(symbol["path"], 0.0) + score
             matched.setdefault(symbol["path"], []).append((score, symbol))
         ranked: dict[str, list[dict]] = {}
         for path, items in matched.items():
             items.sort(key=lambda pair: (-pair[0], pair[1]["line"], pair[1]["qualname"]))
+            # Aggregate a file's symbols with diminishing returns: one strong
+            # declaration should not be buried under many weak incidental
+            # matches in a large test or utility file.
+            top = items[0][0]
+            rest = sum(score for score, _ in items[1:])
+            scores[path] = top + min(0.5 * top, 0.25 * rest)
             ranked[path] = [item[1] for item in items[:8]]
         return scores, ranked
 
     def _path_scores(self, terms: list[str], path_filter: str | None = None) -> dict[str, float]:
-        scores: dict[str, float] = {}
+        counts: dict[str, float] = {}
         term_set = set(terms)
-        for path in self.paths:
+        for term in term_set:
+            exact = self.path_exact.get(term, ())
+            for path in exact:
+                counts[path] = counts.get(path, 0.0) + 1.0
+            if len(term) >= 3:
+                exact_set = exact if isinstance(exact, set) else set(exact)
+                for path in self.path_trigram.get(term[:3], ()):
+                    if path in exact_set:
+                        continue
+                    tokens = self.path_tokens.get(path) or ()
+                    if any(tok.startswith(term) for tok in tokens):
+                        counts[path] = counts.get(path, 0.0) + 0.5
+        scores: dict[str, float] = {}
+        for path, count in counts.items():
             if path_filter and not path.startswith(path_filter):
                 continue
             tokens = self.path_tokens.get(path) or ()
             if not tokens:
                 continue
-            count = 0
-            for term in term_set:
-                if term in tokens:
-                    count += 1
-                elif any(tok.startswith(term) for tok in tokens if len(term) >= 3):
-                    count += 0.5
-            if count:
-                # Shorter, focused paths get a small bonus.
-                scores[path] = count * (1.0 + 1.0 / (1.0 + len(tokens) / 8.0))
+            # Shorter, focused paths get a small bonus.
+            scores[path] = count * (1.0 + 1.0 / (1.0 + len(tokens) / 8.0))
         return scores
 
     def _graph_scores(self, base: dict[str, float], depth: int = DEFAULT_DEPTH,
@@ -378,6 +416,33 @@ class Retriever:
             return {}
         return {key: value / top for key, value in scores.items()}
 
+    def _exact_definition_boost(self, query: str, allowed: set[str] | None,
+                                kind: str | None = None) -> dict[str, float]:
+        """Small fusion bonus for files declaring an exact identifier query.
+
+        Without it, a large test/helper file with many symbols merely
+        containing the term can outrank the single exact declaration.
+        """
+        lowered = query.lower()
+        declaration_kinds = {"function", "class", "struct", "interface", "trait",
+                             "enum", "type", "namespace", "module", "const", "variable"}
+        boost: dict[str, float] = {}
+        candidates = list(self.index.by_lower.get(lowered, []))
+        candidates.extend(self.index.by_qual_lower.get(lowered, []))
+        for symbol in candidates:
+            path = symbol["path"]
+            if allowed is not None and path not in allowed:
+                continue
+            if kind and symbol["kind"] != kind:
+                continue
+            if symbol["kind"] == "heading":
+                continue
+            top_level = "." not in symbol["qualname"] and symbol["kind"] in declaration_kinds
+            strength = 0.25 if top_level else 0.15
+            if strength > boost.get(path, 0.0):
+                boost[path] = strength
+        return boost
+
     def rank(self, query: str, *, limit: int = DEFAULT_LIMIT, language: str | None = None,
              kind: str | None = None, path_prefix: str | None = None,
              fusion: str = "weighted", boost_paths: dict[str, float] | None = None,
@@ -416,6 +481,9 @@ class Retriever:
         bm25_n = self._normalize(bm25)
         sym_n = self._normalize(symbol_scores)
         path_n = self._normalize(path_scores)
+        exact_boost: dict[str, float] = {}
+        if len(raw_words) == 1 and raw_words[0] and " " not in raw_words[0]:
+            exact_boost = self._exact_definition_boost(raw_words[0], allowed, kind)
         base: dict[str, float] = {}
         for path in set(bm25_n) | set(sym_n) | set(path_n):
             base[path] = 0.58 * bm25_n.get(path, 0.0) + 0.27 * sym_n.get(path, 0.0) + 0.15 * path_n.get(path, 0.0)
@@ -430,6 +498,9 @@ class Retriever:
                 parts = {"bm25": bm25_n.get(path, 0.0), "symbol": sym_n.get(path, 0.0),
                          "path": path_n.get(path, 0.0), "graph": graph_n.get(path, 0.0)}
                 score = 0.50 * parts["bm25"] + 0.25 * parts["symbol"] + 0.10 * parts["path"] + 0.15 * parts["graph"]
+                if path in exact_boost:
+                    score += exact_boost[path]
+                    parts["exact"] = exact_boost[path]
                 if path in boost:
                     score += 0.25 * min(1.0, max(0.0, boost[path]))
                     parts["focus"] = min(1.0, max(0.0, boost[path]))
@@ -455,6 +526,10 @@ class Retriever:
             for path, value in boost.items():
                 if allowed is None or path in allowed:
                     rrf[path] = rrf.get(path, 0.0) + 0.25 * value / (k + 1)
+            top_raw = max(rrf.values()) if rrf else 0.0
+            if top_raw > 0:
+                for path, strength in exact_boost.items():
+                    rrf[path] = rrf.get(path, 0.0) + strength * top_raw
             top = max(rrf.values()) if rrf else 1.0
             for path, value in rrf.items():
                 parts = {"bm25": bm25_n.get(path, 0.0), "symbol": sym_n.get(path, 0.0),

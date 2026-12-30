@@ -515,6 +515,83 @@ class CodeEngineAuditTests(unittest.TestCase):
         self.assertIn("return total", full["text"])
         self.assertNotIn("already sent", full["text"])
 
+    def test_python_nested_callees_and_syntax_error_fallback(self):
+        repo = self.root / "pyfallback"
+        repo.mkdir()
+        self.write_repo(repo, {
+            "pkg/helpers.py": "def load():\n    return 1\n",
+            "pkg/nested.py": (
+                "def outer():\n"
+                "    outer_call()\n"
+                "    def inner():\n"
+                "        inner_call()\n"
+                "    inner()\n"
+                "    return 1\n"
+            ),
+            "pkg/broken.py": (
+                "from .helpers import load\n"
+                "def usable():\n"
+                "    return load()\n"
+                "class Broken(:\n"
+                "    def method(self):\n"
+                "        pass\n"
+            ),
+        })
+        index = build_index(repo, cache=False)
+        refs = index.files["pkg/nested.py"]["refs"]
+        outer_calls = {callee for caller, callee in refs if caller == "outer"}
+        inner_calls = {callee for caller, callee in refs if caller == "outer.inner"}
+        self.assertIn("outer_call", outer_calls)
+        self.assertIn("inner", outer_calls)
+        self.assertNotIn("inner_call", outer_calls)
+        self.assertIn("inner_call", inner_calls)
+        broken = index.files["pkg/broken.py"]
+        self.assertIn("SyntaxError", broken["errors"])
+        self.assertIn("usable", [s["name"] for s in broken["symbols"]])
+        self.assertIn("Broken.method", [s["qualname"] for s in broken["symbols"]])
+        self.assertIn("pkg/helpers.py", index.dependencies("pkg/broken.py"))
+
+    def test_exact_symbol_ranking_and_generic_arrow_parser(self):
+        repo = self.root / "ranking"
+        repo.mkdir()
+        self.write_repo(repo, {
+            "src/helpers.py": "def url_for(endpoint):\n    return endpoint\n",
+            "tests/test_url.py": "".join(
+                f"def url_for_helper_{n}():\n    return {n}\n\n" for n in range(20)
+            ),
+            "web/compose.ts": (
+                "export const compose = <C extends Context, E = Env>(\n"
+                "  middleware: Function[],\n"
+                "  onError?: ErrorHandler<E>\n"
+                "): (context: C) => Promise<C> => {\n"
+                "  return async (context: C) => context\n"
+                "}\n"
+            ),
+        })
+        index = build_index(repo, cache=False)
+        retriever = get_retriever(repo, cache=False)[1]
+        ranked = retriever.search("url_for", limit=5, detail="summary")
+        self.assertEqual(ranked["data"]["results"][0]["path"], "src/helpers.py")
+        matches = retriever.symbol("url_for", detail="signature")
+        self.assertEqual(matches["data"]["matches"][0]["path"], "src/helpers.py")
+        compose = index.find_symbols("compose", exact=True)
+        self.assertEqual([s["path"] for s in compose], ["web/compose.ts"])
+        self.assertEqual(compose[0]["kind"], "function")
+
+    def test_retriever_invalidate_rebuilds_derived_indexes(self):
+        repo = self.root / "invalidate"
+        repo.mkdir()
+        self.write_repo(repo, {"a.py": "def alpha():\n    return 1\n"})
+        index = build_index(repo, cache=False)
+        retriever = get_retriever(repo, cache=False)[1]
+        from cloneparity.codesearch import retriever_for
+        retriever = retriever_for(index)
+        self.assertEqual(retriever.search("uniqueterm", detail="summary")["data"]["results"], [])
+        index.texts["a.py"] = "def beta():\n    return uniqueterm\n"
+        retriever.invalidate()
+        found = retriever.search("uniqueterm", detail="summary")["data"]["results"]
+        self.assertEqual(found[0]["path"], "a.py")
+
     def test_mcp_session_ledgers_are_isolated_per_repository(self):
         content = "def compute(value):\n    total = value * 2\n    return total\n"
         repo1 = self.root / "one"
