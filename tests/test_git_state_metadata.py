@@ -185,6 +185,66 @@ class GitStateReadIdentityTests(unittest.TestCase):
         with self.assertRaises(OSError):
             self.state()
 
+    def test_head_reparse_point_on_handle_is_refused_portably(self):
+        real_open = os.open
+        real_fstat = os.fstat
+        head_fds = []
+
+        def tracking_open(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            if Path(path) == self.head:
+                head_fds.append(fd)
+            return fd
+
+        def lying_fstat(fd):
+            st = real_fstat(fd)
+            if fd in head_fds:
+                return stat_view(st, st_file_attributes=0x400)
+            return st
+
+        with patch("cloneparity.gitutil.os.open", side_effect=tracking_open), \
+                patch("cloneparity.gitutil.os.fstat", side_effect=lying_fstat):
+            with self.assertRaises(OSError):
+                self.state()
+
+    def test_head_directory_is_refused(self):
+        self.head.unlink()
+        self.head.mkdir()
+        with self.assertRaises(OSError):
+            self.state()
+
+    def test_hooks_reparse_folder_is_refused(self):
+        hooks = self.git / "hooks"
+        hooks.mkdir()
+        real_lstat = Path.lstat
+
+        def lying_lstat(path, *args, **kwargs):
+            st = real_lstat(path, *args, **kwargs)
+            if path == hooks:
+                return stat_view(st, st_file_attributes=0x400)
+            return st
+
+        with patch.object(Path, "lstat", lying_lstat):
+            with self.assertRaises(OSError):
+                self.state()
+
+    def test_hook_change_at_final_lstat_is_refused(self):
+        hooks = self.git / "hooks"
+        hooks.mkdir()
+        hook = hooks / "pre-commit"
+        hook.write_bytes(b"exit 0\n")
+        real_lstat = os.lstat
+
+        def lying_lstat(path, *args, **kwargs):
+            st = real_lstat(path, *args, **kwargs)
+            if Path(path) == hook:
+                return stat_view(st, st_mtime_ns=st.st_mtime_ns + 1)
+            return st
+
+        with patch("cloneparity.gitutil.os.lstat", side_effect=lying_lstat):
+            with self.assertRaises(OSError):
+                self.state()
+
 
 if __name__ == "__main__":
     unittest.main()

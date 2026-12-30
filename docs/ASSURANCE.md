@@ -194,8 +194,9 @@ and keep full validation mandatory, even if no issues are found. Limits:
 20,000 scanned files, 64 MiB total, 1 MiB per scanned file, 500,000 edges;
 only the first 100 issues are included, with the full count. Unsupported
 snapshot layouts and read budgets fail rather than silently omit inputs.
-The CLI can optionally expose the adjacency graph; MCP returns compact
-impact data with `cloneparity_infer`. Source stability is checked using the
+The CLI can optionally expose the adjacency graph (`--graph`), and
+`cloneparity_infer` accepts the same opt-in as `graph: true`; by default MCP
+returns compact impact data. Source stability is checked using the
 existing working-snapshot mechanism, not a filesystem sandbox or lock.
 
 References: [Pants inference limitations](https://www.pantsbuild.org/stable/docs/using-pants/key-concepts/targets-and-build-files),

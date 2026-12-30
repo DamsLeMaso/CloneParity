@@ -125,12 +125,15 @@ TOOLS.append({
     "title": "Discover advisory Python, .NET, TypeScript or Rust dependency impact",
     "description": ("Read tracked and non-ignored working files without importing or executing code. "
                     "Infer Python imports or .NET, TypeScript and Cargo manifest edges and report "
-                    "reverse-transitive impact, ambiguous and unknown inputs. Advisory only; "
+                    "reverse-transitive impact, ambiguous and unknown inputs. Set graph=true to also "
+                    "return the bounded static adjacency list (dependencies). Advisory only; "
                     "never skip full validation based on this graph."),
     "inputSchema": {"type": "object", "properties": {
         "repo": {"type": "string"},
         "language": {"type": "string", "enum": ["python", "dotnet", "typescript", "rust"]},
-        "source_roots": {"type": "array", "items": {"type": "string"}}
+        "source_roots": {"type": "array", "items": {"type": "string"}},
+        "graph": {"type": "boolean", "default": False,
+                  "description": "Include the static adjacency list (dependencies) in structuredContent."}
     }, "required": ["repo", "language"], "additionalProperties": False},
     "annotations": {"readOnlyHint": True, "openWorldHint": False}
 })
@@ -249,7 +252,8 @@ def call_tool(name: str, args: dict, log=None, cancel=None) -> dict:
         from .infer_workflow import infer
         from .workflow import _redact
         data = _redact(infer(repo, _get(args, "language", str),
-                             _get(args, "source_roots", list, []), cancel=cancel))
+                             _get(args, "source_roots", list, []),
+                             _get(args, "graph", bool, False), cancel=cancel))
         return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=True)}],
                 "structuredContent": data, "isError": False}
     if name == "cloneparity_assurance_plan":

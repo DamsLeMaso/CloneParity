@@ -94,7 +94,7 @@ class SecretTests(unittest.TestCase):
 class PathTests(unittest.TestCase):
     def test_safe_rel(self):
         self.assertEqual(safe_rel("a/b.txt"), "a/b.txt")
-        for bad in ["../x", "a/../../x", "/etc/passwd", "C:/x", "a\\b", ""]:
+        for bad in ["../x", "a/../../x", "/etc/passwd", "C:/x", "a\\b", "", ".", "./"]:
             with self.assertRaises(ValueError, msg=bad):
                 safe_rel(bad)
 

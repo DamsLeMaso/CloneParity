@@ -59,6 +59,9 @@ class InferWorkflowTests(unittest.TestCase):
         reply = call_tool("cloneparity_infer", {"repo": str(self.root), "language": "python"})
         self.assertEqual(reply["structuredContent"]["affected"], data["affected"])
         self.assertNotIn("dependencies", reply["structuredContent"])
+        mapped = call_tool("cloneparity_infer", {"repo": str(self.root), "language": "python", "graph": True})
+        self.assertEqual(mapped["structuredContent"]["affected"], data["affected"])
+        self.assertEqual(mapped["structuredContent"]["dependencies"], data["dependencies"])
         self.assertEqual(self.git("status", "--porcelain", "--ignored"), before)
 
     def test_dotnet_impact_and_budget(self):

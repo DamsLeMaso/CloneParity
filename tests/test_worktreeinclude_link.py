@@ -32,17 +32,22 @@ class WorktreeIncludeLinkTests(unittest.TestCase):
         self.repo.mkdir()
         self.outside = base / "outside.txt"
         self.outside.write_text("keep me\n", encoding="utf-8")
+        self.target = self.repo / ".worktreeinclude"
+
+    def make_symlink(self):
         try:
-            (self.repo / ".worktreeinclude").symlink_to(self.outside)
+            self.target.symlink_to(self.outside)
         except OSError:
             self.skipTest("symlinks unavailable")
 
     def test_direct_write_refuses_symlink(self):
+        self.make_symlink()
         with self.assertRaises(OSError):
             write_worktreeinclude(self.repo, ["app.local.json"])
         self.assertEqual(self.outside.read_text(encoding="utf-8"), "keep me\n")
 
     def test_apply_fixes_reports_skipped_and_leaves_target(self):
+        self.make_symlink()
         done = apply_fixes(self.repo, [{"kind": "ignored", "path": "app.local.json", "fix": "copy"}])
         self.assertEqual(done["worktreeinclude"], [])
         self.assertIn(".worktreeinclude", done["skipped"])
@@ -50,8 +55,7 @@ class WorktreeIncludeLinkTests(unittest.TestCase):
         self.assertTrue(os.path.islink(self.repo / ".worktreeinclude"))
 
     def test_direct_write_refuses_hardlink(self):
-        target = self.repo / ".worktreeinclude"
-        target.unlink()
+        target = self.target
         try:
             os.link(self.outside, target)
         except OSError:
@@ -61,8 +65,7 @@ class WorktreeIncludeLinkTests(unittest.TestCase):
         self.assertEqual(self.outside.read_text(encoding="utf-8"), "keep me\n")
 
     def test_failed_write_keeps_existing_file_and_removes_temporary(self):
-        target = self.repo / ".worktreeinclude"
-        target.unlink()
+        target = self.target
         target.write_text("keep\n", encoding="utf-8")
         real_write = os.write
 
@@ -79,8 +82,7 @@ class WorktreeIncludeLinkTests(unittest.TestCase):
         self.assertEqual([p.name for p in self.repo.iterdir()], [".worktreeinclude"])
 
     def test_reparse_point_on_open_handle_is_refused(self):
-        target = self.repo / ".worktreeinclude"
-        target.unlink()
+        target = self.target
         target.write_text("keep\n", encoding="utf-8")
         real_fstat = os.fstat
         calls = [0]
@@ -98,9 +100,49 @@ class WorktreeIncludeLinkTests(unittest.TestCase):
         self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
         self.assertEqual([p.name for p in self.repo.iterdir()], [".worktreeinclude"])
 
+    def test_reparse_point_after_read_is_refused(self):
+        target = self.target
+        target.write_text("keep\n", encoding="utf-8")
+        real_fstat = os.fstat
+        calls = [0]
+
+        def lying_fstat(fd):
+            st = real_fstat(fd)
+            calls[0] += 1
+            if calls[0] == 2:
+                return stat_view(st, st_file_attributes=0x400)
+            return st
+
+        with patch("cloneparity.fix.os.fstat", side_effect=lying_fstat):
+            with self.assertRaises(OSError):
+                write_worktreeinclude(self.repo, ["app.local.json"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
+
+    def test_reparse_point_from_lstat_is_refused(self):
+        target = self.target
+        target.write_text("keep\n", encoding="utf-8")
+        real_lstat = Path.lstat
+
+        def lying_lstat(path, *args, **kwargs):
+            st = real_lstat(path, *args, **kwargs)
+            if path == target:
+                return stat_view(st, st_file_attributes=0x400)
+            return st
+
+        with patch.object(Path, "lstat", lying_lstat):
+            with self.assertRaises(OSError):
+                write_worktreeinclude(self.repo, ["app.local.json"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
+
+    def test_creates_missing_file_atomically(self):
+        added = write_worktreeinclude(self.repo, ["app.local.json"])
+        self.assertEqual(added, ["app.local.json"])
+        self.assertEqual(self.target.read_text(encoding="utf-8"),
+                         "# added by cloneparity\napp.local.json\n")
+        self.assertEqual([p.name for p in self.repo.iterdir()], [".worktreeinclude"])
+
     def test_file_replaced_between_lstat_and_open_is_refused(self):
-        target = self.repo / ".worktreeinclude"
-        target.unlink()
+        target = self.target
         target.write_text("keep\n", encoding="utf-8")
         real_open = os.open
         swapped = [False]
@@ -120,8 +162,7 @@ class WorktreeIncludeLinkTests(unittest.TestCase):
         self.assertEqual([p.name for p in self.repo.iterdir()], [".worktreeinclude"])
 
     def test_change_between_read_and_replace_keeps_concurrent_content(self):
-        target = self.repo / ".worktreeinclude"
-        target.unlink()
+        target = self.target
         target.write_text("keep\n", encoding="utf-8")
         from cloneparity import fix
         real_read = fix._read_worktreeinclude

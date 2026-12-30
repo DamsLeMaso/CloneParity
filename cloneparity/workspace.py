@@ -58,7 +58,8 @@ def matches(path: str, patterns: Sequence[str]) -> bool:
 def safe_rel(rel: str) -> str:
     """Validate a repository-relative POSIX path; raise ValueError otherwise."""
     p = PurePosixPath(rel)
-    if (not rel or p.is_absolute() or ".." in p.parts or rel.startswith(("/", "\\"))
+    if (not rel or not p.parts or p.is_absolute() or ".." in p.parts
+            or rel.startswith(("/", "\\"))
             or ":" in p.parts[0] or "\\" in rel):
         raise ValueError(f"unsafe path: {rel!r}")
     return p.as_posix()
@@ -302,8 +303,9 @@ def atomic_replace(target: Path, payload: bytes, expected, *, label: str,
             raise OSError(f"could not write complete {label}: {target}")
         if expected is not None:
             mode = stat.S_IMODE(expected.st_mode)
-            if hasattr(os, "fchmod"):
-                os.fchmod(fd, mode)
+            fchmod = getattr(os, "fchmod", None)
+            if fchmod is not None:
+                fchmod(fd, mode)
             else:
                 os.chmod(tmp, mode)
         os.close(fd)
@@ -315,6 +317,25 @@ def atomic_replace(target: Path, payload: bytes, expected, *, label: str,
         if expected is None:
             if current is not None:
                 raise OSError(f"{label} path appeared while writing: {target}")
+            # Publish without clobbering a path that appears after the check.
+            # Linking (POSIX and NTFS) or renaming on Windows refuses an
+            # existing destination atomically; the temporary name is removed
+            # by the finally block below.
+            try:
+                os.link(tmp, target)
+            except FileExistsError:
+                raise OSError(f"{label} path appeared while writing: {target}") from None
+            except OSError as exc:
+                if os.name != "nt":
+                    raise
+                try:
+                    os.rename(tmp, target)
+                except FileExistsError:
+                    raise OSError(f"{label} path appeared while writing: {target}") from None
+                except OSError:
+                    raise exc from None
+                tmp = None
+            return
         else:
             if (current is None or _unsafe_expected(current)
                     or _stamp(current) != _stamp(expected)):
@@ -352,6 +373,7 @@ def _digest(path: str, expected=None) -> bytes:
         opened = os.fstat(fd)
         expected_stamp = _stamp(expected) if expected is not None else None
         if (not stat.S_ISREG(opened.st_mode)
+                or getattr(opened, "st_file_attributes", 0) & _REPARSE_POINT
                 or (expected_stamp is not None and _stamp(opened) != expected_stamp)):
             raise OSError("file changed while being hashed")
         digest = hashlib.blake2b(digest_size=20)
@@ -376,7 +398,8 @@ def _digest(path: str, expected=None) -> bytes:
         after = os.fstat(fd)
     finally:
         os.close(fd)
-    if expected_stamp is not None and _stamp(after) != expected_stamp:
+    if (getattr(after, "st_file_attributes", 0) & _REPARSE_POINT
+            or (expected_stamp is not None and _stamp(after) != expected_stamp)):
         raise OSError("file changed while being hashed")
     return digest.digest()
 

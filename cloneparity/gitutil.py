@@ -409,7 +409,8 @@ def git_state(dest: Path) -> str:
             raise OSError(f"{name} appeared while inspecting: {folder}")
         for entry in entries:
             st = entry.stat(follow_symlinks=False)
-            h.update(f"{name}/{entry.name}|{st.st_mode}|{st.st_size}|{st.st_mtime_ns}\n".encode())
+            h.update(f"{name}/{entry.name}|{st.st_mode}|{st.st_size}|{st.st_mtime_ns}"
+                     f"|{st.st_nlink}|{getattr(st, 'st_file_attributes', 0)}\n".encode())
             if stat.S_ISLNK(st.st_mode):
                 # A command can repoint a link while preserving its timestamp.
                 h.update(os.fsencode(os.readlink(entry.path)) + b"\0")
