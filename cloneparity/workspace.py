@@ -315,24 +315,40 @@ def atomic_replace(target: Path, payload: bytes, expected, *, label: str) -> Non
                 pass
 
 
+_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+
+
 def _digest(path: str, expected=None) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
+    fd = os.open(path, _READ_FLAGS)
     try:
         opened = os.fstat(fd)
+        expected_stamp = _stamp(expected) if expected is not None else None
         if (not stat.S_ISREG(opened.st_mode)
-                or (expected is not None and _stamp(opened) != _stamp(expected))):
+                or (expected_stamp is not None and _stamp(opened) != expected_stamp)):
             raise OSError("file changed while being hashed")
         digest = hashlib.blake2b(digest_size=20)
-        while True:
-            block = os.read(fd, 1 << 20)
-            if not block:
-                break
-            digest.update(block)
+        if expected is not None:
+            # The stamp comparison below catches growth, truncation or any
+            # replacement, so the expected length can be read without probing EOF.
+            remaining = expected.st_size
+            while remaining > 0:
+                block = os.read(fd, min(1 << 20, remaining))
+                if not block:
+                    break
+                remaining -= len(block)
+                digest.update(block)
+            if remaining:
+                raise OSError("file changed while being hashed")
+        else:
+            while True:
+                block = os.read(fd, 1 << 20)
+                if not block:
+                    break
+                digest.update(block)
         after = os.fstat(fd)
     finally:
         os.close(fd)
-    if expected is not None and _stamp(after) != _stamp(expected):
+    if expected_stamp is not None and _stamp(after) != expected_stamp:
         raise OSError("file changed while being hashed")
     return digest.digest()
 
@@ -354,6 +370,11 @@ def snapshot(root: Path) -> dict[str, tuple]:
         with os.scandir(folder) as entries:
             for entry in entries:
                 rel = prefix + entry.name
+                # On POSIX the directory entry type is known without a stat;
+                # regular files are statted when they are hashed below.
+                if os.name != "nt" and entry.is_file(follow_symlinks=False):
+                    files.append((rel, entry.path))
+                    continue
                 st = entry.stat(follow_symlinks=False)
                 if entry.is_symlink():
                     found[rel] = ("link", os.readlink(entry.path))
@@ -369,12 +390,21 @@ def snapshot(root: Path) -> dict[str, tuple]:
 
     def read(item: tuple[str, str]) -> tuple:
         st = os.lstat(item[1])
-        if not stat.S_ISREG(st.st_mode) or _stamp(st)[-1]:
+        if (not stat.S_ISREG(st.st_mode)
+                or getattr(st, "st_file_attributes", 0) & _REPARSE_POINT):
             raise OSError("file changed type while snapshotting")
         return "file", *common(st), st.st_size, st.st_nlink, st.st_mtime_ns, _digest(item[1], st)
+
+    def read_batch(batch: list[tuple[str, str]]) -> list[tuple[str, tuple]]:
+        return [(rel, read((rel, path))) for rel, path in batch]
+
+    # Submit a bounded number of batches instead of one future per file:
+    # installed packages can hold thousands of tiny files.
+    batches = [files[i:i + 64] for i in range(0, len(files), 64)]
     with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
-        for (rel, _), state in zip(files, pool.map(read, files, chunksize=64)):
-            found[rel] = state
+        for batch in pool.map(read_batch, batches):
+            for rel, state in batch:
+                found[rel] = state
     return found
 
 

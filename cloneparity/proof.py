@@ -13,6 +13,7 @@ import shutil
 import stat
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -72,43 +73,59 @@ def _relative(value):
     return parts
 
 
-def _path(root, relative):
+def _path(root, relative, parts=None):
+    parts = _relative(relative) if parts is None else parts
     current = root
-    for part in _relative(relative):
-        if current.exists() and not current.is_dir():
-            raise UsageError("file/directory transition is not supported by proof snapshots")
+    try:
+        root_stat = os.stat(current)
+    except FileNotFoundError:
+        root_stat = None
+    if root_stat is not None and not stat.S_ISDIR(root_stat.st_mode):
+        raise UsageError("file/directory transition is not supported by proof snapshots")
+    for index, part in enumerate(parts):
         current = current / part
-        if is_link(current):
+        try:
+            st = os.lstat(current)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
             raise UsageError("snapshot contains a symlink or junction: " + clean_text(relative))
+        if index + 1 < len(parts) and not stat.S_ISDIR(st.st_mode):
+            raise UsageError("file/directory transition is not supported by proof snapshots")
     return current
 
 
-def _file_info(path, relative, budget, check_secrets=True):
+def _file_stamp(st):
+    return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_mode, st.st_dev)
+
+
+def _handle_stamp(st):
+    # Windows fstat may omit identity fields exposed by lstat.
+    if os.name == "nt":
+        return (stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns)
+    return _file_stamp(st)
+
+
+def _file_info(path, relative, budget, check_secrets=True, *, before=None, parts=None,
+               secret_bytes=None):
     try:
-        before = path.lstat()
+        parts = _relative(relative) if parts is None else parts
+        if before is None:
+            before = path.lstat()
         if not stat.S_ISREG(before.st_mode):
             raise UsageError("snapshot requires regular files: " + clean_text(relative))
         if before.st_size > budget:
             raise UsageError("snapshot exceeds the byte limit; review changes or raise --max-mib")
-        if check_secrets and any(is_secret_name(part) for part in _relative(relative)):
+        if check_secrets and any(is_secret_name(part) for part in parts):
             raise UsageError("snapshot withheld a possible secret: " + clean_text(relative))
+        if check_secrets and secret_bytes is None:
+            secret_bytes = tuple(value.encode("utf-8") for value in secret_env_values())
         h = hashlib.sha256()
-        total = 0
-        def stamp(st):
-            return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_mode, st.st_dev)
-
-        def handle_stamp(st):
-            # Windows fstat may omit identity fields exposed by lstat.
-            if os.name == "nt":
-                return (stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns)
-            return stamp(st)
-
         with path.open("rb") as f:
-            if handle_stamp(os.fstat(f.fileno())) != handle_stamp(before):
+            if _handle_stamp(os.fstat(f.fileno())) != _handle_stamp(before):
                 raise UsageError("a working file changed while being captured: " + clean_text(relative))
             first = f.read(min(MAX_SCAN_BYTES, budget + 1))
-            if check_secrets and (scan_bytes(first) or any(
-                    value.encode("utf-8") in first for value in secret_env_values())):
+            if check_secrets and (scan_bytes(first) or any(value in first for value in secret_bytes)):
                 raise UsageError("snapshot withheld possible secret contents: " + clean_text(relative))
             total = len(first)
             if total > budget:
@@ -123,10 +140,12 @@ def _file_info(path, relative, budget, check_secrets=True):
                 if total > budget:
                     raise UsageError("snapshot exceeds the byte limit")
                 h.update(block)
-            if handle_stamp(os.fstat(f.fileno())) != handle_stamp(before):
+            if _handle_stamp(os.fstat(f.fileno())) != _handle_stamp(before):
                 raise UsageError("a working file changed while being captured: " + clean_text(relative))
         after = path.lstat()
-        if (stamp(before) != stamp(after) or total != before.st_size or is_link(path)):
+        if (_file_stamp(before) != _file_stamp(after) or total != before.st_size
+                or stat.S_ISLNK(after.st_mode)
+                or getattr(after, "st_file_attributes", 0) & 0x400):
             raise UsageError("a working file changed while being captured: " + clean_text(relative))
         executable = os.name != "nt" and bool(before.st_mode & stat.S_IXUSR)
         return total, h.hexdigest(), executable
@@ -196,12 +215,21 @@ def _reject_replace_refs(root):
 
 
 def _capture(root, limit):
-    _reject_replace_refs(root)
-    commit = head_commit(root)
-    if gitlinks(root) or uses_lfs(root):
-        raise UsageError("proof snapshots do not yet support repositories with submodules or Git LFS")
-    staged, untracked = _checked_index(root, include_untracked=True)
-    modified = {path for _, path in changed_paths(root)}
+    # Read-only inspections are independent; run them together so starting
+    # Git once per question does not serialize snapshot capture.
+    with ThreadPoolExecutor(6) as pool:
+        replace_future = pool.submit(_reject_replace_refs, root)
+        commit_future = pool.submit(head_commit, root)
+        links_future = pool.submit(gitlinks, root)
+        lfs_future = pool.submit(uses_lfs, root)
+        index_future = pool.submit(_checked_index, root, include_untracked=True)
+        changed_future = pool.submit(changed_paths, root)
+        replace_future.result()
+        commit = commit_future.result()
+        if links_future.result() or lfs_future.result():
+            raise UsageError("proof snapshots do not yet support repositories with submodules or Git LFS")
+        staged, untracked = index_future.result()
+        modified = {path for _, path in changed_future.result()}
     paths = modified | untracked
     if len(paths) > MAX_FILES:
         raise UsageError("proof snapshot exceeds the 10000 changed-path limit")
@@ -210,10 +238,12 @@ def _capture(root, limit):
         _check_case_collisions(paths)
     entries = []
     remaining = limit
+    secret_bytes = None
     for relative in paths:
+        parts = _relative(relative)
         try:
-            path = _path(root, relative)
-            path.lstat()
+            path = _path(root, relative, parts)
+            before = path.lstat()
         except FileNotFoundError:
             if relative in untracked:
                 raise UsageError("untracked file disappeared during capture")
@@ -221,14 +251,19 @@ def _capture(root, limit):
             continue
         except OSError as exc:
             raise UsageError("cannot inspect snapshot file: " + clean_text(relative)) from exc
-        size, digest, executable = _file_info(path, relative, remaining)
+        if secret_bytes is None:
+            secret_bytes = tuple(value.encode("utf-8") for value in secret_env_values())
+        size, digest, executable = _file_info(
+            path, relative, remaining, before=before, parts=parts, secret_bytes=secret_bytes)
         entries.append(Entry(relative, "untracked" if relative in untracked else "changed",
                              size, digest, executable))
         remaining -= size
     # Check HEAD again after reading the index: it can move during that scan.
-    if head_commit(root) != commit or _checked_index(root) != staged or head_commit(root) != commit:
-        raise UsageError("HEAD or index changed during snapshot capture")
-    _reject_replace_refs(root)
+    with ThreadPoolExecutor(1) as pool:
+        replace_future = pool.submit(_reject_replace_refs, root)
+        if head_commit(root) != commit or _checked_index(root) != staged or head_commit(root) != commit:
+            raise UsageError("HEAD or index changed during snapshot capture")
+        replace_future.result()
     return Snapshot(commit, tuple(entries), hashlib.sha256(staged.encode("utf-8")).hexdigest())
 
 def _private_seed(root, work, commit):
