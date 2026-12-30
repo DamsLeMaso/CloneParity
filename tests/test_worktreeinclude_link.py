@@ -5,12 +5,22 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cloneparity.fix import apply_fixes, write_worktreeinclude
+
+
+def stat_view(st, **changes):
+    values = {name: getattr(st, name, 0) for name in
+              ("st_dev", "st_ino", "st_mode", "st_size", "st_nlink",
+               "st_mtime_ns", "st_ctime_ns")}
+    values["st_file_attributes"] = getattr(st, "st_file_attributes", 0)
+    values.update(changes)
+    return SimpleNamespace(**values)
 
 
 class WorktreeIncludeLinkTests(unittest.TestCase):
@@ -66,6 +76,65 @@ class WorktreeIncludeLinkTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 write_worktreeinclude(self.repo, ["app.local.json"])
         self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
+        self.assertEqual([p.name for p in self.repo.iterdir()], [".worktreeinclude"])
+
+    def test_reparse_point_on_open_handle_is_refused(self):
+        target = self.repo / ".worktreeinclude"
+        target.unlink()
+        target.write_text("keep\n", encoding="utf-8")
+        real_fstat = os.fstat
+        calls = [0]
+
+        def lying_fstat(fd):
+            st = real_fstat(fd)
+            calls[0] += 1
+            if calls[0] == 1:
+                return stat_view(st, st_file_attributes=0x400)
+            return st
+
+        with patch("cloneparity.fix.os.fstat", side_effect=lying_fstat):
+            with self.assertRaises(OSError):
+                write_worktreeinclude(self.repo, ["app.local.json"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
+        self.assertEqual([p.name for p in self.repo.iterdir()], [".worktreeinclude"])
+
+    def test_file_replaced_between_lstat_and_open_is_refused(self):
+        target = self.repo / ".worktreeinclude"
+        target.unlink()
+        target.write_text("keep\n", encoding="utf-8")
+        real_open = os.open
+        swapped = [False]
+
+        def swap_then_open(path, flags, *args, **kwargs):
+            if not swapped[0] and Path(path) == target:
+                swapped[0] = True
+                target.unlink()
+                target.write_text("other\n", encoding="utf-8")
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch("cloneparity.fix.os.open", side_effect=swap_then_open):
+            with self.assertRaises(OSError):
+                write_worktreeinclude(self.repo, ["app.local.json"])
+        self.assertTrue(swapped[0])
+        self.assertEqual(target.read_text(encoding="utf-8"), "other\n")
+        self.assertEqual([p.name for p in self.repo.iterdir()], [".worktreeinclude"])
+
+    def test_change_between_read_and_replace_keeps_concurrent_content(self):
+        target = self.repo / ".worktreeinclude"
+        target.unlink()
+        target.write_text("keep\n", encoding="utf-8")
+        from cloneparity import fix
+        real_read = fix._read_worktreeinclude
+
+        def read_then_change(path):
+            st, text = real_read(path)
+            target.write_text("keep\nconcurrent\n", encoding="utf-8")
+            return st, text
+
+        with patch("cloneparity.fix._read_worktreeinclude", side_effect=read_then_change):
+            with self.assertRaises(OSError):
+                write_worktreeinclude(self.repo, ["app.local.json"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep\nconcurrent\n")
         self.assertEqual([p.name for p in self.repo.iterdir()], [".worktreeinclude"])
 
 

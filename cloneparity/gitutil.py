@@ -231,17 +231,24 @@ def checkout(seed: Path, dest: Path, commit: str, layout: str) -> None:
     git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit], dest)
 
 
+def _metadata_stamp(st) -> tuple:
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_nlink,
+            st.st_mtime_ns, st.st_ctime_ns, getattr(st, "st_file_attributes", 0) & 0x400)
+
+
 def _read_hook(path: str, st: os.stat_result) -> bytes:
     """Digest a regular hook without following a substituted link."""
+    if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+            or getattr(st, "st_file_attributes", 0) & 0x400):
+        raise OSError(f"hook is not a regular file: {path}")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags)
     try:
         opened = os.fstat(fd)
-        expected = (st.st_dev, st.st_ino, st.st_mode, st.st_size,
-                    st.st_mtime_ns, st.st_ctime_ns)
-        if (not stat.S_ISREG(opened.st_mode)
-                or (opened.st_dev, opened.st_ino, opened.st_mode, opened.st_size,
-                    opened.st_mtime_ns, opened.st_ctime_ns) != expected):
+        expected = _metadata_stamp(st)
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or getattr(opened, "st_file_attributes", 0) & 0x400
+                or _metadata_stamp(opened) != expected):
             raise OSError(f"hook changed while reading: {path}")
         content = hashlib.sha256()
         size = 0
@@ -251,18 +258,69 @@ def _read_hook(path: str, st: os.stat_result) -> bytes:
         after = os.fstat(fd)
     finally:
         os.close(fd)
-    if (size != st.st_size
-            or (after.st_dev, after.st_ino, after.st_mode, after.st_size,
-                after.st_mtime_ns, after.st_ctime_ns) != expected):
+    if (size != st.st_size or not stat.S_ISREG(after.st_mode) or after.st_nlink != 1
+            or getattr(after, "st_file_attributes", 0) & 0x400
+            or _metadata_stamp(after) != expected):
         raise OSError(f"hook changed while reading: {path}")
     try:
         current = os.lstat(path)
     except FileNotFoundError:
         raise OSError(f"hook changed while reading: {path}") from None
-    if (current.st_dev, current.st_ino, current.st_mode, current.st_size,
-            current.st_mtime_ns, current.st_ctime_ns) != expected:
+    if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
+            or getattr(current, "st_file_attributes", 0) & 0x400
+            or _metadata_stamp(current) != expected):
         raise OSError(f"hook changed while reading: {path}")
     return content.digest()
+
+
+def _read_git_file(path: Path, label: str) -> bytes | None:
+    """Read one Git metadata file, or return None only when it is really absent."""
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        # Confirm absence through the read path so an access error can never
+        # be reported as a missing file.  A file appearing here is a race.
+        try:
+            path.read_bytes()
+        except FileNotFoundError:
+            return None
+        raise OSError(f"{label} appeared while inspecting: {path}")
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+            or getattr(st, "st_file_attributes", 0) & 0x400):
+        raise OSError(f"{label} is not a regular file: {path}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        raise OSError(f"{label} changed while reading: {path}") from None
+    try:
+        opened = os.fstat(fd)
+        expected = _metadata_stamp(st)
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or getattr(opened, "st_file_attributes", 0) & 0x400
+                or _metadata_stamp(opened) != expected):
+            raise OSError(f"{label} changed while reading: {path}")
+        chunks = []
+        size = 0
+        while block := os.read(fd, 1024 * 1024):
+            chunks.append(block)
+            size += len(block)
+        after = os.fstat(fd)
+    finally:
+        os.close(fd)
+    if (size != st.st_size or not stat.S_ISREG(after.st_mode) or after.st_nlink != 1
+            or getattr(after, "st_file_attributes", 0) & 0x400
+            or _metadata_stamp(after) != expected):
+        raise OSError(f"{label} changed while reading: {path}")
+    try:
+        current = path.lstat()
+    except FileNotFoundError:
+        raise OSError(f"{label} changed while reading: {path}") from None
+    if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
+            or getattr(current, "st_file_attributes", 0) & 0x400
+            or _metadata_stamp(current) != expected):
+        raise OSError(f"{label} changed while reading: {path}")
+    return b"".join(chunks)
 
 
 def _git_path(repo: Path, name: str) -> str:
@@ -324,17 +382,31 @@ def git_state(dest: Path) -> str:
     flags = [e for e in _z(index) if e[:1] == "S" or e[:1].islower()]
     h.update("\0".join(flags).encode("utf-8", "replace") + b"\0")
     for name, path in (("HEAD", head_path), ("shallow", shallow_path)):
-        try:
-            h.update(Path(dest, path).read_bytes() + b"\0")
-        except FileNotFoundError:
+        data = _read_git_file(Path(dest, path), name)
+        if data is None:
             h.update(f"no {name}\0".encode())
+        else:
+            h.update(data + b"\0")
     for name, path in (("hooks", hooks), ("info", info)):
         folder = Path(dest, path)
         try:
-            entries = sorted(os.scandir(folder), key=lambda e: e.name)
+            folder_st = folder.lstat()
         except FileNotFoundError:
-            h.update(f"{name}: missing\n".encode())
-            continue
+            folder_st = None
+        if folder_st is not None and (
+                stat.S_ISLNK(folder_st.st_mode) or not stat.S_ISDIR(folder_st.st_mode)
+                or getattr(folder_st, "st_file_attributes", 0) & 0x400):
+            raise OSError(f"{name} is not a regular directory: {folder}")
+        try:
+            with os.scandir(folder) as scan:
+                entries = sorted(scan, key=lambda e: e.name)
+        except FileNotFoundError:
+            if folder_st is None:
+                h.update(f"{name}: missing\n".encode())
+                continue
+            raise OSError(f"{name} changed while inspecting: {folder}") from None
+        if folder_st is None:
+            raise OSError(f"{name} appeared while inspecting: {folder}")
         for entry in entries:
             st = entry.stat(follow_symlinks=False)
             h.update(f"{name}/{entry.name}|{st.st_mode}|{st.st_size}|{st.st_mtime_ns}\n".encode())
@@ -344,6 +416,12 @@ def git_state(dest: Path) -> str:
             elif (stat.S_ISREG(st.st_mode)
                     and not getattr(st, "st_file_attributes", 0) & 0x400):
                 h.update(_read_hook(entry.path, st))
+        try:
+            after_folder = folder.lstat()
+        except FileNotFoundError:
+            raise OSError(f"{name} changed while inspecting: {folder}") from None
+        if _metadata_stamp(after_folder) != _metadata_stamp(folder_st):
+            raise OSError(f"{name} changed while inspecting: {folder}")
     return h.hexdigest()
 
 def _scan_tree(root: Path, writable: bool) -> bool:

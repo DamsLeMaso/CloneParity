@@ -252,15 +252,31 @@ def _stamp(st) -> tuple:
             st.st_mtime_ns, st.st_ctime_ns, getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
 
 
-def atomic_replace(target: Path, payload: bytes, expected, *, label: str) -> None:
+def _digest_bytes(payload: bytes) -> bytes:
+    return hashlib.blake2b(payload, digest_size=20).digest()
+
+
+def _unsafe_expected(st) -> bool:
+    return (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+            or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_POINT))
+
+
+def atomic_replace(target: Path, payload: bytes, expected, *, label: str,
+                   expected_digest: bytes | None = None) -> None:
     """Replace ``target`` atomically, only if it still matches ``expected``.
-    ``expected`` is the lstat result read by the caller, or None if absent."""
+    ``expected`` is the lstat result read by the caller, or None if absent.
+    When given, ``expected_digest`` is the content digest of the existing
+    file at the time ``expected`` was read.  Without it the current content
+    is fingerprinted before writing so a concurrent in-place edit is still
+    detected.  A rename never writes through a link or into a shared inode,
+    and the target is re-checked immediately before it is replaced."""
     if expected is not None:
-        if (not stat.S_ISREG(expected.st_mode) or expected.st_nlink != 1
-                or getattr(expected, "st_file_attributes", 0) & _REPARSE_POINT):
+        if _unsafe_expected(expected):
             raise OSError(f"refusing to write {label} to unsafe path: {target}")
         if not expected.st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH):
             raise PermissionError(f"could not write {label}: {target}")
+        if expected_digest is None:
+            expected_digest = _digest(str(target), expected)
     nofollow = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = None
     tmp = None
@@ -299,10 +315,22 @@ def atomic_replace(target: Path, payload: bytes, expected, *, label: str) -> Non
         if expected is None:
             if current is not None:
                 raise OSError(f"{label} path appeared while writing: {target}")
-        elif (current is None or current.st_dev != expected.st_dev or current.st_ino != expected.st_ino
-              or not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
-              or getattr(current, "st_file_attributes", 0) & _REPARSE_POINT):
-            raise OSError(f"{label} path changed while writing: {target}")
+        else:
+            if (current is None or _unsafe_expected(current)
+                    or _stamp(current) != _stamp(expected)):
+                raise OSError(f"{label} path changed while writing: {target}")
+            try:
+                unchanged = _digest(str(target), expected) == expected_digest
+            except OSError:
+                unchanged = False
+            if not unchanged:
+                raise OSError(f"{label} content changed while writing: {target}")
+            try:
+                final = target.lstat()
+            except FileNotFoundError:
+                final = None
+            if final is None or _unsafe_expected(final) or _stamp(final) != _stamp(expected):
+                raise OSError(f"{label} path changed while writing: {target}")
         os.replace(tmp, target)
         tmp = None
     finally:

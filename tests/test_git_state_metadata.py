@@ -1,9 +1,30 @@
 """Unreadable Git metadata must not look absent."""
+import os
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from cloneparity.gitutil import git_state
+
+NAMES = ("HEAD", "shallow", "hooks", "info")
+COMBINED = ["rev-parse", *(a for n in NAMES for a in ("--git-path", n))]
+
+
+def stat_view(st, **changes):
+    values = {name: getattr(st, name, 0) for name in
+              ("st_dev", "st_ino", "st_mode", "st_size", "st_nlink",
+               "st_mtime_ns", "st_ctime_ns")}
+    values["st_file_attributes"] = getattr(st, "st_file_attributes", 0)
+    values.update(changes)
+    return SimpleNamespace(**values)
+
+
+def fake_git(args, cwd, check=True):
+    if args == COMBINED:
+        return "".join(f".git/{name}\n" for name in NAMES)
+    return ""
 
 
 class GitStateMetadataTests(unittest.TestCase):
@@ -25,3 +46,145 @@ class GitStateMetadataTests(unittest.TestCase):
                 patch.object(Path, "read_bytes", side_effect=FileNotFoundError), \
                 patch("cloneparity.gitutil.os.scandir", side_effect=FileNotFoundError):
             self.assertEqual(len(git_state(Path("."))), 64)
+
+
+class GitStateReadIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "repo"
+        self.git = self.root / ".git"
+        self.git.mkdir(parents=True)
+        self.head = self.git / "HEAD"
+        self.head.write_bytes(b"ref: refs/heads/main\n")
+
+    def state(self):
+        with patch("cloneparity.gitutil.git", side_effect=fake_git):
+            return git_state(self.root)
+
+    def test_head_permission_error_is_not_absent(self):
+        real_open = os.open
+
+        def deny(path, flags, *args, **kwargs):
+            if Path(path) == self.head:
+                raise PermissionError("denied")
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch("cloneparity.gitutil.git", side_effect=fake_git), \
+                patch("cloneparity.gitutil.os.open", side_effect=deny):
+            with self.assertRaises(PermissionError):
+                git_state(self.root)
+
+    def test_head_open_vanishing_after_lstat_is_not_absent(self):
+        real_open = os.open
+
+        def vanish(path, flags, *args, **kwargs):
+            if Path(path) == self.head:
+                raise FileNotFoundError("vanished")
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch("cloneparity.gitutil.git", side_effect=fake_git), \
+                patch("cloneparity.gitutil.os.open", side_effect=vanish):
+            with self.assertRaises(OSError):
+                git_state(self.root)
+
+    def test_broken_head_symlink_is_not_absent(self):
+        missing = self.root / "missing-head"
+        try:
+            self.head.unlink()
+            self.head.symlink_to(missing)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        with self.assertRaises(OSError):
+            self.state()
+
+    def test_head_symlink_to_outside_file_is_refused(self):
+        outside = self.root / "outside.txt"
+        outside.write_bytes(b"ref: refs/heads/outside\n")
+        try:
+            self.head.unlink()
+            self.head.symlink_to(outside)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        with self.assertRaises(OSError):
+            self.state()
+        self.assertEqual(outside.read_bytes(), b"ref: refs/heads/outside\n")
+
+    def test_head_reparse_point_on_handle_is_refused(self):
+        real_fstat = os.fstat
+
+        def lying_fstat(fd):
+            st = real_fstat(fd)
+            if Path(f"/proc/self/fd/{fd}").resolve() == self.head:
+                return stat_view(st, st_file_attributes=0x400)
+            return st
+
+        if not Path("/proc/self/fd").exists():
+            self.skipTest("requires /proc/self/fd")
+        with patch("cloneparity.gitutil.git", side_effect=fake_git), \
+                patch("cloneparity.gitutil.os.fstat", side_effect=lying_fstat):
+            with self.assertRaises(OSError):
+                git_state(self.root)
+
+    def test_head_change_during_read_is_refused(self):
+        real_fstat = os.fstat
+        calls = [0]
+
+        def changing_fstat(fd):
+            st = real_fstat(fd)
+            calls[0] += 1
+            if calls[0] == 2:
+                return stat_view(st, st_mtime_ns=st.st_mtime_ns + 1)
+            return st
+
+        with patch("cloneparity.gitutil.git", side_effect=fake_git), \
+                patch("cloneparity.gitutil.os.fstat", side_effect=changing_fstat):
+            with self.assertRaises(OSError):
+                git_state(self.root)
+
+    def test_hard_linked_head_is_refused(self):
+        outside = self.root / "outside-head"
+        outside.write_bytes(b"ref: refs/heads/outside\n")
+        try:
+            self.head.unlink()
+            os.link(outside, self.head)
+        except OSError:
+            self.skipTest("hard links unavailable")
+        with self.assertRaises(OSError):
+            self.state()
+
+    def test_hooks_symlink_folder_is_refused(self):
+        outside = self.root / "outside-hooks"
+        outside.mkdir()
+        (outside / "pre-commit").write_bytes(b"exit 0\n")
+        hooks = self.git / "hooks"
+        try:
+            hooks.symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        with self.assertRaises(OSError):
+            self.state()
+
+    def test_hooks_folder_vanishing_after_lstat_is_not_absent(self):
+        hooks = self.git / "hooks"
+        hooks.mkdir()
+        with patch("cloneparity.gitutil.git", side_effect=fake_git), \
+                patch("cloneparity.gitutil.os.scandir", side_effect=FileNotFoundError):
+            with self.assertRaises(OSError):
+                git_state(self.root)
+
+    def test_hard_linked_hook_is_refused(self):
+        hooks = self.git / "hooks"
+        hooks.mkdir()
+        outside = self.root / "outside-hook"
+        outside.write_bytes(b"exit 0\n")
+        try:
+            os.link(outside, hooks / "pre-commit")
+        except OSError:
+            self.skipTest("hard links unavailable")
+        with self.assertRaises(OSError):
+            self.state()
+
+
+if __name__ == "__main__":
+    unittest.main()
