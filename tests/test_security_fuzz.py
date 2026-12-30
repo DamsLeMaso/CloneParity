@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import random
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from cloneparity.engine import UsageError
 from cloneparity.gitutil import GitError, changed_paths, gitlinks, untracked_paths
+from cloneparity.manifest_graph import rust_graph, typescript_graph
 from cloneparity.proof import _relative
 from cloneparity.workspace import safe_rel
 
@@ -76,6 +78,30 @@ class GitFramingFuzzTests(unittest.TestCase):
                     pass
                 else:
                     self.assertTrue(all(isinstance(p, str) and p for p in links))
+
+
+class ManifestParserFuzzTests(unittest.TestCase):
+    TOKENS = ("{", "}", "[", "]", '"a"', '"path"', '"../x"', ":", "=", ",",
+              "1", "true", "package", "workspace", "dependencies", "[package]",
+              "[dependencies]", "x", '"0.1"', "/**/", "//x\n", "\n", "\x00",
+              "\\", '".."', "references", "extends", "compilerOptions")
+
+    def test_random_manifests_only_report_issues(self):
+        rng = random.Random(20261233)
+        parsers = [(typescript_graph, "package.json")]
+        if sys.version_info >= (3, 11):
+            parsers.append((rust_graph, "Cargo.toml"))
+        for parser, filename in parsers:
+            for _ in range(400):
+                files = {}
+                for index in range(rng.randrange(1, 4)):
+                    raw = "".join(rng.choice(self.TOKENS)
+                                  for _ in range(rng.randrange(0, 24))).encode("utf-8")
+                    files[f"d{index}/{filename}"] = raw
+                graph = parser(files)
+                self.assertTrue(all(source in files for source in graph.edges))
+                self.assertTrue(all(target in files for targets in graph.edges.values()
+                                    for target in targets))
 
 
 if __name__ == "__main__":
