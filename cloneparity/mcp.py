@@ -468,6 +468,28 @@ class Server:
         self._workers: list[threading.Thread] = []
         from .codesearch import ContextLedger
         self._ledger = ContextLedger()
+        # One dedupe ledger per repository root so identical files in two
+        # different projects opened in the same MCP session stay isolated.
+        self._ledgers: dict[str, ContextLedger] = {}
+        self._ContextLedger = ContextLedger
+
+    def _ledger_for(self, repo) -> object:
+        if not isinstance(repo, str) or not repo:
+            return self._ledger
+        try:
+            from .gitutil import repo_root
+            key = str(repo_root(repo))
+        except Exception:
+            import os
+            key = os.path.abspath(repo)
+        with self._lock:
+            ledger = self._ledgers.get(key)
+            if ledger is None:
+                if len(self._ledgers) >= 32:
+                    self._ledgers.clear()
+                ledger = self._ContextLedger()
+                self._ledgers[key] = ledger
+            return ledger
 
     def send(self, message: dict) -> None:
         line = json.dumps(message) + "\n"  # ASCII-only: safe whatever the console code page
@@ -527,8 +549,9 @@ class Server:
             event = threading.Event()
             self._active[json.dumps(mid)] = event
             from .codesearch import bind_ledger
+            args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
             ctx = contextvars.copy_context()
-            ctx.run(bind_ledger, self._ledger)
+            ctx.run(bind_ledger, self._ledger_for(args.get("repo")))
             worker = threading.Thread(target=ctx.run,
                                       args=(self._call, mid, name, params, event), daemon=True)
             self._workers.append(worker)

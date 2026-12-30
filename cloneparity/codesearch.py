@@ -172,7 +172,7 @@ def _clip_line(text: str, limit: int = 160) -> str:
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
-def _parse_query(query: str) -> tuple[list[str], dict]:
+def _parse_query(query: str) -> tuple[list[str], list[str], dict]:
     filters = {"language": None, "kind": None, "path": None}
     words: list[str] = []
     for raw in (query or "").split():
@@ -188,7 +188,7 @@ def _parse_query(query: str) -> tuple[list[str], dict]:
                 filters["path"] = value
         else:
             words.append(raw)
-    return tokenize_code(" ".join(words)), filters
+    return tokenize_code(" ".join(words)), words, filters
 
 
 class Retriever:
@@ -256,7 +256,8 @@ class Retriever:
     # -- signals ------------------------------------------------------------
     def _bm25_scores(self, terms: list[str]) -> dict[str, float]:
         scores: dict[str, float] = {}
-        for term in set(terms):
+        # Stable term order keeps floating-point accumulation reproducible.
+        for term in dict.fromkeys(terms):
             idf = self.idf.get(term)
             if idf is None:
                 continue
@@ -274,14 +275,16 @@ class Retriever:
         for term in term_set:
             candidates.update(self.sym_by_term.get(term, ()))
         lowered = query_original.strip().lower()
-        # Also include exact/contains matches for identifiers with unusual casing.
-        if lowered:
+        # Exact and substring identifier matches use the original query text,
+        # not the snake/camel-split tokens (so `compute_total` still gets the
+        # exact-name bonus).
+        if lowered and " " not in lowered:
             for idx, name_lower in enumerate(self.sym_lower_names):
-                if lowered in name_lower:
+                if lowered in name_lower or lowered in self.sym_lower_quals[idx]:
                     candidates.add(idx)
         scores: dict[str, float] = {}
         matched: dict[str, list[tuple[float, dict]]] = {}
-        for idx in candidates:
+        for idx in sorted(candidates):
             symbol = self.index.symbols[idx]
             if kind and symbol["kind"] != kind:
                 continue
@@ -290,11 +293,11 @@ class Retriever:
             score = 0.0
             name_lower = self.sym_lower_names[idx]
             qual_lower = self.sym_lower_quals[idx]
-            if lowered and name_lower == lowered:
+            if lowered and (name_lower == lowered or qual_lower == lowered):
                 score += 6.0
             elif lowered and lowered in name_lower:
                 score += 2.5
-            for term in term_set:
+            for term in sorted(term_set):
                 if term in name_tokens:
                     score += 3.0
                 if term in qual_tokens:
@@ -354,7 +357,7 @@ class Retriever:
                     contribution = value * decay * min(1.0, 0.6 + 0.2 * weight)
                     nxt[target] = max(nxt.get(target, 0.0), contribution)
                 # Reverse dependents are relevant context too, with lower weight.
-                for target in self.index.dependents(source):
+                for target in self.index.reverse_edges.get(source, ()):
                     if target in frontier or (allowed is not None and target not in allowed):
                         continue
                     contribution = value * decay * 0.5
@@ -381,7 +384,7 @@ class Retriever:
              depth: int = DEFAULT_DEPTH) -> dict:
         if fusion not in ("weighted", "rrf"):
             raise UsageError("fusion must be 'weighted' or 'rrf'")
-        terms, filters = _parse_query(query)
+        terms, raw_words, filters = _parse_query(query)
         language = normalize_language(language) or filters["language"]
         kind = (kind or filters["kind"] or "").lower() or None
         path_prefix = path_prefix or filters["path"]
@@ -403,7 +406,7 @@ class Retriever:
         bm25 = self._bm25_scores(terms)
         if allowed is not None:
             bm25 = {p: s for p, s in bm25.items() if p in allowed}
-        symbol_scores, matched = self._symbol_scores(terms, " ".join(terms), kind)
+        symbol_scores, matched = self._symbol_scores(terms, " ".join(raw_words), kind)
         if allowed is not None:
             symbol_scores = {p: s for p, s in symbol_scores.items() if p in allowed}
             matched = {p: v for p, v in matched.items() if p in allowed}
@@ -459,19 +462,18 @@ class Retriever:
                 results.append({"path": path, "score": value / top, "parts": parts,
                                 "matched_symbols": matched.get(path, [])})
         if kind:
-            # Keep files with a matching symbol when a kind filter is active.
+            # Keep files that define a symbol of the requested kind. Files can
+            # match BM25 through another kind (for example a class) while still
+            # defining the requested function, so fall back to all file symbols.
             filtered = []
             for item in results:
                 path = item["path"]
-                if item["matched_symbols"]:
-                    item["matched_symbols"] = [s for s in item["matched_symbols"] if s["kind"] == kind]
-                    if not item["matched_symbols"]:
-                        continue
-                else:
-                    symbols = [s for s in self.index.file_symbols(path) if s["kind"] == kind]
-                    if not symbols:
-                        continue
-                    item["matched_symbols"] = symbols[:8]
+                matching = [s for s in item["matched_symbols"] if s["kind"] == kind]
+                if not matching:
+                    matching = [s for s in self.index.file_symbols(path) if s["kind"] == kind][:8]
+                if not matching:
+                    continue
+                item["matched_symbols"] = matching
                 filtered.append(item)
             results = filtered
         results.sort(key=lambda item: (-item["score"], item["path"]))
@@ -547,10 +549,10 @@ class Retriever:
                         data["truncated_code"] = True
                         return fallback, data, 0, 0
                     return None, data, 0, 0
-                data["code"] = block if detail == "code" else None
-                if detail == "snippet":
+                if detail == "code":
+                    data["code"] = block
+                else:
                     data["snippet"] = block
-                data.pop("code", None) if detail == "snippet" else None
                 local_seen.add(digest)
                 if ledger is not None:
                     ledger.remember(block, label)
@@ -880,17 +882,20 @@ class Retriever:
                               {"name": s["name"], "qualname": s["qualname"], "kind": s["kind"],
                                "line": s["line"], "end_line": s["end_line"],
                                "signature": s["signature"]} for s in symbols[:6]]}
-            lines = [f"{path} (score {hit.get('score', 0.0):.3f})"]
+            base_lines = [f"{path} (score {hit.get('score', 0.0):.3f})"]
             for symbol in symbols[:4]:
                 sig_key = (symbol["path"], symbol["line"], symbol["qualname"])
                 if sig_key in sent_signatures:
                     continue
                 sent_signatures.add(sig_key)
-                lines.append(self._symbol_line(symbol))
+                base_lines.append(self._symbol_line(symbol))
             # Progressive code/snippet blocks for the strongest symbols/files.
+            # Ledger state is updated only after the block actually fits the budget.
             want_code = include_code or detail == "code"
             want_snippet = include_snippets
             block = None
+            pending_remember = None
+            pending_dedupe = None
             text = self.index.texts.get(path, "")
             if want_code and symbols:
                 target = symbols[0]
@@ -905,21 +910,16 @@ class Retriever:
                         already = "current response"
                     elif dedupe and ledger is not None:
                         already = ledger.lookup(code)
+                    label = f"{path}:{target['line']}-{target['end_line']}"
                     if already:
-                        marker = f"  [already sent: {path}:{target['line']}-{target['end_line']}]"
-                        lines.append(marker)
-                        deduped_total += 1
-                        saved = max(0, estimate_tokens(code) - estimate_tokens(marker))
-                        saved_total += saved
-                        if ledger is not None:
-                            ledger.record_dedupe(saved)
+                        marker = f"  [already sent: {label}]"
+                        block = "\n".join(base_lines + [marker])
                         item["deduped"] = True
+                        pending_dedupe = (code, marker)
                     else:
-                        block = "\n".join(lines) + "\n```\n" + code + "\n```"
+                        block = "\n".join(base_lines) + "\n```\n" + code + "\n```"
                         item["code"] = code
-                        local_seen.add(digest)
-                        if ledger is not None:
-                            ledger.remember(code, f"{path}:{target['line']}-{target['end_line']}")
+                        pending_remember = (digest, code, label)
             elif want_snippet and text:
                 snippet = self._best_snippet(text, ranked["terms"])
                 if snippet:
@@ -929,33 +929,43 @@ class Retriever:
                         already = "current response"
                     elif dedupe and ledger is not None:
                         already = ledger.lookup(snippet)
+                    label = f"{path}:snippet"
                     if already:
-                        marker = f"  [already sent: {path}:snippet]"
-                        lines.append(marker)
-                        deduped_total += 1
-                        saved = max(0, estimate_tokens(snippet) - estimate_tokens(marker))
-                        saved_total += saved
-                        if ledger is not None:
-                            ledger.record_dedupe(saved)
+                        marker = f"  [already sent: {label}]"
+                        block = "\n".join(base_lines + [marker])
                         item["deduped"] = True
+                        pending_dedupe = (snippet, marker)
                     else:
-                        block = "\n".join(lines) + "\n```\n" + snippet + "\n```"
+                        block = "\n".join(base_lines) + "\n```\n" + snippet + "\n```"
                         item["snippet"] = snippet
-                        local_seen.add(digest)
-                        if ledger is not None:
-                            ledger.remember(snippet, f"{path}:snippet")
+                        pending_remember = (digest, snippet, label)
             if block is None:
-                block = "\n".join(lines)
+                block = "\n".join(base_lines)
             if not out.try_add(block):
                 # Try without code/snippet to keep at least the signature map entry.
-                if item.get("code") or item.get("snippet"):
+                if item.get("code") or item.get("snippet") or item.get("deduped"):
                     item.pop("code", None)
                     item.pop("snippet", None)
+                    item.pop("deduped", None)
                     item["truncated_code"] = True
-                    if not out.try_add("\n".join(lines[:1 + min(4, len(symbols))])):
+                    pending_remember = None
+                    pending_dedupe = None
+                    if not out.try_add("\n".join(base_lines)):
                         break
                 else:
                     break
+            if pending_dedupe is not None:
+                code_or_snippet, marker = pending_dedupe
+                saved = max(0, estimate_tokens(code_or_snippet) - estimate_tokens(marker))
+                deduped_total += 1
+                saved_total += saved
+                if ledger is not None:
+                    ledger.record_dedupe(saved)
+            elif pending_remember is not None:
+                digest, code_or_snippet, label = pending_remember
+                local_seen.add(digest)
+                if ledger is not None:
+                    ledger.remember(code_or_snippet, label)
             files_data.append(item)
             top_paths.append(path)
             if len(files_data) >= limit:

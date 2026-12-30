@@ -334,5 +334,212 @@ class CodeEngineTests(unittest.TestCase):
         self.assertLessEqual(reply["structuredContent"]["metrics"]["tokens_used"], 300)
 
 
+class CodeEngineAuditTests(unittest.TestCase):
+    """Regression tests for parser, graph, ranking and MCP isolation defects."""
+
+    def setUp(self):
+        clear_caches()
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.addCleanup(clear_caches)
+
+    def write_repo(self, root: Path, files: dict[str, str]) -> None:
+        for name, value in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(value, encoding="utf-8")
+        for args in (("init", "-q"), ("config", "user.name", "Fixture"),
+                     ("config", "user.email", "fixture@example.invalid"),
+                     ("config", "commit.gpgsign", "false"), ("add", "."), ("commit", "-qm", "base")):
+            subprocess.check_call(["git", *args], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def test_go_types_and_grouped_declarations(self):
+        repo = self.root / "go"
+        repo.mkdir()
+        self.write_repo(repo, {"main.go": (
+            "package main\n"
+            "type Handler func(int) error\n"
+            "type Alias = map[string]int\n"
+            "type (\n"
+            "    Config struct {\n"
+            "        Name string\n"
+            "    }\n"
+            "    Store interface {\n"
+            "        Get(key string) string\n"
+            "    }\n"
+            ")\n"
+            "func later() {}\n"
+        )})
+        index = build_index(repo, cache=False)
+        by_name = {s["name"]: s for s in index.file_symbols("main.go")}
+        self.assertEqual(by_name["Handler"]["kind"], "type")
+        self.assertEqual(by_name["Handler"]["end_line"], 2)
+        self.assertEqual(by_name["Alias"]["kind"], "type")
+        self.assertEqual(by_name["Alias"]["end_line"], 3)
+        self.assertEqual(by_name["Config"]["kind"], "struct")
+        self.assertEqual(by_name["Store"]["kind"], "interface")
+        self.assertEqual(by_name["later"]["kind"], "function")
+        self.assertEqual(by_name["later"]["line"], 12)
+        self.assertEqual(by_name["later"]["end_line"], 12)
+
+    def test_go_imports_resolve_top_level_package_dirs(self):
+        repo = self.root / "gograph"
+        repo.mkdir()
+        self.write_repo(repo, {
+            "cmd/main.go": 'package main\nimport "example.com/app/store"\nfunc main() {}\n',
+            "store/store.go": "package store\nfunc Get() {}\n",
+        })
+        index = build_index(repo, cache=False)
+        self.assertIn("store/store.go", index.dependencies("cmd/main.go"))
+
+    def test_incremental_rename_and_delete_coherence(self):
+        repo = self.root / "incr"
+        repo.mkdir()
+        self.write_repo(repo, {
+            "pkg/old.py": "from .target import helper\n\ndef old_symbol():\n    return helper()\n",
+            "pkg/target.py": "def helper():\n    return 1\n",
+        })
+        first = build_index(repo, cache=True)
+        self.assertIn("pkg/target.py", first.dependencies("pkg/old.py"))
+        self.assertTrue(first.find_symbols("old_symbol"))
+        # Rename and delete without committing: old path disappears, new path
+        # is indexed, and no stale symbol or graph edge survives.
+        (repo / "pkg/old.py").rename(repo / "pkg/new.py")
+        new_text = "from .target import helper\n\ndef new_symbol():\n    return helper()\n"
+        (repo / "pkg/new.py").write_text(new_text, encoding="utf-8")
+        second = build_index(repo, cache=True)
+        self.assertNotIn("pkg/old.py", second.files)
+        self.assertIn("pkg/new.py", second.files)
+        self.assertEqual(second.find_symbols("old_symbol"), [])
+        self.assertTrue(second.find_symbols("new_symbol"))
+        self.assertNotIn("pkg/old.py", second.edges)
+        self.assertIn("pkg/target.py", second.dependencies("pkg/new.py"))
+        (repo / "pkg/target.py").unlink()
+        third = build_index(repo, cache=True)
+        self.assertNotIn("pkg/target.py", third.files)
+        self.assertEqual(third.dependencies("pkg/new.py"), [])
+
+    def test_rust_grouped_use_and_module_paths(self):
+        repo = self.root / "rust"
+        repo.mkdir()
+        self.write_repo(repo, {
+            "src/lib.rs": (
+                "use crate::{alpha, beta::gamma};\n"
+                "use crate::delta::{self, helper};\n"
+                "pub mod alpha;\n"
+                "pub mod beta;\n"
+                "pub mod delta;\n"
+                "pub fn run() {}\n"
+            ),
+            "src/alpha.rs": "pub fn a() {}\n",
+            "src/beta/mod.rs": "pub mod gamma;\n",
+            "src/beta/gamma.rs": "pub fn g() {}\n",
+            "src/delta/mod.rs": "pub fn helper() {}\npub fn d() {}\n",
+        })
+        index = build_index(repo, cache=False)
+        deps = set(index.dependencies("src/lib.rs"))
+        self.assertIn("src/alpha.rs", deps)
+        self.assertIn("src/beta/gamma.rs", deps)
+        self.assertIn("src/delta/mod.rs", deps)
+
+    def test_c_angle_include_and_function_after_include(self):
+        repo = self.root / "c"
+        repo.mkdir()
+        self.write_repo(repo, {
+            "main.c": '#include <util.h>\nint main(void) { return helper(); }\n',
+            "util.h": "int helper(void);\n",
+            "util.c": "int helper(void) { return 1; }\n",
+        })
+        index = build_index(repo, cache=False)
+        self.assertIn("util.h", index.dependencies("main.c"))
+        names = [s["name"] for s in index.file_symbols("main.c")]
+        self.assertIn("main", names)
+
+    def test_js_reexports_and_circular_imports(self):
+        repo = self.root / "js"
+        repo.mkdir()
+        self.write_repo(repo, {
+            "web/index.ts": 'export { greet } from "./app";\nexport * from "./util";\n',
+            "web/app.ts": 'import { load } from "./util";\nexport function greet() { return load(); }\n',
+            "web/util.ts": "export function load() { return 1; }\n",
+            "cyc/a.py": "import cyc.b\n",
+            "cyc/b.py": "import cyc.a\n",
+            "cyc/__init__.py": "",
+        })
+        index = build_index(repo, cache=False)
+        deps = index.dependencies("web/index.ts")
+        self.assertIn("web/app.ts", deps)
+        self.assertIn("web/util.ts", deps)
+        self.assertIn("cyc/b.py", index.dependencies("cyc/a.py"))
+        self.assertIn("cyc/a.py", index.dependencies("cyc/b.py"))
+        self.assertIn("cyc/b.py", index.dependencies("cyc/a.py", depth=3))
+
+    def test_ast_constant_matching_and_cross_language_fallback(self):
+        repo = self.root / "ast"
+        repo.mkdir()
+        self.write_repo(repo, {
+            "a.py": "def f():\n    return 1\n\ndef g():\n    return 2\n",
+            "lib.rs": "pub fn run(x: i32) -> i32 { x + 1 }\n",
+        })
+        index = build_index(repo, cache=False)
+        exact = ast_search(index, "return 1", "python")
+        self.assertEqual(exact["count"], 1)
+        self.assertEqual(exact["matches"][0]["symbol"], "f")
+        wild = ast_search(index, "return $x", "python")
+        self.assertEqual(wild["count"], 2)
+        # A non-Python pattern without an explicit language must not fail the
+        # whole search: Python parse fails, token languages still run.
+        found = ast_search(index, "fn $name($*args) $*body")
+        self.assertGreaterEqual(found["count"], 1)
+        self.assertEqual(found["matches"][0]["path"], "lib.rs")
+        with self.assertRaises(UsageError):
+            ast_search(index, "x" * 5000)
+
+    def test_dedupe_not_recorded_when_budget_drops_code(self):
+        repo = self.root / "dedupe"
+        repo.mkdir()
+        self.write_repo(repo, {"pkg/core.py": (
+            "def compute(value):\n"
+            "    total = value * 2\n"
+            + "".join(f"    total += {n}\n" for n in range(30)) +
+            "    return total\n"
+        )})
+        index = build_index(repo, cache=False)
+        retriever = get_retriever(repo, cache=False)[1]
+        ledger = ContextLedger()
+        tight = retriever.search("compute", detail="code", budget=64, limit=1, ledger=ledger)
+        self.assertEqual(tight["data"]["metrics"]["deduplicated_items"], 0)
+        self.assertEqual(ledger.snapshot()["deduped"], 0)
+        full = retriever.search("compute", detail="code", budget=1200, limit=1, ledger=ledger)
+        self.assertIn("return total", full["text"])
+        self.assertNotIn("already sent", full["text"])
+
+    def test_mcp_session_ledgers_are_isolated_per_repository(self):
+        content = "def compute(value):\n    total = value * 2\n    return total\n"
+        repo1 = self.root / "one"
+        repo2 = self.root / "two"
+        repo1.mkdir()
+        repo2.mkdir()
+        self.write_repo(repo1, {"pkg/core.py": content})
+        self.write_repo(repo2, {"pkg/core.py": content})
+        out = io.StringIO()
+        server = Server(out)
+        args = {"query": "compute", "detail": "code", "budget": 1500}
+        for request_id, repo in ((1, repo1), (2, repo1), (3, repo2)):
+            server.handle({"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+                           "params": {"name": "cloneparity_search",
+                                      "arguments": {**args, "repo": str(repo)}}})
+            server._workers[-1].join(timeout=10)
+        replies = {json.loads(line)["id"]: json.loads(line) for line in out.getvalue().splitlines()}
+        first = replies[1]["result"]["structuredContent"]
+        second = replies[2]["result"]["structuredContent"]
+        other = replies[3]["result"]["structuredContent"]
+        self.assertEqual(first["metrics"]["deduplicated_items"], 0)
+        self.assertGreaterEqual(second["metrics"]["deduplicated_items"], 1)
+        self.assertEqual(other["metrics"]["deduplicated_items"], 0)
+        self.assertNotIn("already sent", replies[3]["result"]["content"][0]["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

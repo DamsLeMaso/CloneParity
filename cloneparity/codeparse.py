@@ -470,7 +470,8 @@ def parse_js(path: str, text: str, language: str) -> ParsedFile:
         end_line = toks[end_idx].line if 0 <= end_idx < n else line
         symbols.append(_symbol(name, qual, kind, line, end_line, src.sig(sig_start, sig_end), "", parent))
 
-    # Imports: import ... from 'x'; import 'x'; require('x'); import('x')
+    # Imports: import ... from 'x'; import 'x'; require('x'); import('x');
+    # re-exports: export ... from 'x'
     for i, tok in enumerate(toks):
         if tok.kind == "ident" and tok.value == "import" and i + 1 < n:
             nxt = toks[i + 1]
@@ -484,6 +485,17 @@ def parse_js(path: str, text: str, language: str) -> ParsedFile:
                     break
                 if toks[j].value == ";":
                     break
+        elif tok.kind == "ident" and tok.value == "export" and i + 1 < n:
+            nxt = toks[i + 1].value
+            is_reexport = nxt in ("{", "*") or (
+                nxt == "type" and i + 2 < n and toks[i + 2].value in ("{", "*"))
+            if is_reexport:
+                for j in range(i + 1, min(n, i + 80)):
+                    if toks[j].kind == "ident" and toks[j].value == "from" and j + 1 < n and toks[j + 1].kind == "string":
+                        imports.append({"module": toks[j + 1].value[1:-1], "level": 0, "names": []})
+                        break
+                    if toks[j].value == ";":
+                        break
         elif tok.kind == "ident" and tok.value in ("require", "import") and i + 1 < n and toks[i + 1].value == "(":
             if i + 2 < n and toks[i + 2].kind == "string":
                 imports.append({"module": toks[i + 2].value[1:-1], "level": 0, "names": []})
@@ -736,21 +748,54 @@ def parse_rust(path: str, text: str) -> ParsedFile:
     symbols: list[dict] = []
     impl_ranges: list[tuple[int, int, str]] = []
 
+    def use_tree(start: int, prefix: list[str], stops: set[str], depth: int = 0) -> tuple[list[str], int]:
+        """Expand a Rust use tree, including grouped `use a::{b, c}` imports."""
+        modules: list[str] = []
+        parts = list(prefix)
+        if depth > 4:
+            return modules, start
+        j = start
+        while j < n:
+            tok = toks[j]
+            value = tok.value
+            if value in stops:
+                if parts:
+                    modules.append("::".join(parts))
+                return modules, j
+            if value == "{":
+                close = src.close(j)
+                if close <= j:
+                    return modules, j + 1
+                k = j + 1
+                while k < close:
+                    if toks[k].value == ",":
+                        k += 1
+                        continue
+                    sub, k = use_tree(k, parts, {",", "}"}, depth + 1)
+                    modules.extend(sub)
+                    if k < close and toks[k].value == ",":
+                        k += 1
+                    elif k == j:
+                        k += 1
+                return modules, close + 1
+            if value == "as":
+                j += 2
+                continue
+            if tok.kind == "ident":
+                if value != "self":
+                    parts.append(value)
+            j += 1
+        if parts:
+            modules.append("::".join(parts))
+        return modules, j
+
     for i, tok in enumerate(toks):
         if tok.kind != "ident":
             continue
         if tok.value == "use":
-            j = i + 1
-            parts: list[str] = []
-            while j < n and toks[j].value not in (";",):
-                if toks[j].value == "{":
-                    close = src.close(j)
-                    break
-                elif toks[j].kind == "ident" and toks[j].value not in ("as", "pub"):
-                    parts.append(toks[j].value)
-                j += 1
-            if parts:
-                imports.append({"module": "::".join(parts), "level": 0, "names": []})
+            modules, _ = use_tree(i + 1, [], {";"})
+            for module in modules:
+                imports.append({"module": module, "level": 0, "names": []})
         elif tok.value == "mod" and i + 1 < n and toks[i + 1].kind == "ident":
             name = toks[i + 1].value
             if i + 2 < n and toks[i + 2].value == ";":
@@ -872,6 +917,30 @@ def parse_rust(path: str, text: str) -> ParsedFile:
 # Go
 
 
+def _go_type_end(src: _Source, name_idx: int, limit: int) -> int:
+    """Return the last token index of one Go type declaration."""
+    toks = src.tokens
+    n = min(limit, len(toks))
+    j = name_idx + 1
+    if j < n and toks[j].value == "=":
+        j += 1
+    if j < n and toks[j].value in ("struct", "interface"):
+        brace = -1
+        if j + 1 < n and toks[j + 1].value == "{":
+            brace = j + 1
+        else:
+            cand = src.next_of(j + 1, "{", 3)
+            if 0 <= cand < n and toks[cand].line <= toks[j].line + 2:
+                brace = cand
+        if brace >= 0:
+            close = src.close(brace)
+            return close if close > brace else brace
+    line = toks[name_idx].line
+    while j + 1 < n and toks[j + 1].line == line and toks[j + 1].value not in (";", ")"):
+        j += 1
+    return j
+
+
 def parse_go(path: str, text: str) -> ParsedFile:
     parsed = ParsedFile(path=path, language="go")
     src = _Source(path, text, "go")
@@ -927,20 +996,47 @@ def parse_go(path: str, text: str) -> ParsedFile:
                                                src.sig(i, k - 1 if k < n else end_idx), "", parent))
                         i = end_idx + 1
                         continue
-        elif tok.value == "type" and i + 1 < n and toks[i + 1].kind == "ident":
-            name = toks[i + 1].value
-            j = i + 2
-            while j < n and toks[j].value not in ("{", ";", "\n"):
-                if toks[j].value == "{" or toks[j].value == ";":
-                    break
-                j += 1
-            end_idx = j
-            if j < n and toks[j].value == "{":
-                close = src.close(j)
-                end_idx = close if close > j else j
-            kind = "interface" if any(t.value == "interface" for t in toks[i + 2:min(j + 1, n)]) else "struct"
-            symbols.append(_symbol(name, name, kind, tok.line, toks[end_idx].line,
-                                   src.sig(i, max(i, min(j, end_idx) - 1)), "", ""))
+        elif tok.value == "type":
+            decls: list[tuple[int, int, int]] = []  # (name index, keyword index or -1, end index)
+            if i + 1 < n and toks[i + 1].value == "(":
+                close = src.close(i + 1)
+                limit = close if close > i + 1 else n
+                k = i + 2
+                while k < limit:
+                    if toks[k].kind == "ident" and (
+                            k == i + 2 or toks[k - 1].value in ("}", ";")
+                            or toks[k - 1].line < toks[k].line):
+                        end_k = _go_type_end(src, k, limit)
+                        decls.append((k, -1, end_k))
+                        k = end_k + 1
+                        continue
+                    k += 1
+                i = limit + 1
+            elif i + 1 < n and toks[i + 1].kind == "ident":
+                end_i = _go_type_end(src, i + 1, n)
+                decls.append((i + 1, i, end_i))
+                i = end_i + 1
+            for name_idx, kw_idx, end_idx in decls:
+                name = toks[name_idx].value
+                start = kw_idx if kw_idx >= 0 else name_idx
+                j = name_idx + 1
+                if j < n and toks[j].value == "=":
+                    j += 1
+                kind = "type"
+                brace = -1
+                if j < n and toks[j].value in ("struct", "interface"):
+                    kind = toks[j].value
+                    if j + 1 < n and toks[j + 1].value == "{":
+                        brace = j + 1
+                    else:
+                        cand = src.next_of(j + 1, "{", 3)
+                        if cand >= 0 and toks[cand].line <= toks[j].line + 2:
+                            brace = cand
+                sig_end = brace - 1 if brace >= 0 else end_idx
+                symbols.append(_symbol(name, name, kind, toks[name_idx].line, toks[end_idx].line,
+                                       src.sig(start, max(start, sig_end)), "", ""))
+            if decls:
+                continue
         i += 1
     parsed.symbols = symbols
     parsed.imports = imports
@@ -984,8 +1080,17 @@ def parse_clike(path: str, text: str, language: str) -> ParsedFile:
                 j += 1
             if parts:
                 imports.append({"module": ".".join(parts), "level": 0, "names": []})
-        elif tok.value == "include" and i > 0 and toks[i - 1].value == "#" and i + 1 < n and toks[i + 1].kind == "string":
-            imports.append({"module": toks[i + 1].value.strip("\"<>"), "level": 0, "names": []})
+        elif tok.value == "include" and i > 0 and toks[i - 1].value == "#" and i + 1 < n:
+            if toks[i + 1].kind == "string":
+                imports.append({"module": toks[i + 1].value.strip("\"<>"), "level": 0, "names": []})
+            elif toks[i + 1].value == "<":
+                j = i + 2
+                parts: list[str] = []
+                while j < n and toks[j].value != ">" and toks[j].line == tok.line:
+                    parts.append(toks[j].value)
+                    j += 1
+                if parts and j < n and toks[j].value == ">":
+                    imports.append({"module": "".join(parts), "level": 0, "names": []})
         elif tok.value in ("class", "struct", "interface", "enum", "record") and i + 1 < n and toks[i + 1].kind == "ident":
             name = toks[i + 1].value
             j = i + 2
@@ -1007,18 +1112,25 @@ def parse_clike(path: str, text: str, language: str) -> ParsedFile:
                 if len(symbols) >= MAX_SYMBOLS_PER_FILE:
                     break
         elif tok.value == "namespace" and i + 1 < n and toks[i + 1].kind == "ident":
-            name = toks[i + 1].value
+            parts = [toks[i + 1].value]
             j = i + 2
             while j < n and toks[j].value not in ("{", ";"):
-                if toks[j].value == ".":
-                    pass
+                if toks[j].value == "." and j + 1 < n and toks[j + 1].kind == "ident":
+                    parts.append(toks[j + 1].value)
+                    j += 2
+                    continue
+                if toks[j].kind == "ident":
+                    parts.append(toks[j].value)
                 j += 1
             if j < n and toks[j].value == "{":
+                name = ".".join(parts)
                 close = src.close(j)
                 end_idx = close if close > j else j
-                symbols.append(_symbol(name, name, "namespace", tok.line, toks[end_idx].line,
-                                       f"namespace {name}", "", ""))
-                type_ranges.append((j, end_idx, name))
+                parent = _enclosing_range(type_ranges, i)
+                qual = f"{parent}.{name}" if parent else name
+                symbols.append(_symbol(parts[-1], qual, "namespace", tok.line, toks[end_idx].line,
+                                       f"namespace {name}", "", parent))
+                type_ranges.append((j, end_idx, qual))
 
     # Methods and functions: declarations at member position in a type body
     # (or at file scope for C/C++ free functions). A bounded lookahead finds
@@ -1034,8 +1146,10 @@ def parse_clike(path: str, text: str, language: str) -> ParsedFile:
         if tok.kind != "ident" or (tok.value in _CALL_KEYWORDS and tok.value not in all_modifiers):
             i += 1
             continue
-        prev = toks[i - 1].value if i > 0 else "{"
-        if not (prev in ("{", "}", ";", "]") or tok.value in all_modifiers):
+        prev_tok = toks[i - 1] if i > 0 else None
+        prev = prev_tok.value if prev_tok is not None else "{"
+        at_line_start = prev_tok is None or prev_tok.line < tok.line
+        if not (prev in ("{", "}", ";", "]") or tok.value in all_modifiers or at_line_start):
             i += 1
             continue
         scope = _innermost_class(type_ranges, i)

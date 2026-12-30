@@ -242,11 +242,9 @@ def _match_node(pattern, node, captures: dict) -> bool:
     if type(pattern) is not type(node):
         return False
     if isinstance(pattern, ast.Constant):
-        if pattern.value != node.value:
-            return False
-        if pattern.value is Ellipsis:  # `...` matches any constant? keep exact
+        if pattern.value is Ellipsis:  # `...` is a constant wildcard
             return True
-        return True
+        return type(pattern.value) is type(node.value) and pattern.value == node.value
     if isinstance(pattern, ast.Attribute) and not isinstance(pattern.attr, str):
         return False
     for field in getattr(pattern, "_fields", ()):
@@ -513,6 +511,8 @@ def ast_search(index: CodeIndex, pattern: str, language: str | None = None,
                limit: int = MAX_MATCHES_DEFAULT) -> dict:
     if not isinstance(pattern, str) or not pattern.strip():
         raise UsageError("structural pattern is required")
+    if len(pattern) > MAX_PATTERN:
+        raise UsageError("structural pattern is too long")
     limit = max(1, min(int(limit), MAX_MATCHES))
     if language is not None:
         from .codeparse import normalize_language
@@ -525,12 +525,15 @@ def ast_search(index: CodeIndex, pattern: str, language: str | None = None,
         engine = "tokens"
     else:
         # No language given: Python gets the real AST matcher; every other
-        # supported language is searched with the token matcher.
+        # supported language is searched with the token matcher. A pattern
+        # that is valid Python but not in the token languages (or vice versa)
+        # must not fail the whole cross-language search.
         matches = []
-        remaining = limit
-        matches.extend(_python_search(index, pattern, "python", remaining))
-        remaining = limit - len(matches)
-        if remaining > 0:
+        try:
+            matches.extend(_python_search(index, pattern, "python", limit))
+        except UsageError:
+            pass
+        if len(matches) < limit:
             try:
                 for lang in ("typescript", "javascript", "rust", "go", "csharp", "java", "c", "cpp"):
                     if len(matches) >= limit:

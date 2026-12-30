@@ -21,11 +21,11 @@ from .engine import UsageError
 from .gitutil import GitError, git, repo_root
 from .workspace import safe_rel
 
-MAX_FILES = 20000
-MAX_BYTES = 64 * 1024 * 1024
+MAX_FILES = 100000
+MAX_BYTES = 128 * 1024 * 1024
 MAX_FILE_BYTES = 1024 * 1024
 MAX_INDEX_CACHE = 8
-MAX_PARSE_CACHE = 40000
+MAX_PARSE_CACHE = 100000
 
 DEFAULT_EXCLUDES = (
     ".git", "node_modules", "vendor", "dist", "build", "target", "__pycache__",
@@ -324,7 +324,8 @@ def _resolve_python(files: dict[str, dict]) -> dict[str, set[str]]:
     return result
 
 
-_JS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json")
+_JS_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json")
+_JS_SOURCE_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 
 
 def _resolve_js(files: dict[str, dict]) -> dict[str, set[str]]:
@@ -340,8 +341,14 @@ def _resolve_js(files: dict[str, dict]) -> dict[str, set[str]]:
             base = posixpath.normpath(posixpath.join(folder, spec))
             if base.startswith("../") or base == ".." or base.startswith("/"):
                 continue
-            candidates = [base, *[base + ext for ext in _JS_EXTS],
-                          *[posixpath.join(base, "index" + ext) for ext in _JS_EXTS]]
+            candidates = [base, *[base + ext for ext in _JS_EXTS]]
+            # TypeScript ESM emits `.js` specifiers for `.ts`/`.tsx` sources.
+            dot = base.rfind(".")
+            if dot > base.rfind("/"):
+                stem, ext = base[:dot], base[dot:]
+                if ext in (".js", ".jsx", ".mjs", ".cjs"):
+                    candidates.extend(stem + source_ext for source_ext in _JS_SOURCE_EXTS)
+            candidates.extend(posixpath.join(base, "index" + ext) for ext in _JS_EXTS)
             for candidate in candidates:
                 if candidate in files and candidate != path:
                     result[path].add(candidate)
@@ -380,7 +387,18 @@ def _resolve_rust(files: dict[str, dict]) -> dict[str, set[str]]:
             if not module:
                 continue
             if "::" not in module and imp.get("kind") == "mod":
-                candidates = [posixpath.join(folder, module + ".rs"), posixpath.join(folder, module, "mod.rs")]
+                # `mod foo;` resolves next to the declaring module file:
+                # src/lib.rs -> src/foo.rs, src/foo.rs -> src/foo/bar.rs,
+                # src/foo/mod.rs -> src/foo/bar.rs.
+                rel_stem = rel[:-3]
+                if rel_stem.endswith("/mod"):
+                    base_dir = posixpath.dirname(rel_stem)
+                elif rel_stem in ("lib", "main"):
+                    base_dir = ""
+                else:
+                    base_dir = rel_stem
+                candidates = [posixpath.join(base_dir, module + ".rs"),
+                              posixpath.join(base_dir, module, "mod.rs")]
                 for candidate in candidates:
                     if candidate in files and candidate != path:
                         result[path].add(candidate)
@@ -389,9 +407,12 @@ def _resolve_rust(files: dict[str, dict]) -> dict[str, set[str]]:
                 full = module
             elif module.startswith("super::"):
                 parts = importer_module.split("::")
-                if importer_module != "crate":
-                    parts = parts[:-1]
-                suffix = module.split("::")[1:]
+                rest = module
+                while rest.startswith("super::"):
+                    if len(parts) > 1:
+                        parts = parts[:-1]
+                    rest = rest[len("super::"):]
+                suffix = [part for part in rest.split("::") if part]
                 full = "::".join(parts + suffix)
             elif module.startswith("self::"):
                 full = importer_module + "::" + module[len("self::"):]
@@ -432,7 +453,7 @@ def _resolve_go(files: dict[str, dict]) -> dict[str, set[str]]:
                 parts = module.split("/")
                 for start in range(len(parts)):
                     suffix = "/".join(parts[start:])
-                    if suffix in suffixes and len(suffix.split("/")) >= 2:
+                    if suffix in suffixes:
                         matches = suffixes[suffix]
                         break
             for folder in matches:
@@ -443,9 +464,9 @@ def _resolve_go(files: dict[str, dict]) -> dict[str, set[str]]:
 
 
 def _resolve_c(files: dict[str, dict]) -> dict[str, set[str]]:
-    by_suffix: dict[str, list[str]] = {}
+    by_basename: dict[str, list[str]] = {}
     for path in files:
-        by_suffix.setdefault(path, []).append(path)
+        by_basename.setdefault(posixpath.basename(path), []).append(path)
     result: dict[str, set[str]] = {path: set() for path in files}
     for path, record in files.items():
         if record["language"] not in ("c", "cpp"):
@@ -459,7 +480,8 @@ def _resolve_c(files: dict[str, dict]) -> dict[str, set[str]]:
             matches = [c for c in candidates if c in files]
             if not matches:
                 suffix = "/" + spec
-                matches = [p for p in files if p.endswith(suffix)]
+                matches = [p for p in by_basename.get(posixpath.basename(spec), ())
+                           if p.endswith(suffix)]
             for target in matches:
                 if target != path:
                     result[path].add(target)
@@ -467,20 +489,48 @@ def _resolve_c(files: dict[str, dict]) -> dict[str, set[str]]:
 
 
 def _resolve_java(files: dict[str, dict]) -> dict[str, set[str]]:
+    by_basename: dict[str, list[str]] = {}
+    by_dir: dict[str, list[str]] = {}
+    for path in files:
+        lower = path.lower()
+        if not lower.endswith((".java", ".cs")):
+            continue
+        by_basename.setdefault(posixpath.basename(path), []).append(path)
+        parts = posixpath.dirname(path).split("/")
+        for start in range(len(parts)):
+            by_dir.setdefault("/".join(parts[start:]), []).append(path)
     result: dict[str, set[str]] = {path: set() for path in files}
     for path, record in files.items():
-        if record["language"] not in ("java", "csharp"):
+        language = record["language"]
+        if language not in ("java", "csharp"):
             continue
+        ext = ".java" if language == "java" else ".cs"
         for imp in record["imports"]:
-            module = (imp.get("module") or "").replace(".", "/")
-            if not module:
+            raw = (imp.get("module") or "").replace(".", "/").strip("/")
+            if not raw:
                 continue
-            for suffix in (module + ".java", module + ".cs"):
-                for candidate in files:
-                    if candidate == path:
-                        continue
-                    if candidate.endswith(suffix):
-                        result[path].add(candidate)
+            wildcard = raw.endswith("/*")
+            module = raw[:-2] if wildcard else raw
+            if wildcard:
+                matches = by_dir.get(module, [])
+            else:
+                last = posixpath.basename(module)
+                suffix = "/" + module + ext
+                matches = [p for p in by_basename.get(last + ext, ())
+                           if p == module + ext or p.endswith(suffix)]
+                if not matches:
+                    # Repositories whose source root is not at the package
+                    # path still resolve a uniquely named type file.
+                    fallback = by_basename.get(last + ext, ())
+                    if len(fallback) == 1:
+                        matches = list(fallback)
+                if not matches and language == "csharp":
+                    # `using Namespace;` has no type name: map it to files in
+                    # the matching namespace directory.
+                    matches = by_dir.get(module, [])
+            for target in matches:
+                if target != path and target.lower().endswith(ext):
+                    result[path].add(target)
     return result
 
 
@@ -559,11 +609,13 @@ def _stat_signature(root: Path, paths: list[str]) -> tuple:
 def build_index(repo: str | os.PathLike, *, includes: Iterable[str] = (), excludes: Iterable[str] = (),
                 max_files: int = MAX_FILES, max_bytes: int = MAX_BYTES,
                 max_file_bytes: int = MAX_FILE_BYTES, cache: bool = True) -> CodeIndex:
+    includes = tuple(includes)
+    excludes = tuple(excludes)
     root = repo_root(repo)
     paths = _list_paths(root, includes, excludes)
     if len(paths) > max_files:
         raise UsageError("code index file budget exceeded")
-    options_key = (tuple(includes), tuple(excludes), max_files, max_bytes, max_file_bytes)
+    options_key = (includes, excludes, max_files, max_bytes, max_file_bytes)
     if cache:
         signature = _stat_signature(root, paths)
         with _CACHE_LOCK:
