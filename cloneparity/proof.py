@@ -60,7 +60,7 @@ class Snapshot:
 def _relative(value):
     parts = value.split("/")
     if (not value or any(not part or part in {".", ".."} or part.lower() == ".git"
-                         or part.rstrip(" .").split(".", 1)[0].upper() in RESERVED
+                         or part.split(".", 1)[0].rstrip(" ").upper() in RESERVED
                          or part.endswith((" ", "."))
                          or any(c in part for c in '\\:*?"<>|')
                          or any(ord(c) < 32 or ord(c) == 127 or c == "\ufffd" for c in part)
