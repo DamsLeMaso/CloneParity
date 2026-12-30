@@ -284,45 +284,103 @@ def parse_python(path: str, text: str) -> ParsedFile:
             pass
         return parsed
     imports: list[dict] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
+
+    def scan_expr(node: ast.AST | None, frame: tuple[str, set[str]] | None) -> None:
+        """Collect calls in one expression subtree for the current function scope."""
+        if node is None or frame is None:
+            return
+        owner, seen = frame
+        stack = [node]
+        while stack:
+            current = stack.pop()
+            if type(current) is ast.Call:
+                fn = current.func
+                if type(fn) is ast.Name:
+                    name = fn.id
+                elif type(fn) is ast.Attribute:
+                    name = fn.attr
+                else:
+                    name = ""
+                if name and name not in seen:
+                    seen.add(name)
+                    parsed.refs.append([owner, name])
+            for field in current._fields:
+                value = getattr(current, field, None)
+                if isinstance(value, ast.AST):
+                    stack.append(value)
+                elif type(value) is list:
+                    for item in value:
+                        if isinstance(item, ast.AST):
+                            stack.append(item)
+
+    def walk_child(child: ast.AST, prefix: str, parent: str, parent_kind: str,
+                   frame: tuple[str, set[str]] | None) -> None:
+        if isinstance(child, ast.stmt):
+            walk_stmt(child, prefix, parent, parent_kind, frame)
+        elif isinstance(child, ast.ExceptHandler) or type(child).__name__ == "match_case":
+            # Handlers and match cases are not statements themselves but own
+            # statement bodies (and optional expressions/patterns).
+            for sub in ast.iter_child_nodes(child):
+                walk_child(sub, prefix, parent, parent_kind, frame)
+        else:
+            scan_expr(child, frame)
+
+    def walk_stmt(node: ast.stmt, prefix: str, parent: str, parent_kind: str,
+                  frame: tuple[str, set[str]] | None) -> None:
+        if len(parsed.symbols) >= MAX_SYMBOLS_PER_FILE:
+            return
+        node_type = type(node)
+        if node_type is ast.Import:
             for alias in node.names:
                 imports.append({"module": alias.name, "level": 0, "names": []})
-        elif isinstance(node, ast.ImportFrom):
+            return
+        if node_type is ast.ImportFrom:
             imports.append({"module": node.module or "", "level": node.level,
                             "names": [alias.name for alias in node.names]})
-    parsed.imports = imports
-
-    def add_scope(body: list[ast.stmt], prefix: str, parent: str, parent_kind: str) -> None:
-        for node in body:
-            if len(parsed.symbols) >= MAX_SYMBOLS_PER_FILE:
-                return
-            if isinstance(node, ast.ClassDef):
-                qual = f"{prefix}.{node.name}" if prefix else node.name
-                parsed.symbols.append(_symbol(
-                    node.name, qual, "class", node.lineno, getattr(node, "end_lineno", node.lineno) or node.lineno,
-                    _py_signature(node, node.name), _doc_first_line(ast.get_docstring(node)), parent))
-                for base in node.bases:
-                    if isinstance(base, ast.Name):
-                        parsed.refs.append([qual, base.id])
-                add_scope(node.body, qual, qual, "class")
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                qual = f"{prefix}.{node.name}" if prefix else node.name
-                kind = "method" if parent_kind == "class" else "function"
-                parsed.symbols.append(_symbol(
-                    node.name, qual, kind, node.lineno, getattr(node, "end_lineno", node.lineno) or node.lineno,
-                    _py_signature(node, node.name), _doc_first_line(ast.get_docstring(node)), parent))
-                for callee in _py_callees(node):
-                    parsed.refs.append([qual, callee])
-                # Nested functions/classes are indexed with their enclosing qualified name.
-                add_scope(node.body, qual, qual, kind)
+            return
+        if node_type is ast.ClassDef:
+            qual = f"{prefix}.{node.name}" if prefix else node.name
+            parsed.symbols.append(_symbol(
+                node.name, qual, "class", node.lineno,
+                getattr(node, "end_lineno", node.lineno) or node.lineno,
+                _py_signature(node, node.name), _doc_first_line(ast.get_docstring(node)), parent))
+            for base in node.bases:
+                if type(base) is ast.Name:
+                    parsed.refs.append([qual, base.id])
+            for child in node.body:
+                walk_stmt(child, qual, qual, "class", None)
+            return
+        if node_type is ast.FunctionDef or node_type is ast.AsyncFunctionDef:
+            qual = f"{prefix}.{node.name}" if prefix else node.name
+            kind = "method" if parent_kind == "class" else "function"
+            parsed.symbols.append(_symbol(
+                node.name, qual, kind, node.lineno,
+                getattr(node, "end_lineno", node.lineno) or node.lineno,
+                _py_signature(node, node.name), _doc_first_line(ast.get_docstring(node)), parent))
+            function_frame = (qual, set())
+            for decorator in node.decorator_list:
+                scan_expr(decorator, function_frame)
+            scan_expr(node.args, function_frame)
+            if node.returns is not None:
+                scan_expr(node.returns, function_frame)
+            # Nested functions/classes are indexed with their enclosing qualified
+            # name and get their own call frame, so an outer function does not
+            # inherit calls from nested scopes.
+            for child in node.body:
+                walk_stmt(child, qual, qual, kind, function_frame)
+            return
+        # Any other statement (if/for/while/with/try/match/...) may contain
+        # nested declarations, imports and calls.
+        for child in ast.iter_child_nodes(node):
+            walk_child(child, prefix, parent, parent_kind, frame)
 
     try:
-        add_scope(tree.body, "", "", "")
+        for statement in tree.body:
+            walk_stmt(statement, "", "", "", None)
     except (RecursionError, MemoryError):
         parsed.errors.append("RecursionError")
+    parsed.imports = imports
     return parsed
-
 
 # ---------------------------------------------------------------------------
 # Lexer for brace-delimited languages
@@ -787,22 +845,29 @@ def parse_js(path: str, text: str, language: str) -> ParsedFile:
 
 
 def _enclosing_range(ranges, index):
-    best = None
-    best_span = 10 ** 9
-    for start, end, qual in ranges:
-        if start < index <= end and end - start < best_span:
-            best, best_span = qual, end - start
-    return best or ""
+    """Innermost enclosing range for a monotonically advancing token index.
+
+    Ranges are appended in source order as declarations are discovered, so
+    finished trailing ranges can be dropped once and never rescanned. The
+    reverse walk handles pre-collected ranges or a declaration header whose
+    body opens after ``index``.
+    """
+    while ranges and ranges[-1][1] < index:
+        ranges.pop()
+    for start, end, qual in reversed(ranges):
+        if start < index <= end:
+            return qual
+    return ""
 
 
 def _innermost_class(ranges, index):
-    best = None
-    best_span = 10 ** 9
-    for item in ranges:
-        start, end, qual = item
-        if start < index <= end and end - start < best_span:
-            best, best_span = item, end - start
-    return best
+    while ranges and ranges[-1][1] < index:
+        ranges.pop()
+    if ranges:
+        start, end, _ = ranges[-1]
+        if start < index <= end:
+            return ranges[-1]
+    return None
 
 
 def _at_class_body_depth(src: _Source, body_open: int, index: int) -> bool:
@@ -1201,8 +1266,11 @@ def parse_clike(path: str, text: str, language: str) -> ParsedFile:
     imports: list[dict] = []
     symbols: list[dict] = []
     type_ranges: list[tuple[int, int, str]] = []  # (body_open, body_close, qualname)
+    active_types: list[tuple[int, int, str]] = []
 
     for i, tok in enumerate(toks):
+        while active_types and active_types[-1][1] < i:
+            active_types.pop()
         if tok.kind != "ident":
             continue
         if language == "csharp" and tok.value == "using" and i + 1 < n:
@@ -1247,13 +1315,17 @@ def parse_clike(path: str, text: str, language: str) -> ParsedFile:
             if j < n and toks[j].value == "{":
                 close = src.close(j)
                 end_idx = close if close > j else j
-                parent = _enclosing_range(type_ranges, i)
+                parent = (active_types[-1][2]
+                          if active_types and active_types[-1][0] < i <= active_types[-1][1]
+                          else "")
                 qual = f"{parent}.{name}" if parent else name
                 kind = {"class": "class", "struct": "struct", "interface": "interface",
                         "enum": "enum", "record": "class"}[tok.value]
                 symbols.append(_symbol(name, qual, kind, tok.line, toks[end_idx].line,
                                        src.sig(i, j - 1), "", parent))
-                type_ranges.append((j, end_idx, qual))
+                entry = (j, end_idx, qual)
+                type_ranges.append(entry)
+                active_types.append(entry)
                 if len(symbols) >= MAX_SYMBOLS_PER_FILE:
                     break
         elif tok.value == "namespace" and i + 1 < n and toks[i + 1].kind == "ident":
@@ -1271,11 +1343,15 @@ def parse_clike(path: str, text: str, language: str) -> ParsedFile:
                 name = ".".join(parts)
                 close = src.close(j)
                 end_idx = close if close > j else j
-                parent = _enclosing_range(type_ranges, i)
+                parent = (active_types[-1][2]
+                          if active_types and active_types[-1][0] < i <= active_types[-1][1]
+                          else "")
                 qual = f"{parent}.{name}" if parent else name
                 symbols.append(_symbol(parts[-1], qual, "namespace", tok.line, toks[end_idx].line,
                                        f"namespace {name}", "", parent))
-                type_ranges.append((j, end_idx, qual))
+                entry = (j, end_idx, qual)
+                type_ranges.append(entry)
+                active_types.append(entry)
 
     # Methods and functions: declarations at member position in a type body
     # (or at file scope for C/C++ free functions). A bounded lookahead finds
@@ -1286,7 +1362,14 @@ def parse_clike(path: str, text: str, language: str) -> ParsedFile:
     extra_modifiers = {"static", "inline", "constexpr", "extern", "template", "operator",
                        "virtual", "explicit", "friend", "const", "final", "native"}
     all_modifiers = modifiers | extra_modifiers
+    type_cursor = 0
+    active_types = []
     while i < n and len(symbols) < MAX_SYMBOLS_PER_FILE:
+        while type_cursor < len(type_ranges) and type_ranges[type_cursor][0] < i:
+            active_types.append(type_ranges[type_cursor])
+            type_cursor += 1
+        while active_types and active_types[-1][1] < i:
+            active_types.pop()
         tok = toks[i]
         if tok.kind != "ident" or (tok.value in _CALL_KEYWORDS and tok.value not in all_modifiers):
             i += 1
@@ -1297,7 +1380,9 @@ def parse_clike(path: str, text: str, language: str) -> ParsedFile:
         if not (prev in ("{", "}", ";", "]") or tok.value in all_modifiers or at_line_start):
             i += 1
             continue
-        scope = _innermost_class(type_ranges, i)
+        scope = (active_types[-1]
+                 if active_types and active_types[-1][0] < i <= active_types[-1][1]
+                 else None)
         in_type = scope is not None and _at_class_body_depth(src, scope[0], i)
         # Inside a method body or at namespace level (not a type member): skip.
         if scope is not None and not in_type:

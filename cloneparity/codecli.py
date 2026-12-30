@@ -25,7 +25,7 @@ def add_parsers(sub) -> None:
     p.add_argument("--max-files", type=int, default=60, help=f"maximum files (1..{MAX_MAP_FILES})")
     p.add_argument("--max-symbols", type=int, default=8, help="symbols shown per file (default 8)")
     p.add_argument("--language", help="filter by language (python, typescript, rust, go, ...)")
-    p.add_argument("--fusion", choices=["weighted", "rrf"], default="weighted")
+    p.add_argument("--fusion", choices=["weighted", "rrf"], default="rrf")
 
     p = sub.add_parser("search", help="hybrid code search with bounded progressive results")
     _common(p)
@@ -35,7 +35,7 @@ def add_parsers(sub) -> None:
     p.add_argument("--language")
     p.add_argument("--kind", help="symbol kind filter (function, class, method, ...)")
     p.add_argument("--path", help="path prefix filter")
-    p.add_argument("--fusion", choices=["weighted", "rrf"], default="weighted")
+    p.add_argument("--fusion", choices=["weighted", "rrf"], default="rrf")
     p.add_argument("--detail", choices=["summary", "signature", "snippet", "code"], default="summary")
     p.add_argument("--no-dedupe", action="store_true", help="disable repeated-block deduplication")
 
@@ -62,10 +62,15 @@ def add_parsers(sub) -> None:
     p.add_argument("--budget", type=int, default=DEFAULT_BUDGET)
     p.add_argument("--limit", type=int, default=8)
     p.add_argument("--detail", choices=["map", "snippets", "code", "auto"], default="auto")
-    p.add_argument("--fusion", choices=["weighted", "rrf"], default="weighted")
+    p.add_argument("--fusion", choices=["weighted", "rrf"], default="rrf")
     p.add_argument("--language")
     p.add_argument("--no-dependencies", action="store_true")
     p.add_argument("--no-dedupe", action="store_true")
+    p.add_argument("--no-architecture", action="store_true", help="omit the repository architecture overview")
+    p.add_argument("--no-recent", action="store_true", help="omit recent Git commits and uncommitted files")
+    p.add_argument("--recent-commits", type=int, default=10, help="recent commits to inspect (1..50)")
+    p.add_argument("--full-code", action="store_true",
+                   help="with --detail code, include the whole file when it fits the budget")
 
 
 def _emit(result: dict, as_json: bool) -> int:
@@ -117,6 +122,8 @@ def run(args) -> int:
             " ".join(args.query), budget=args.budget, focus=args.focus,
             include_dependencies=not args.no_dependencies, detail=args.detail,
             fusion=args.fusion, limit=args.limit, dedupe=not args.no_dedupe,
-            language=args.language)
+            language=args.language, include_architecture=not args.no_architecture,
+            include_recent=not args.no_recent, recent_commits=args.recent_commits,
+            full_code=args.full_code)
         return _emit(result, args.json)
     raise ValueError(f"unknown code command: {action}")

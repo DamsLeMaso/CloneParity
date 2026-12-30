@@ -592,6 +592,69 @@ class CodeEngineAuditTests(unittest.TestCase):
         found = retriever.search("uniqueterm", detail="summary")["data"]["results"]
         self.assertEqual(found[0]["path"], "a.py")
 
+    def test_context_architecture_recent_cycles_session_and_full_code(self):
+        repo = self.root / "contextmeta"
+        repo.mkdir()
+        self.write_repo(repo, {
+            "a.py": "from .b import beta\n\ndef alpha():\n    return beta()\n# end-of-a\n",
+            "b.py": "from .a import alpha\n\ndef beta():\n    return alpha()\n",
+        })
+        # A second commit plus uncommitted/untracked changes exercise recent Git metadata.
+        (repo / "a.py").write_text(
+            "from .b import beta\n\ndef alpha():\n    return beta()\n# end-of-a\n# second\n",
+            encoding="utf-8")
+        subprocess.check_call(["git", "add", "a.py"], cwd=repo)
+        subprocess.check_call(["git", "commit", "-qm", "second"], cwd=repo,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (repo / "b.py").write_text(
+            "from .a import alpha\n\ndef beta():\n    return alpha()\n# dirty\n",
+            encoding="utf-8")
+        (repo / "untracked.py").write_text("def fresh():\n    return 1\n", encoding="utf-8")
+        _, retriever = get_retriever(repo, cache=False)
+        ledger = ContextLedger()
+        with use_ledger(ledger):
+            first = retriever.context("alpha beta", focus=["a.py"], budget=1600,
+                                      detail="code", limit=1, ledger=ledger)
+        data = first["data"]
+        self.assertIn("architecture", data)
+        cycle_sets = [set(group) for group in data["architecture"]["cycles"]]
+        self.assertIn({"a.py", "b.py"}, cycle_sets)
+        self.assertIn("# architecture:", first["text"])
+        self.assertIn("# cycles", first["text"])
+        recent = data["recent_changes"]
+        self.assertGreaterEqual(len(recent["commits"]), 2)
+        self.assertTrue(any(item["path"] == "b.py" for item in recent["dirty"]))
+        self.assertTrue(any(item["path"] == "untracked.py" for item in recent["dirty"]))
+        self.assertIn("# recent ", first["text"])
+        self.assertIn("# uncommitted:", first["text"])
+        deps = data["dependencies"]
+        self.assertTrue(any(dep["path"] == "b.py" and "import" in dep["kinds"] for dep in deps))
+        # Default symbol-bounded code excludes the trailing marker; full_code includes the file.
+        self.assertNotIn("# end-of-a", first["text"])
+        full = retriever.context("alpha beta", focus=["a.py"], budget=2000, detail="code",
+                                 full_code=True, include_dependencies=False,
+                                 include_architecture=False, include_recent=False, ledger=ledger)
+        self.assertIn("# end-of-a", full["text"])
+        self.assertIn("# second", full["text"])
+        self.assertTrue(full["data"]["files"][0].get("full_code"))
+        # The same ledger provides session continuity on the next call.
+        second = retriever.context("alpha beta", focus=["a.py"], budget=1600, detail="map",
+                                   ledger=ledger)
+        self.assertGreaterEqual(second["data"]["session"]["calls"], 1)
+        self.assertIn("# session:", second["text"])
+        self.assertTrue(second["data"]["session"]["files"])
+
+    def test_context_can_omit_optional_sections(self):
+        repo = self.root / "contextminimal"
+        repo.mkdir()
+        self.write_repo(repo, {"a.py": "def alpha():\n    return 1\n"})
+        _, retriever = get_retriever(repo, cache=False)
+        result = retriever.context("alpha", budget=400, detail="map",
+                                   include_architecture=False, include_recent=False)
+        self.assertNotIn("architecture", result["data"])
+        self.assertNotIn("recent_changes", result["data"])
+        self.assertNotIn("# architecture:", result["text"])
+
     def test_mcp_session_ledgers_are_isolated_per_repository(self):
         content = "def compute(value):\n    total = value * 2\n    return total\n"
         repo1 = self.root / "one"
@@ -616,6 +679,158 @@ class CodeEngineAuditTests(unittest.TestCase):
         self.assertGreaterEqual(second["metrics"]["deduplicated_items"], 1)
         self.assertEqual(other["metrics"]["deduplicated_items"], 0)
         self.assertNotIn("already sent", replies[3]["result"]["content"][0]["text"])
+
+    def test_multiple_and_nested_type_scopes_across_languages(self):
+        repo = self.root / "scopes"
+        repo.mkdir()
+        self.write_repo(repo, {
+            "src/Multi.java": (
+                "package demo;\n"
+                "class A {\n"
+                "  void first() {}\n"
+                "  class Inner { void innerMethod() {} }\n"
+                "  void second() {}\n"
+                "}\n"
+                "class B { void third() {} }\n"
+            ),
+            "web/multi.ts": (
+                "export class One {\n"
+                "  alpha() { return 1; }\n"
+                "  class Nested { beta() { return 2; } }\n"
+                "  gamma() { return 3; }\n"
+                "}\n"
+                "export class Two { delta() { return 4; } }\n"
+            ),
+            "native/multi.rs": (
+                "pub struct A {}\n"
+                "impl A { pub fn one(&self) {} }\n"
+                "pub struct B {}\n"
+                "impl B { pub fn two(&self) {} }\n"
+            ),
+        })
+        index = build_index(repo, cache=False)
+        java = {s["qualname"] for s in index.file_symbols("src/Multi.java")}
+        self.assertIn("A.first", java)
+        self.assertIn("A.Inner.innerMethod", java)
+        self.assertIn("A.second", java)
+        self.assertIn("B.third", java)
+        ts = {s["qualname"] for s in index.file_symbols("web/multi.ts")}
+        self.assertIn("One.alpha", ts)
+        self.assertIn("One.Nested.beta", ts)
+        self.assertIn("One.gamma", ts)
+        self.assertIn("Two.delta", ts)
+        rust = {s["qualname"] for s in index.file_symbols("native/multi.rs")}
+        self.assertIn("A::one", rust)
+        self.assertIn("B::two", rust)
+
+    def test_context_ledgers_are_isolated_between_sessions(self):
+        repo = self.root / "sessions"
+        repo.mkdir()
+        self.write_repo(repo, {"core.py": (
+            "def compute(value):\n"
+            "    total = value * 2\n"
+            "    return total\n"
+        )})
+        _, retriever = get_retriever(repo, cache=False)
+        session_a = ContextLedger()
+        session_b = ContextLedger()
+        first = retriever.search("compute", detail="code", budget=1000,
+                                 limit=1, ledger=session_a)
+        again_a = retriever.search("compute", detail="code", budget=1000,
+                                   limit=1, ledger=session_a)
+        fresh_b = retriever.search("compute", detail="code", budget=1000,
+                                   limit=1, ledger=session_b)
+        self.assertIn("return total", first["text"])
+        self.assertGreaterEqual(again_a["data"]["metrics"]["deduplicated_items"], 1)
+        self.assertEqual(fresh_b["data"]["metrics"]["deduplicated_items"], 0)
+        self.assertIn("return total", fresh_b["text"])
+        # The contextvar binding is honored by Retriever methods and restored
+        # after each use_ledger block without touching other sessions.
+        session_c = ContextLedger()
+        before_b = session_b.snapshot()
+        with use_ledger(session_a):
+            bound_a = retriever.search("compute", detail="code", budget=1000, limit=1)
+        self.assertGreaterEqual(bound_a["data"]["metrics"]["deduplicated_items"], 1)
+        self.assertEqual(session_b.snapshot(), before_b)
+        with use_ledger(session_c):
+            bound_c = retriever.search("compute", detail="code", budget=1000, limit=1)
+        self.assertEqual(bound_c["data"]["metrics"]["deduplicated_items"], 0)
+        self.assertIn("return total", bound_c["text"])
+
+    def test_incremental_cycle_and_architecture_coherence_after_rename_delete(self):
+        repo = self.root / "cycleincr"
+        repo.mkdir()
+        self.write_repo(repo, {
+            "a.py": "import b\n\ndef alpha():\n    return 1\n",
+            "b.py": "import a\n\ndef beta():\n    return 2\n",
+            "c.py": "import a\n\ndef gamma():\n    return 3\n",
+        })
+        first = build_index(repo, cache=True)
+        self.assertTrue(any(set(group) == {"a.py", "b.py"} for group in first.cycles()))
+        arch = first.architecture()
+        self.assertTrue(any(set(group) == {"a.py", "b.py"} for group in arch["cycles"]))
+        # Break the cycle by renaming b.py and pointing it at c.py instead.
+        (repo / "b.py").rename(repo / "b_renamed.py")
+        (repo / "b_renamed.py").write_text(
+            "import c\n\ndef beta():\n    return 2\n", encoding="utf-8")
+        second = build_index(repo, cache=True)
+        self.assertEqual(second.cycles(), [])
+        self.assertEqual(second.architecture()["cycles"], [])
+        self.assertNotIn("b.py", second.files)
+        self.assertIn("b_renamed.py", second.files)
+        self.assertEqual(second.dependencies("b_renamed.py"), ["c.py"])
+        self.assertEqual(second.dependencies("c.py"), ["a.py"])
+        self.assertEqual(second.dependencies("a.py"), [])
+        # Deleting a target removes reverse dependents as well.
+        (repo / "a.py").unlink()
+        third = build_index(repo, cache=True)
+        self.assertEqual(third.dependents("a.py"), [])
+        self.assertEqual(third.dependencies("c.py"), [])
+        self.assertEqual(third.cycles(), [])
+
+    def test_retrievers_and_caches_stay_isolated_between_projects(self):
+        one = self.root / "proj_one"
+        two = self.root / "proj_two"
+        one.mkdir()
+        two.mkdir()
+        self.write_repo(one, {"only_one.py": "def uniqueprojectone():\n    return 1\n"})
+        self.write_repo(two, {"only_two.py": "def uniqueprojecttwo():\n    return 2\n"})
+        idx_one, ret_one = get_retriever(one, cache=True)
+        idx_two, ret_two = get_retriever(two, cache=True)
+        self.assertIsNot(idx_one, idx_two)
+        self.assertIsNot(ret_one, ret_two)
+        self.assertIn("only_one.py", idx_one.files)
+        self.assertNotIn("only_two.py", idx_one.files)
+        self.assertEqual(ret_one.search("uniqueprojectone")["data"]["results"][0]["path"], "only_one.py")
+        self.assertEqual(ret_one.search("uniqueprojecttwo")["data"]["results"], [])
+        self.assertEqual(ret_two.search("uniqueprojecttwo")["data"]["results"][0]["path"], "only_two.py")
+        self.assertEqual(ret_two.search("uniqueprojectone")["data"]["results"], [])
+        # Same cached root reuses objects while unchanged, then rebuilds on edit.
+        idx_one_again, ret_one_again = get_retriever(one, cache=True)
+        self.assertIs(idx_one, idx_one_again)
+        self.assertIs(ret_one, ret_one_again)
+        (one / "only_one.py").write_text(
+            "def renamedprojectone():\n    return 3\n", encoding="utf-8")
+        idx_one_new, ret_one_new = get_retriever(one, cache=True)
+        self.assertIsNot(idx_one, idx_one_new)
+        self.assertIsNot(ret_one, ret_one_new)
+        self.assertEqual(ret_one_new.search("uniqueprojectone")["data"]["results"], [])
+        self.assertEqual(ret_one_new.search("renamedprojectone")["data"]["results"][0]["path"], "only_one.py")
+
+    def test_exact_symbol_bonus_not_double_counted_when_tokens_differ(self):
+        repo = self.root / "exactbonus"
+        repo.mkdir()
+        self.write_repo(repo, {"mod.py": "def HTTPResponse():\n    return 1\n"})
+        from cloneparity.codesearch import retriever_for
+        index = build_index(repo, cache=False)
+        retriever = retriever_for(index)
+        # Lowercase query tokenizes differently from the camel-case name, so
+        # the exact-name and exact-qualname paths both match the same symbol.
+        scores, per_symbol = retriever._symbol_scores(["httpresponse"], "httpresponse")
+        self.assertEqual(list(per_symbol.values()), [12.0])
+        self.assertEqual(scores, {"mod.py": 12.0})
+        hits = retriever.search("httpresponse", limit=3, detail="signature")["data"]["results"]
+        self.assertEqual(hits[0]["path"], "mod.py")
 
 
 if __name__ == "__main__":

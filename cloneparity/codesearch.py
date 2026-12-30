@@ -1,9 +1,9 @@
 """Hybrid code retrieval, ranking, token budgets and progressive context.
 
 Signals: BM25 over weighted file text, symbol-name matches, path matches and
-dependency-graph proximity. Two fusion modes are implemented: normalized
-weighted score (default, measured best on the reproducible benchmark) and
-Reciprocal Rank Fusion (RRF). Every response is bounded by a configurable
+dependency-graph proximity. Two fusion modes are implemented: score-weighted
+Reciprocal Rank Fusion (RRF, default; measured best on the independent
+real-project benchmark) and normalized weighted score. Every response is bounded by a configurable
 token budget estimated as ceil(chars/4), and repeated code blocks can be
 deduplicated across calls through a small session ledger.
 """
@@ -11,15 +11,17 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import functools
 import hashlib
 import math
 import re
 import threading
+import time
 from collections import Counter
 
 from .engine import UsageError
 from .codeparse import normalize_language
-from .codeindex import CodeIndex, build_index
+from .codeindex import CodeIndex, build_index, recent_changes
 
 TOKEN_ESTIMATOR = "ceil(chars/4)"
 DEFAULT_BUDGET = 2000
@@ -68,6 +70,10 @@ _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+")
 _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _FILTER_RE = re.compile(r"^(lang|language|kind|path):(.+)$", re.I)
 _SNIPPET_LINES = 24
+# Encoded symbol posting weight table. A posting entry is (symbol_index << 3)
+# | code where bits select name (+3), qualified name (+1) and signature/doc
+# (+0.4) membership.
+_SYM_WEIGHTS = (0.0, 0.4, 1.0, 1.4, 3.0, 3.4, 4.0, 4.4)
 
 
 def estimate_tokens(text: str) -> int:
@@ -89,8 +95,14 @@ def tokenize_code(text: str) -> list[str]:
     return tokens
 
 
-def _path_tokens(path: str) -> list[str]:
-    return tokenize_code(path)
+@functools.lru_cache(maxsize=65536)
+def _tokenize_cached(text: str) -> tuple[str, ...]:
+    """Immutable tokenization result for repeated names/signatures/paths."""
+    return tuple(tokenize_code(text))
+
+
+def _path_tokens(path: str) -> tuple[str, ...]:
+    return _tokenize_cached(path)
 
 
 class _Budget:
@@ -113,6 +125,16 @@ class _Budget:
     def remaining(self) -> int:
         return max(0, self.limit - self.tokens)
 
+    def add_if_fits(self, block: str) -> bool:
+        """Add an optional section only when it fits, without truncating."""
+        candidate = block if not self.text else self.text + "\n" + block
+        tokens = estimate_tokens(candidate)
+        if tokens > self.limit:
+            return False
+        self.text = candidate
+        self.tokens = tokens
+        return True
+
 
 class ContextLedger:
     """Content-hash ledger preventing the same code block from being resent."""
@@ -124,6 +146,9 @@ class ContextLedger:
         self._lock = threading.Lock()
         self.deduped = 0
         self.tokens_saved = 0
+        self._calls = 0
+        self._queries: list[dict] = []
+        self._files: dict[str, int] = {}
 
     def lookup(self, block: str) -> str | None:
         key = hashlib.sha256(block.encode("utf-8", "replace")).hexdigest()[:20]
@@ -145,6 +170,27 @@ class ContextLedger:
         with self._lock:
             self.deduped += 1
             self.tokens_saved += max(0, tokens_saved)
+
+    def record_call(self, tool: str, query: str, paths: list[str] | None = None) -> None:
+        with self._lock:
+            self._calls += 1
+            self._queries.append({"tool": tool, "query": _clip_line(query or "", 120),
+                                  "paths": list(dict.fromkeys(paths or []))[:20]})
+            if len(self._queries) > 50:
+                self._queries.pop(0)
+            for path in paths or []:
+                self._files[path] = self._files.get(path, 0) + 1
+
+    def session_summary(self) -> dict:
+        with self._lock:
+            recent_files = list(self._files)[-30:]
+            return {
+                "calls": self._calls,
+                "queries": list(self._queries[-5:]),
+                "files": recent_files,
+                "deduped": self.deduped,
+                "tokens_saved": self.tokens_saved,
+            }
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -197,10 +243,12 @@ class Retriever:
         self.k1 = k1
         self.b = b
         self.paths = sorted(index.files)
+        self.path_index = {path: i for i, path in enumerate(self.paths)}
         self.path_tokens = {path: _path_tokens(path) for path in self.paths}
+        self._recent_cache: tuple[float, int, dict] | None = None
         self._build_path_index()
-        self._build_bm25()
         self._build_symbol_index()
+        self._build_bm25()
 
     def _build_path_index(self) -> None:
         self.path_exact: dict[str, set[str]] = {}
@@ -213,141 +261,238 @@ class Retriever:
 
     # -- index construction -------------------------------------------------
     def _build_bm25(self) -> None:
-        self.tf: dict[str, dict[str, int]] = {}
+        self.term_postings: dict[str, dict[str, int]] = {}
         self.doc_len: dict[str, int] = {}
         self.df: Counter = Counter()
+        name_tokens_list = self._sym_name_tokens_list
+        qual_tokens_list = self._sym_qual_tokens_list
+        sig_tokens_list = self._sym_sig_tokens_list
+        symbols = self.index.symbols
+        sym_pos = 0
         for path in self.paths:
             record = self.index.files[path]
             text = self.index.texts.get(path, "")
-            tokens = tokenize_code(text)
-            # Symbol signatures/docs and paths are weighted fields in one BM25 model.
-            extra = tokenize_code(path) * 3
-            for symbol in record["symbols"]:
-                extra.extend(tokenize_code(symbol["name"] + " " + symbol["qualname"]) * 3)
-                extra.extend(tokenize_code(symbol["signature"] + " " + symbol["doc"]))
-            counts: Counter = Counter(tokens)
-            for token in extra:
-                counts[token] += 1
-            self.tf[path] = dict(counts)
+            counts: Counter = Counter(_tokenize_cached(text))
+            # Path, symbol signatures/docs and names are weighted fields in one
+            # BM25 model. Reusing the per-symbol token lists built for the
+            # symbol index avoids tokenizing every name/signature twice.
+            for token in self.path_tokens.get(path) or ():
+                counts[token] += 3
+            while sym_pos < len(symbols) and symbols[sym_pos]["path"] == path:
+                for token in name_tokens_list[sym_pos]:
+                    counts[token] += 3
+                for token in qual_tokens_list[sym_pos]:
+                    counts[token] += 3
+                for token in sig_tokens_list[sym_pos]:
+                    counts[token] += 1
+                sym_pos += 1
             self.doc_len[path] = sum(counts.values())
-            for term in counts:
+            for term, count in counts.items():
+                self.term_postings.setdefault(term, {})[path] = count
                 self.df[term] += 1
+        # Per-symbol token lists are only needed while building BM25 postings.
+        del self._sym_name_tokens_list, self._sym_qual_tokens_list, self._sym_sig_tokens_list
         self.n_docs = max(1, len(self.paths))
         self.avgdl = (sum(self.doc_len.values()) / self.n_docs) if self.paths else 1.0
         self.idf = {term: math.log(1.0 + (self.n_docs - df + 0.5) / (df + 0.5))
                     for term, df in self.df.items()}
-        self.term_postings: dict[str, dict[str, int]] = {}
-        for path, counts in self.tf.items():
-            for term, count in counts.items():
-                self.term_postings.setdefault(term, {})[path] = count
 
     def _build_symbol_index(self) -> None:
-        self.sym_by_term: dict[str, list[int]] = {}
+        self.sym_postings: dict[str, list[int]] = {}
         self.sym_lower_names: list[str] = []
         self.sym_lower_quals: list[str] = []
-        self.sym_name_tokens: list[set[str]] = []
-        self.sym_qual_tokens: list[set[str]] = []
-        self.sym_sig_tokens: list[set[str]] = []
         self.sym_by_lower_name: dict[str, list[int]] = {}
         self.sym_by_lower_qual: dict[str, list[int]] = {}
+        path_index = self.path_index
+        self._sym_path_ids: list[int] = []
+        self._sym_kinds: list[str] = []
+        name_tokens_list: list[list[str]] = []
+        qual_tokens_list: list[list[str]] = []
+        sig_tokens_list: list[list[str]] = []
+        postings = self.sym_postings
         for idx, symbol in enumerate(self.index.symbols):
-            name_tokens = tokenize_code(symbol["name"])
-            qual_tokens = tokenize_code(symbol["qualname"])
-            sig_tokens = set(tokenize_code(symbol["signature"] + " " + symbol["doc"]))
+            name_tokens = _tokenize_cached(symbol["name"])
+            qual_tokens = _tokenize_cached(symbol["qualname"])
+            sig_tokens = _tokenize_cached(symbol["signature"] + " " + symbol["doc"])
+            name_tokens_list.append(name_tokens)
+            qual_tokens_list.append(qual_tokens)
+            sig_tokens_list.append(sig_tokens)
+            name_set = set(name_tokens)
+            qual_set = set(qual_tokens)
+            sig_set = set(sig_tokens)
             name_lower = symbol["name"].lower()
             qual_lower = symbol["qualname"].lower()
             self.sym_lower_names.append(name_lower)
             self.sym_lower_quals.append(qual_lower)
-            self.sym_name_tokens.append(set(name_tokens))
-            self.sym_qual_tokens.append(set(qual_tokens))
-            self.sym_sig_tokens.append(sig_tokens)
+            self._sym_path_ids.append(path_index[symbol["path"]])
+            self._sym_kinds.append(symbol["kind"])
             self.sym_by_lower_name.setdefault(name_lower, []).append(idx)
             self.sym_by_lower_qual.setdefault(qual_lower, []).append(idx)
-            for term in set(name_tokens) | set(qual_tokens) | sig_tokens:
-                self.sym_by_term.setdefault(term, []).append(idx)
+            encoded_index = idx << 3
+            for term in name_set | qual_set | sig_set:
+                code = ((4 if term in name_set else 0)
+                        | (2 if term in qual_set else 0)
+                        | (1 if term in sig_set else 0))
+                postings.setdefault(term, []).append(encoded_index | code)
+        self._sym_name_tokens_list = name_tokens_list
+        self._sym_qual_tokens_list = qual_tokens_list
+        self._sym_sig_tokens_list = sig_tokens_list
+
+    def _recent(self, limit: int) -> dict:
+        """Bounded recent Git metadata, cached briefly per retriever snapshot."""
+        now = time.monotonic()
+        cached = self._recent_cache
+        if cached is not None and cached[1] == limit and now - cached[0] < 2.0:
+            return cached[2]
+        value = recent_changes(self.index.root, limit, set(self.index.files))
+        self._recent_cache = (now, limit, value)
+        return value
 
     def invalidate(self) -> None:
         """Rebuild derived search structures from the current index."""
         self.paths = sorted(self.index.files)
+        self.path_index = {path: i for i, path in enumerate(self.paths)}
         self.path_tokens = {path: _path_tokens(path) for path in self.paths}
+        self._recent_cache = None
         self._build_path_index()
-        self._build_bm25()
         self._build_symbol_index()
+        self._build_bm25()
 
     # -- signals ------------------------------------------------------------
     def _bm25_scores(self, terms: list[str]) -> dict[str, float]:
-        scores: dict[str, float] = {}
+        # Dense float arrays indexed by path id avoid repeated string hashing
+        # for common terms that match tens of thousands of files.
+        n_paths = len(self.paths)
+        path_index = self.path_index
+        doc_len = self.doc_len
+        avgdl = self.avgdl
+        k1 = self.k1
+        k1_plus_1 = k1 + 1.0
+        b = self.b
+        one_minus_b = 1.0 - b
+        idf_map = self.idf
+        postings_map = self.term_postings
+        values = [0.0] * n_paths
+        touched: list[int] = []
         # Stable term order keeps floating-point accumulation reproducible.
         for term in dict.fromkeys(terms):
-            idf = self.idf.get(term)
+            idf = idf_map.get(term)
             if idf is None:
                 continue
-            postings = self.term_postings.get(term, {})
+            postings = postings_map.get(term)
+            if not postings:
+                continue
             for path, tf in postings.items():
-                dl = self.doc_len[path]
-                denom = tf + self.k1 * (1.0 - self.b + self.b * dl / self.avgdl)
-                scores[path] = scores.get(path, 0.0) + idf * (tf * (self.k1 + 1.0) / denom)
-        return scores
+                pid = path_index[path]
+                if values[pid] == 0.0:
+                    touched.append(pid)
+                dl = doc_len[path]
+                denom = tf + k1 * (one_minus_b + b * dl / avgdl)
+                values[pid] += idf * (tf * k1_plus_1 / denom)
+        paths = self.paths
+        return {paths[pid]: values[pid] for pid in touched}
 
     def _symbol_scores(self, terms: list[str], query_original: str,
-                       kind: str | None = None) -> tuple[dict[str, float], dict[str, list[dict]]]:
+                       kind: str | None = None) -> tuple[dict[str, float], dict[int, float]]:
+        """Score symbols by token postings and aggregate them per file.
+
+        Returns file scores and a compact ``{symbol_index: score}`` map; matched
+        symbols for the handful of returned hits are materialized later instead
+        of building per-symbol tuples for every candidate file.
+        """
         term_set = set(terms)
-        candidates: set[int] = set()
-        for term in term_set:
-            candidates.update(self.sym_by_term.get(term, ()))
+        symbols = self.index.symbols
+        raw_values = [0.0] * len(symbols)
+        touched: list[int] = []
+        weights = _SYM_WEIGHTS
+        for term in sorted(term_set):
+            postings = self.sym_postings.get(term)
+            if not postings:
+                continue
+            for entry in postings:
+                idx = entry >> 3
+                if raw_values[idx] == 0.0:
+                    touched.append(idx)
+                raw_values[idx] += weights[entry & 7]
         lowered = query_original.strip().lower()
         # Exact and substring identifier matches use the original query text,
         # not the snake/camel-split tokens (so `compute_total` still gets the
         # exact-name bonus).
+        bonus: dict[int, float] = {}
         if lowered and " " not in lowered:
-            # Scan the unique lower-case keys instead of every symbol.
+            exact_names = self.sym_by_lower_name.get(lowered)
+            if exact_names:
+                for idx in exact_names:
+                    if raw_values[idx] == 0.0 and idx not in bonus:
+                        touched.append(idx)
+                    bonus[idx] = 12.0
+            exact_quals = self.sym_by_lower_qual.get(lowered)
+            if exact_quals:
+                for idx in exact_quals:
+                    if raw_values[idx] == 0.0 and idx not in bonus:
+                        touched.append(idx)
+                    if 12.0 > bonus.get(idx, 0.0):
+                        bonus[idx] = 12.0
+            # Only names receive the partial-identifier bonus; scanning the
+            # name keys (not the larger qualified-name set) discovers partial
+            # matches that tokenization alone cannot find.
             for name_lower, indices in self.sym_by_lower_name.items():
-                if lowered in name_lower:
-                    candidates.update(indices)
-            for qual_lower, indices in self.sym_by_lower_qual.items():
-                if lowered in qual_lower:
-                    candidates.update(indices)
-        scores: dict[str, float] = {}
-        matched: dict[str, list[tuple[float, dict]]] = {}
-        for idx in sorted(candidates):
-            symbol = self.index.symbols[idx]
-            if kind and symbol["kind"] != kind:
+                if name_lower != lowered and lowered in name_lower:
+                    for idx in indices:
+                        if raw_values[idx] == 0.0 and idx not in bonus:
+                            touched.append(idx)
+                        if 2.5 > bonus.get(idx, 0.0):
+                            bonus[idx] = 2.5
+        # Aggregate per path while scanning touched symbols once: only top and
+        # the sum of the rest are needed for diminishing-returns file scoring.
+        n_paths = len(self.paths)
+        top_by_path = [0.0] * n_paths
+        rest_by_path = [0.0] * n_paths
+        touched_paths: list[int] = []
+        path_ids = self._sym_path_ids
+        kinds = self._sym_kinds
+        bonus_get = bonus.get
+        final_scores: dict[int, float] = {}
+        for idx in touched:
+            symbol_kind = kinds[idx]
+            if kind and symbol_kind != kind:
                 continue
-            name_tokens = self.sym_name_tokens[idx]
-            qual_tokens = self.sym_qual_tokens[idx]
-            score = 0.0
-            name_lower = self.sym_lower_names[idx]
-            qual_lower = self.sym_lower_quals[idx]
-            if lowered and (name_lower == lowered or qual_lower == lowered):
-                # An exact identifier declaration is much stronger evidence
-                # than many test/helper names merely containing the substring.
-                score += 12.0
-            elif lowered and lowered in name_lower:
-                score += 2.5
-            for term in sorted(term_set):
-                if term in name_tokens:
-                    score += 3.0
-                if term in qual_tokens:
-                    score += 1.0
-                if term in self.sym_sig_tokens[idx]:
-                    score += 0.4
+            score = raw_values[idx] + bonus_get(idx, 0.0)
             if score <= 0:
                 continue
             # Prefer definitions over headings/docs when scores tie.
-            if symbol["kind"] == "heading":
+            if symbol_kind == "heading":
                 score *= 0.4
-            matched.setdefault(symbol["path"], []).append((score, symbol))
-        ranked: dict[str, list[dict]] = {}
-        for path, items in matched.items():
-            items.sort(key=lambda pair: (-pair[0], pair[1]["line"], pair[1]["qualname"]))
-            # Aggregate a file's symbols with diminishing returns: one strong
-            # declaration should not be buried under many weak incidental
-            # matches in a large test or utility file.
-            top = items[0][0]
-            rest = sum(score for score, _ in items[1:])
-            scores[path] = top + min(0.5 * top, 0.25 * rest)
-            ranked[path] = [item[1] for item in items[:8]]
-        return scores, ranked
+            final_scores[idx] = score
+            pid = path_ids[idx]
+            top = top_by_path[pid]
+            if top == 0.0:
+                top_by_path[pid] = score
+                touched_paths.append(pid)
+            elif score > top:
+                rest_by_path[pid] += top
+                top_by_path[pid] = score
+            else:
+                rest_by_path[pid] += score
+        paths = self.paths
+        scores: dict[str, float] = {}
+        for pid in touched_paths:
+            top = top_by_path[pid]
+            rest = rest_by_path[pid]
+            scores[paths[pid]] = top + min(0.5 * top, 0.25 * rest)
+        return scores, final_scores
+
+    def _matched_symbols(self, symbol_scores: dict[int, float],
+                         paths: set[str]) -> dict[str, list[tuple[float, dict]]]:
+        """Collect matched symbols only for the requested result paths."""
+        matched: dict[str, list[tuple[float, dict]]] = {}
+        symbols = self.index.symbols
+        for idx, score in symbol_scores.items():
+            symbol = symbols[idx]
+            path = symbol["path"]
+            if path in paths:
+                matched.setdefault(path, []).append((score, symbol))
+        return matched
 
     def _path_scores(self, terms: list[str], path_filter: str | None = None) -> dict[str, float]:
         counts: dict[str, float] = {}
@@ -445,7 +590,7 @@ class Retriever:
 
     def rank(self, query: str, *, limit: int = DEFAULT_LIMIT, language: str | None = None,
              kind: str | None = None, path_prefix: str | None = None,
-             fusion: str = "weighted", boost_paths: dict[str, float] | None = None,
+             fusion: str = "rrf", boost_paths: dict[str, float] | None = None,
              depth: int = DEFAULT_DEPTH) -> dict:
         if fusion not in ("weighted", "rrf"):
             raise UsageError("fusion must be 'weighted' or 'rrf'")
@@ -471,10 +616,9 @@ class Retriever:
         bm25 = self._bm25_scores(terms)
         if allowed is not None:
             bm25 = {p: s for p, s in bm25.items() if p in allowed}
-        symbol_scores, matched = self._symbol_scores(terms, " ".join(raw_words), kind)
+        symbol_scores, symbol_scores_by_idx = self._symbol_scores(terms, " ".join(raw_words), kind)
         if allowed is not None:
             symbol_scores = {p: s for p, s in symbol_scores.items() if p in allowed}
-            matched = {p: v for p, v in matched.items() if p in allowed}
         path_scores = self._path_scores(terms, path_prefix)
         if allowed is not None:
             path_scores = {p: s for p, s in path_scores.items() if p in allowed}
@@ -490,23 +634,26 @@ class Retriever:
         graph = self._graph_scores(base, depth, allowed)
         graph_n = self._normalize(graph)
         boost = boost_paths or {}
-        results: list[dict] = []
+        candidates: dict[str, tuple[float, dict | None]] = {}
         if fusion == "weighted":
             for path in set(base) | set(graph_n) | set(boost):
                 if allowed is not None and path not in allowed:
                     continue
-                parts = {"bm25": bm25_n.get(path, 0.0), "symbol": sym_n.get(path, 0.0),
-                         "path": path_n.get(path, 0.0), "graph": graph_n.get(path, 0.0)}
-                score = 0.50 * parts["bm25"] + 0.25 * parts["symbol"] + 0.10 * parts["path"] + 0.15 * parts["graph"]
+                score = (0.50 * bm25_n.get(path, 0.0) + 0.25 * sym_n.get(path, 0.0)
+                         + 0.10 * path_n.get(path, 0.0) + 0.15 * graph_n.get(path, 0.0))
+                extra: dict | None = None
                 if path in exact_boost:
                     score += exact_boost[path]
-                    parts["exact"] = exact_boost[path]
+                    extra = {"exact": exact_boost[path]}
                 if path in boost:
-                    score += 0.25 * min(1.0, max(0.0, boost[path]))
-                    parts["focus"] = min(1.0, max(0.0, boost[path]))
+                    focus = min(1.0, max(0.0, boost[path]))
+                    score += 0.25 * focus
+                    if extra is None:
+                        extra = {"focus": focus}
+                    else:
+                        extra["focus"] = focus
                 if score > 0:
-                    results.append({"path": path, "score": score, "parts": parts,
-                                    "matched_symbols": matched.get(path, [])})
+                    candidates[path] = (score, extra)
         else:
             k = 60.0
             lists = [
@@ -531,29 +678,43 @@ class Retriever:
                 for path, strength in exact_boost.items():
                     rrf[path] = rrf.get(path, 0.0) + strength * top_raw
             top = max(rrf.values()) if rrf else 1.0
-            for path, value in rrf.items():
-                parts = {"bm25": bm25_n.get(path, 0.0), "symbol": sym_n.get(path, 0.0),
-                         "path": path_n.get(path, 0.0), "graph": graph_n.get(path, 0.0)}
-                results.append({"path": path, "score": value / top, "parts": parts,
-                                "matched_symbols": matched.get(path, [])})
+            candidates = {path: (value / top, None) for path, value in rrf.items()}
         if kind:
             # Keep files that define a symbol of the requested kind. Files can
             # match BM25 through another kind (for example a class) while still
             # defining the requested function, so fall back to all file symbols.
-            filtered = []
-            for item in results:
-                path = item["path"]
-                matching = [s for s in item["matched_symbols"] if s["kind"] == kind]
+            candidates = {
+                path: entry for path, entry in candidates.items()
+                if path in symbol_scores
+                or any(s["kind"] == kind for s in self.index.by_path.get(path, ()))
+            }
+        ordered = sorted(candidates.items(), key=lambda kv: (-kv[1][0], kv[0]))
+        top_items = ordered[:limit]
+        # Build response payloads and matched symbols only for the returned
+        # hits, not for every candidate file (common terms can match thousands).
+        matched = self._matched_symbols(symbol_scores_by_idx, {path for path, _ in top_items})
+        hits: list[dict] = []
+        for path, (score, extra) in top_items:
+            parts = {"bm25": bm25_n.get(path, 0.0), "symbol": sym_n.get(path, 0.0),
+                     "path": path_n.get(path, 0.0), "graph": graph_n.get(path, 0.0)}
+            if extra:
+                parts.update(extra)
+            items = matched.get(path)
+            if items:
+                ordered_symbols = sorted(items, key=lambda pair: (
+                    -pair[0], pair[1]["line"], pair[1]["qualname"]))[:8]
+                symbols = [pair[1] for pair in ordered_symbols]
+            else:
+                symbols = []
+            if kind:
+                matching = [s for s in symbols if s["kind"] == kind]
                 if not matching:
                     matching = [s for s in self.index.file_symbols(path) if s["kind"] == kind][:8]
-                if not matching:
-                    continue
-                item["matched_symbols"] = matching
-                filtered.append(item)
-            results = filtered
-        results.sort(key=lambda item: (-item["score"], item["path"]))
+                symbols = matching
+            hits.append({"path": path, "score": score, "parts": parts,
+                         "matched_symbols": symbols})
         return {"terms": terms, "filters": {"language": language, "kind": kind, "path": path_prefix},
-                "fusion": fusion, "hits": results[:limit], "total_candidates": len(results),
+                "fusion": fusion, "hits": hits, "total_candidates": len(candidates),
                 "counts": {"files": len(self.paths)}}
 
     def _importance(self, path: str) -> float:
@@ -682,7 +843,7 @@ class Retriever:
     # -- public operations --------------------------------------------------
     def search(self, query: str, *, limit: int = DEFAULT_LIMIT, budget: int = DEFAULT_BUDGET,
                language: str | None = None, kind: str | None = None, path_prefix: str | None = None,
-               fusion: str = "weighted", detail: str = "summary", dedupe: bool = True,
+               fusion: str = "rrf", detail: str = "summary", dedupe: bool = True,
                ledger: ContextLedger | None = None) -> dict:
         if not isinstance(query, str) or not query.strip():
             raise UsageError("query is required")
@@ -690,6 +851,8 @@ class Retriever:
         budget = _valid_budget(budget)
         if detail not in ("summary", "signature", "snippet", "code"):
             raise UsageError("detail must be summary, signature, snippet or code")
+        if ledger is None:
+            ledger = current_ledger()
         ranked = self.rank(query, limit=limit, language=language, kind=kind,
                            path_prefix=path_prefix, fusion=fusion)
         out = _Budget(budget)
@@ -721,15 +884,19 @@ class Retriever:
                 "results": results, "count": len(results),
                 "truncated": out.truncated or ranked["total_candidates"] > len(results),
                 "metrics": metrics}
+        if ledger is not None:
+            ledger.record_call("search", query, result_paths)
         return {"text": out.text, "data": data}
 
     def repo_map(self, query: str | None = None, *, budget: int = DEFAULT_BUDGET,
-                 max_files: int = 60, max_symbols: int = 8, fusion: str = "weighted",
+                 max_files: int = 60, max_symbols: int = 8, fusion: str = "rrf",
                  language: str | None = None, ledger: ContextLedger | None = None,
                  dedupe: bool = False) -> dict:
         budget = _valid_budget(budget)
         max_files = _valid_limit(max_files, "max_files", MAX_MAP_FILES)
         max_symbols = _valid_limit(max_symbols, "max_symbols", 100)
+        if ledger is None:
+            ledger = current_ledger()
         if query:
             ranked = self.rank(query, limit=max_files, fusion=fusion, language=language)
             paths = [hit["path"] for hit in ranked["hits"]]
@@ -788,6 +955,8 @@ class Retriever:
                 "truncated": out.truncated or truncated_files > 0 or len(paths) > len(files_data),
                 "omitted_files": max(0, len(paths) - len(files_data)),
                 "index": self.index.summary(), "metrics": metrics}
+        if ledger is not None:
+            ledger.record_call("map", query or "", [item["path"] for item in files_data])
         return {"text": out.text, "data": data}
 
     def symbol(self, name: str, *, budget: int = DEFAULT_BUDGET, limit: int = 5,
@@ -800,6 +969,8 @@ class Retriever:
         limit = _valid_limit(limit)
         if detail not in ("signature", "code"):
             raise UsageError("detail must be signature or code")
+        if ledger is None:
+            ledger = current_ledger()
         matches = self.index.find_symbols(name, exact=True, limit=limit)
         suggestions: list[dict] = []
         if not matches:
@@ -816,6 +987,8 @@ class Retriever:
                 {"qualname": s["qualname"], "path": s["path"], "line": s["line"],
                  "kind": s["kind"], "signature": s["signature"]} for s in suggestions],
                 "metrics": self._metrics(out.text, [], budget)}
+            if ledger is not None:
+                ledger.record_call("symbol", name, [])
             return {"text": out.text, "data": data}
         naive_paths: list[str] = []
         for symbol in matches:
@@ -894,13 +1067,17 @@ class Retriever:
         metrics = self._metrics(out.text, sorted(set(naive_paths)), budget, deduped_total, saved_total)
         data = {"symbol": name, "matches": results, "suggestions": [],
                 "truncated": out.truncated, "metrics": metrics}
+        if ledger is not None:
+            ledger.record_call("symbol", name, [item["path"] for item in results])
         return {"text": out.text, "data": data}
 
     def context(self, query: str, *, budget: int = DEFAULT_BUDGET, focus: list[str] | None = None,
                 include_dependencies: bool = True, include_code: bool = False,
-                detail: str = "auto", fusion: str = "weighted", limit: int = 8,
+                detail: str = "auto", fusion: str = "rrf", limit: int = 8,
                 dedupe: bool = True, ledger: ContextLedger | None = None,
-                language: str | None = None) -> dict:
+                language: str | None = None, include_architecture: bool = True,
+                include_recent: bool = True, recent_commits: int = 10,
+                full_code: bool = False) -> dict:
         if not isinstance(query, str):
             raise UsageError("query must be a string")
         if not query.strip() and not focus:
@@ -911,6 +1088,9 @@ class Retriever:
             raise UsageError("detail must be map, snippets, code or auto")
         if detail == "code":
             include_code = True
+        if ledger is None:
+            ledger = current_ledger()
+        session = ledger.session_summary() if ledger is not None else None
         boost: dict[str, float] = {}
         focus_items: list[dict] = []
         for entry in focus or []:
@@ -941,6 +1121,46 @@ class Retriever:
         header = (f"# context: {_clip_line(query or 'focus', 100)} "
                   f"(budget {budget}, fusion={fusion}, detail={detail})")
         out.try_add(header)
+        # Repository architecture overview (compact, optional within budget).
+        architecture = None
+        if include_architecture:
+            architecture = self.index.architecture()
+            dirs = ", ".join(f"{name}({count})" for name, count in architecture["directories"].items())
+            out.add_if_fits(f"# architecture: {architecture['files']} files, "
+                            f"{architecture['symbols']} symbols, {len(architecture['languages'])} languages"
+                            + (f"; dirs: {_clip_line(dirs, 160)}" if dirs else ""))
+            if architecture["hubs"]:
+                hubs = ", ".join(f"{item['path']} (in {item['dependents']}/out {item['dependencies']})"
+                                 for item in architecture["hubs"][:4])
+                out.add_if_fits(f"# hubs: {_clip_line(hubs, 220)}")
+            if architecture["cycles"]:
+                cycles = "; ".join(" <-> ".join(group[:6]) for group in architecture["cycles"][:3])
+                out.add_if_fits(f"# cycles ({architecture['cycle_count']}): {_clip_line(cycles, 200)}")
+        # Recent Git history and working-tree changes.
+        recent = None
+        if include_recent:
+            recent = self._recent(recent_commits)
+            for commit in recent["commits"][:3]:
+                files_part = ", ".join(commit["files"][:5])
+                if len(commit["files"]) > 5:
+                    files_part += f" (+{len(commit['files']) - 5})"
+                out.add_if_fits(f"# recent {commit['sha']} {commit['date']} "
+                                f"{_clip_line(commit['subject'], 80)}"
+                                + (f" [{_clip_line(files_part, 120)}]" if files_part else ""))
+            if recent["dirty"]:
+                dirty_part = ", ".join(f"{item['status']} {item['path']}" for item in recent["dirty"][:6])
+                out.add_if_fits(f"# uncommitted: {_clip_line(dirty_part, 200)}")
+        # Continuity from earlier calls in this session (same ledger).
+        if session and session.get("calls"):
+            prior_queries = "; ".join(_clip_line(item["query"], 60)
+                                      for item in session["queries"][-3:] if item.get("query"))
+            prior_files = ", ".join(session["files"][-5:])
+            line = f"# session: {session['calls']} prior call(s)"
+            if prior_queries:
+                line += f"; queries: {_clip_line(prior_queries, 140)}"
+            if prior_files:
+                line += f"; files: {_clip_line(prior_files, 140)}"
+            out.add_if_fits(line)
         top_paths: list[str] = []
         # Primary ranked files.
         for hit in ranked["hits"]:
@@ -968,33 +1188,58 @@ class Retriever:
             # Ledger state is updated only after the block actually fits the budget.
             want_code = include_code or detail == "code"
             want_snippet = include_snippets
-            block = None
-            pending_remember = None
-            pending_dedupe = None
             text = self.index.texts.get(path, "")
+            added = False
             if want_code and symbols:
                 target = symbols[0]
+                variants: list[tuple[str, str, bool]] = []
+                if full_code:
+                    variants.append((text.rstrip("\n"), f"{path} (full file)", True))
                 code_lines = text.splitlines()[max(0, target["line"] - 1):target["end_line"]]
                 if len(code_lines) > 60:
                     code_lines = code_lines[:60] + ["..."]
-                code = "\n".join(code_lines)
-                if code:
+                variants.append(("\n".join(code_lines),
+                                 f"{path}:{target['line']}-{target['end_line']}", False))
+                for code, label, is_full in variants:
+                    if not code:
+                        continue
                     digest = hashlib.sha256(code.encode("utf-8", "replace")).hexdigest()[:20]
                     already = None
                     if dedupe and digest in local_seen:
                         already = "current response"
                     elif dedupe and ledger is not None:
                         already = ledger.lookup(code)
-                    label = f"{path}:{target['line']}-{target['end_line']}"
                     if already:
                         marker = f"  [already sent: {label}]"
-                        block = "\n".join(base_lines + [marker])
-                        item["deduped"] = True
-                        pending_dedupe = (code, marker)
+                        candidate = "\n".join(base_lines + [marker])
+                        if out.try_add(candidate):
+                            item["deduped"] = True
+                            saved = max(0, estimate_tokens(code) - estimate_tokens(marker))
+                            deduped_total += 1
+                            saved_total += saved
+                            if ledger is not None:
+                                ledger.record_dedupe(saved)
+                            added = True
+                            break
                     else:
-                        block = "\n".join(base_lines) + "\n```\n" + code + "\n```"
-                        item["code"] = code
-                        pending_remember = (digest, code, label)
+                        candidate = "\n".join(base_lines) + "\n```\n" + code + "\n```"
+                        if out.try_add(candidate):
+                            item["code"] = code
+                            if is_full:
+                                item["full_code"] = True
+                            local_seen.add(digest)
+                            if ledger is not None:
+                                ledger.remember(code, label)
+                            added = True
+                            break
+                if not added:
+                    # Full code did not fit or no code variant fit: keep the
+                    # signature map entry and mark the code as truncated.
+                    item["truncated_code"] = True
+                    if out.try_add("\n".join(base_lines)):
+                        added = True
+                    else:
+                        break
             elif want_snippet and text:
                 snippet = self._best_snippet(text, ranked["terms"])
                 if snippet:
@@ -1007,40 +1252,31 @@ class Retriever:
                     label = f"{path}:snippet"
                     if already:
                         marker = f"  [already sent: {label}]"
-                        block = "\n".join(base_lines + [marker])
-                        item["deduped"] = True
-                        pending_dedupe = (snippet, marker)
+                        candidate = "\n".join(base_lines + [marker])
+                        if out.try_add(candidate):
+                            item["deduped"] = True
+                            saved = max(0, estimate_tokens(snippet) - estimate_tokens(marker))
+                            deduped_total += 1
+                            saved_total += saved
+                            if ledger is not None:
+                                ledger.record_dedupe(saved)
+                            added = True
                     else:
-                        block = "\n".join(base_lines) + "\n```\n" + snippet + "\n```"
-                        item["snippet"] = snippet
-                        pending_remember = (digest, snippet, label)
-            if block is None:
-                block = "\n".join(base_lines)
-            if not out.try_add(block):
-                # Try without code/snippet to keep at least the signature map entry.
-                if item.get("code") or item.get("snippet") or item.get("deduped"):
-                    item.pop("code", None)
-                    item.pop("snippet", None)
-                    item.pop("deduped", None)
-                    item["truncated_code"] = True
-                    pending_remember = None
-                    pending_dedupe = None
-                    if not out.try_add("\n".join(base_lines)):
-                        break
-                else:
+                        candidate = "\n".join(base_lines) + "\n```\n" + snippet + "\n```"
+                        if out.try_add(candidate):
+                            item["snippet"] = snippet
+                            local_seen.add(digest)
+                            if ledger is not None:
+                                ledger.remember(snippet, label)
+                            added = True
+                    if not added:
+                        item["truncated_code"] = True
+                        if out.try_add("\n".join(base_lines)):
+                            added = True
+            if not added:
+                if not out.try_add("\n".join(base_lines)):
                     break
-            if pending_dedupe is not None:
-                code_or_snippet, marker = pending_dedupe
-                saved = max(0, estimate_tokens(code_or_snippet) - estimate_tokens(marker))
-                deduped_total += 1
-                saved_total += saved
-                if ledger is not None:
-                    ledger.record_dedupe(saved)
-            elif pending_remember is not None:
-                digest, code_or_snippet, label = pending_remember
-                local_seen.add(digest)
-                if ledger is not None:
-                    ledger.remember(code_or_snippet, label)
+                added = True
             files_data.append(item)
             top_paths.append(path)
             if len(files_data) >= limit:
@@ -1059,10 +1295,12 @@ class Retriever:
                                    if record["language"] == "markdown" or s["kind"] != "heading"]
                     dep_symbols = sorted(dep_symbols, key=lambda s: s["line"])[:4]
                     sigs = "; ".join(_clip_line(s["signature"] or s["name"], 80) for s in dep_symbols)
-                    line = f"  dep of {source}: {dep_path}" + (f" — {sigs}" if sigs else "")
+                    kinds = sorted(self.index.edge_kinds.get(source, {}).get(dep_path, ()))
+                    kind_tag = f" [{','.join(kinds)}]" if kinds else ""
+                    line = f"  dep of {source}{kind_tag}: {dep_path}" + (f" — {sigs}" if sigs else "")
                     if out.try_add(line):
                         deps_data.append({"path": dep_path, "from": source,
-                                          "weight": round(weight, 2),
+                                          "weight": round(weight, 2), "kinds": kinds,
                                           "symbols": [s["qualname"] for s in dep_symbols]})
                     if len(deps_data) >= 12:
                         break
@@ -1076,8 +1314,16 @@ class Retriever:
                 "files": files_data, "dependencies": deps_data,
                 "truncated": out.truncated, "metrics": metrics,
                 "index": self.index.summary()}
+        if architecture is not None:
+            data["architecture"] = architecture
+        if recent is not None:
+            data["recent_changes"] = recent
+        if session is not None:
+            data["session"] = session
+        if ledger is not None:
+            ledger.record_call("context", query or " ".join(focus or []),
+                               top_paths + [d["path"] for d in deps_data])
         return {"text": out.text, "data": data}
-
 
 def retriever_for(index: CodeIndex) -> Retriever:
     if index._retriever is None:

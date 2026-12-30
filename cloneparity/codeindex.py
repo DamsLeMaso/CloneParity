@@ -11,6 +11,7 @@ import fnmatch
 import hashlib
 import os
 import posixpath
+import re
 import stat
 import threading
 from pathlib import Path
@@ -18,7 +19,7 @@ from typing import Iterable
 
 from .codeparse import (ParsedFile, language_for, parse_text, _CALL_KEYWORDS)
 from .engine import UsageError
-from .gitutil import GitError, git, repo_root
+from .gitutil import GitError, changed_paths, git, repo_root
 from .workspace import safe_rel
 
 MAX_FILES = 100000
@@ -49,53 +50,108 @@ _INDEX_CACHE: dict[tuple, tuple[tuple, "CodeIndex"]] = {}
 _CACHE_LOCK = threading.Lock()
 
 
-def _is_excluded(path: str, extra: Iterable[str] = ()) -> bool:
-    parts = path.split("/")
-    patterns = DEFAULT_EXCLUDES + tuple(extra)
-    for pattern in patterns:
-        pattern = pattern.rstrip("/")
-        if fnmatch.fnmatchcase(path, pattern):
+_GLOB_CHARS = set("*?[")
+
+
+class _Excluder:
+    """Precompiled default+extra exclusion matcher for one index build."""
+
+    def __init__(self, extra: Iterable[str] = ()):
+        plain_parts: set[str] = set()
+        plain_paths: set[str] = set()
+        part_globs: list = []
+        path_globs: list = []
+        for pattern in DEFAULT_EXCLUDES + tuple(extra):
+            pattern = pattern.rstrip("/")
+            if not pattern:
+                continue
+            if _GLOB_CHARS.intersection(pattern):
+                regex = re.compile(fnmatch.translate(pattern))
+                if "/" in pattern:
+                    path_globs.append(regex)
+                else:
+                    part_globs.append(regex)
+            elif "/" in pattern:
+                plain_paths.add(pattern)
+            else:
+                plain_parts.add(pattern)
+        self.plain_parts = plain_parts
+        self.plain_paths = plain_paths
+        self.part_globs = tuple(part_globs)
+        self.path_globs = tuple(path_globs)
+
+    def __call__(self, path: str) -> bool:
+        if path in self.plain_paths:
             return True
+        parts = path.split("/")
         for part in parts:
-            if fnmatch.fnmatchcase(part, pattern):
+            if part in self.plain_parts:
                 return True
-    return False
+        for regex in self.part_globs:
+            for part in parts:
+                if regex.match(part):
+                    return True
+        for regex in self.path_globs:
+            if regex.match(path):
+                return True
+        return False
 
 
-def _read_regular(root: Path, rel: str, limit: int) -> tuple[bytes | None, str | None]:
-    """Read one regular file without following links; return (bytes, skip_reason)."""
+def _is_excluded(path: str, extra: Iterable[str] = ()) -> bool:
+    return _Excluder(extra)(path)
+
+
+def _is_link_or_reparse(st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)
+
+
+def _read_regular(root: Path, rel: str, limit: int,
+                  dir_cache: dict[str, bool] | None = None) -> tuple[bytes | None, str | None]:
+    """Read one regular file without following links; return (bytes, skip_reason).
+
+    Parent directories are checked for symlink/reparse points (cached per
+    build when ``dir_cache`` is given), and the leaf is opened with
+    ``O_NOFOLLOW`` and verified against the pre-open stat to detect swaps.
+    """
     try:
         clean = safe_rel(rel)
     except ValueError:
         return None, "unsafe path"
     parts = clean.split("/")
-    # Refuse any symlink or reparse point in the path, not only the leaf.
-    current = root
+    root_str = os.fspath(root)
+    current = root_str
+    parent_rel = ""
     for part in parts[:-1]:
-        current = current / part
+        parent_rel = f"{parent_rel}/{part}" if parent_rel else part
+        if dir_cache is not None:
+            cached = dir_cache.get(parent_rel)
+            if cached is False:
+                return None, "link or reparse point"
+            if cached is True:
+                current = os.path.join(current, part)
+                continue
+        current = os.path.join(current, part)
         try:
-            parent = current.lstat()
+            parent = os.lstat(current)
         except OSError:
             return None, "missing"
-        if stat.S_ISLNK(parent.st_mode) or getattr(parent, "st_file_attributes", 0) & 0x400:
+        if _is_link_or_reparse(parent):
+            if dir_cache is not None:
+                dir_cache[parent_rel] = False
             return None, "link or reparse point"
-    target = root.joinpath(*parts)
+        if dir_cache is not None:
+            dir_cache[parent_rel] = True
+    target = os.path.join(root_str, *parts)
     try:
-        before = target.lstat()
+        before = os.lstat(target)
     except OSError:
         return None, "missing"
-    if stat.S_ISLNK(before.st_mode) or getattr(before, "st_file_attributes", 0) & 0x400:
+    if _is_link_or_reparse(before):
         return None, "link or reparse point"
     if not stat.S_ISREG(before.st_mode):
         return None, "not a regular file"
     if before.st_size > limit:
         return None, "file too large"
-    try:
-        resolved = target.resolve(strict=True)
-        if not resolved.is_relative_to(root):
-            return None, "outside repository"
-    except OSError:
-        return None, "unresolvable path"
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(target, flags)
@@ -186,6 +242,8 @@ class CodeIndex:
         self.by_path: dict[str, list[dict]] = {}
         self.by_id: dict[str, dict] = {}
         self._retriever = None
+        self._architecture: dict | None = None
+        self._cycles: list[list[str]] | None = None
         for path in sorted(files):
             record = files[path]
             for symbol in record["symbols"]:
@@ -295,6 +353,80 @@ class CodeIndex:
 
     def summary(self) -> dict:
         return dict(self.stats)
+
+    def cycles(self) -> list[list[str]]:
+        """File-level import/call dependency cycles (bounded to 20 groups)."""
+        if self._cycles is not None:
+            return self._cycles
+        # Iterative Kosaraju so deep graphs never hit Python recursion limits.
+        visited: set[str] = set()
+        order: list[str] = []
+        for start in sorted(self.files):
+            if start in visited:
+                continue
+            visited.add(start)
+            stack: list[tuple[str, object]] = [(start, iter(self.edges.get(start, {})))]
+            while stack:
+                node, iterator = stack[-1]
+                try:
+                    nxt = next(iterator)  # type: ignore[arg-type]
+                except StopIteration:
+                    order.append(node)
+                    stack.pop()
+                    continue
+                if nxt in self.files and nxt not in visited:
+                    visited.add(nxt)
+                    stack.append((nxt, iter(self.edges.get(nxt, {}))))
+        assigned: set[str] = set()
+        groups: list[list[str]] = []
+        for start in reversed(order):
+            if start in assigned:
+                continue
+            assigned.add(start)
+            group: list[str] = []
+            stack_nodes = [start]
+            while stack_nodes:
+                node = stack_nodes.pop()
+                group.append(node)
+                for nxt in self.reverse_edges.get(node, ()):
+                    if nxt not in assigned:
+                        assigned.add(nxt)
+                        stack_nodes.append(nxt)
+            if len(group) > 1:
+                group.sort()
+                groups.append(group)
+        groups.sort(key=lambda group: (-len(group), group[0]))
+        self._cycles = groups[:20]
+        return self._cycles
+
+    def architecture(self) -> dict:
+        """Compact repository architecture summary for agent context."""
+        if self._architecture is not None:
+            return self._architecture
+        directories: dict[str, int] = {}
+        for path in self.files:
+            top = path.split("/", 1)[0] if "/" in path else "."
+            directories[top] = directories.get(top, 0) + 1
+        hubs = []
+        for path in self.files:
+            in_degree = len(self.reverse_edges.get(path, ()))
+            out_degree = len(self.edges.get(path, {}))
+            if in_degree or out_degree:
+                hubs.append((in_degree, out_degree, path))
+        hubs.sort(key=lambda item: (-item[0], -item[1], item[2]))
+        cycles = self.cycles()
+        self._architecture = {
+            "files": len(self.files),
+            "symbols": self.stats.get("symbols", 0),
+            "languages": dict(self.stats.get("languages", {})),
+            "directories": dict(sorted(directories.items(), key=lambda kv: (-kv[1], kv[0]))[:8]),
+            "hubs": [{"path": path, "dependents": inc, "dependencies": out}
+                     for inc, out, path in hubs[:5]],
+            "cycles": cycles,
+            "cycle_count": len(cycles),
+            "edges": self.stats.get("edges", 0),
+        }
+        return self._architecture
 
     def text(self, path: str) -> str:
         return self.texts.get(path, "")
@@ -611,10 +743,10 @@ def _list_paths(root: Path, includes: Iterable[str] = (), excludes: Iterable[str
         raise UsageError("code map requires a local Git repository") from None
     paths = sorted({p for p in raw.split("\0") if p})
     include_list = [p for p in includes if p]
-    extra = list(excludes)
+    excluder = _Excluder(excludes)
     result = []
     for path in paths:
-        if _is_excluded(path, extra):
+        if excluder(path):
             continue
         if include_list and not any(fnmatch.fnmatchcase(path, pattern) or path.startswith(pattern.rstrip("/") + "/")
                                     for pattern in include_list):
@@ -625,9 +757,10 @@ def _list_paths(root: Path, includes: Iterable[str] = (), excludes: Iterable[str
 
 def _stat_signature(root: Path, paths: list[str]) -> tuple:
     rows = []
+    root_str = os.fspath(root)
     for path in paths:
         try:
-            st = (root / path).lstat()
+            st = os.lstat(os.path.join(root_str, path))
             rows.append((path, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_mode))
         except OSError:
             rows.append((path, None))
@@ -644,21 +777,44 @@ def build_index(repo: str | os.PathLike, *, includes: Iterable[str] = (), exclud
     if len(paths) > max_files:
         raise UsageError("code index file budget exceeded")
     options_key = (includes, excludes, max_files, max_bytes, max_file_bytes)
+    signature: tuple = ()
+    previous: CodeIndex | None = None
+    prev_rows: dict[str, tuple] = {}
     if cache:
         signature = _stat_signature(root, paths)
         with _CACHE_LOCK:
             cached = _INDEX_CACHE.get((str(root), options_key))
-        if cached is not None and cached[0] == signature:
-            return cached[1]
+            if cached is not None and cached[0] == signature:
+                return cached[1]
+            if cached is not None:
+                # Drop the stale snapshot before building its replacement so
+                # peak memory stays close to one index instead of two.
+                _INDEX_CACHE.pop((str(root), options_key), None)
+                previous = cached[1]
+                prev_rows = {row[0]: row for row in cached[0]}
     files: dict[str, dict] = {}
     texts: dict[str, str] = {}
     skipped: dict[str, str] = {}
     remaining = max_bytes
-    for path in paths:
+    dir_cache: dict[str, bool] = {}
+    for pos, path in enumerate(paths):
         language = _language(path)
         if language is None:
             continue
-        raw, reason = _read_regular(root, path, min(max_file_bytes, max(0, remaining)))
+        if previous is not None and signature[pos] == prev_rows.get(path):
+            # Unchanged file: reuse the previous snapshot's parsed record and
+            # decoded text instead of re-reading, re-hashing and re-parsing it.
+            record = previous.files.get(path)
+            if record is not None and record["language"] == language:
+                remaining -= record["size"]
+                files[path] = record
+                texts[path] = previous.texts.get(path, "")
+                continue
+            reason = previous.skipped.get(path)
+            if reason is not None:
+                skipped[path] = reason
+                continue
+        raw, reason = _read_regular(root, path, min(max_file_bytes, max(0, remaining)), dir_cache)
         if raw is None:
             if reason not in ("missing", "unsafe path"):
                 skipped[path] = reason or "unreadable"
@@ -689,6 +845,8 @@ def build_index(repo: str | os.PathLike, *, includes: Iterable[str] = (), exclud
         "edges": sum(len(targets) for targets in edges.values()),
         "skipped": len(skipped),
     }
+    previous = None
+    prev_rows = {}
     index = CodeIndex(root, files, edges, kinds, skipped, stats)
     index.texts = texts
     if cache:
@@ -697,6 +855,56 @@ def build_index(repo: str | os.PathLike, *, includes: Iterable[str] = (), exclud
                 _INDEX_CACHE.clear()
             _INDEX_CACHE[(str(root), options_key)] = (signature, index)
     return index
+
+
+def recent_changes(root: str | os.PathLike, limit: int = 10,
+                   known_files: set[str] | None = None) -> dict:
+    """Bounded recent commit history and working-tree changes for context.
+
+    Read-only Git inspection; failures (for example a repository without
+    commits) degrade to empty lists rather than failing a context request.
+    """
+    root = Path(root)
+    limit = max(1, min(int(limit), 50))
+    commits: list[dict] = []
+    try:
+        out = git(["log", f"-n{limit}", "--no-renames", "--date=short",
+                   "--pretty=format:%h%x09%ad%x09%s", "--name-only", "--"], root)
+    except (GitError, OSError):
+        out = ""
+    current: dict | None = None
+    for raw in out.splitlines():
+        line = raw.rstrip("\r")
+        if not line:
+            continue
+        parts = line.split("\t", 2)
+        if len(parts) == 3 and parts[1][:4].isdigit():
+            current = {"sha": parts[0], "date": parts[1], "subject": parts[2][:160], "files": []}
+            commits.append(current)
+        elif current is not None:
+            if known_files is None or line in known_files:
+                if line not in current["files"] and len(current["files"]) < 20:
+                    current["files"].append(line)
+    dirty: list[dict] = []
+    try:
+        status_out = git(["status", "--porcelain=v1", "-z", "--untracked-files=all",
+                          "--no-renames"], root)
+        for entry in status_out.split("\0"):
+            if len(entry) < 4 or entry[2] != " ":
+                continue
+            code, path = entry[:2], entry[3:]
+            if known_files is not None and path not in known_files:
+                continue
+            if len(dirty) >= 40:
+                break
+            if code == "??":
+                status = "?"
+            else:
+                status = code[0] if code[0] != " " else code[1]
+            dirty.append({"status": status, "path": path})
+    except (GitError, OSError):
+        pass
+    return {"commits": commits[:limit], "dirty": dirty[:40]}
 
 
 def clear_caches() -> None:

@@ -197,7 +197,7 @@ TOOLS.extend([
             "max_files": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 60},
             "max_symbols": {"type": "integer", "minimum": 1, "maximum": 100, "default": 8},
             "language": {"type": "string"},
-            "fusion": {"type": "string", "enum": ["weighted", "rrf"], "default": "weighted"}
+            "fusion": {"type": "string", "enum": ["weighted", "rrf"], "default": "rrf"}
         }, "required": ["repo"], "additionalProperties": False},
         "annotations": _CODE_READ,
     },
@@ -217,7 +217,7 @@ TOOLS.extend([
             "language": {"type": "string"},
             "kind": {"type": "string"},
             "path": {"type": "string"},
-            "fusion": {"type": "string", "enum": ["weighted", "rrf"], "default": "weighted"},
+            "fusion": {"type": "string", "enum": ["weighted", "rrf"], "default": "rrf"},
             "detail": {"type": "string", "enum": ["summary", "signature", "snippet", "code"], "default": "summary"},
             "dedupe": {"type": "boolean", "default": True}
         }, "required": ["repo", "query"], "additionalProperties": False},
@@ -266,9 +266,13 @@ TOOLS.extend([
             "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 8},
             "budget": {"type": "integer", "minimum": 64, "maximum": 200000, "default": 2000},
             "detail": {"type": "string", "enum": ["map", "snippets", "code", "auto"], "default": "auto"},
-            "fusion": {"type": "string", "enum": ["weighted", "rrf"], "default": "weighted"},
+            "fusion": {"type": "string", "enum": ["weighted", "rrf"], "default": "rrf"},
             "language": {"type": "string"},
             "include_dependencies": {"type": "boolean", "default": True},
+            "include_architecture": {"type": "boolean", "default": True},
+            "include_recent": {"type": "boolean", "default": True},
+            "recent_commits": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+            "full_code": {"type": "boolean", "default": False},
             "dedupe": {"type": "boolean", "default": True}
         }, "required": ["repo"], "additionalProperties": False},
         "annotations": _CODE_READ,
@@ -338,7 +342,7 @@ def _call_code_tool(name: str, repo: str, args: dict) -> dict:
             _get(args, "query", str), budget=_get(args, "budget", int, 2000),
             max_files=_get(args, "max_files", int, 60),
             max_symbols=_get(args, "max_symbols", int, 8),
-            fusion=_get(args, "fusion", str, "weighted"),
+            fusion=_get(args, "fusion", str, "rrf"),
             language=_get(args, "language", str), ledger=ledger)
         text, data = result["text"], result["data"]
     elif name == "cloneparity_search":
@@ -348,7 +352,7 @@ def _call_code_tool(name: str, repo: str, args: dict) -> dict:
         result = retriever.search(
             query, limit=_get(args, "limit", int, 10), budget=_get(args, "budget", int, 2000),
             language=_get(args, "language", str), kind=_get(args, "kind", str),
-            path_prefix=_get(args, "path", str), fusion=_get(args, "fusion", str, "weighted"),
+            path_prefix=_get(args, "path", str), fusion=_get(args, "fusion", str, "rrf"),
             detail=_get(args, "detail", str, "summary"), dedupe=_get(args, "dedupe", bool, True),
             ledger=ledger)
         text, data = result["text"], result["data"]
@@ -384,9 +388,13 @@ def _call_code_tool(name: str, repo: str, args: dict) -> dict:
         result = retriever.context(
             query, budget=_get(args, "budget", int, 2000), focus=focus,
             include_dependencies=_get(args, "include_dependencies", bool, True),
-            detail=_get(args, "detail", str, "auto"), fusion=_get(args, "fusion", str, "weighted"),
+            detail=_get(args, "detail", str, "auto"), fusion=_get(args, "fusion", str, "rrf"),
             limit=_get(args, "limit", int, 8), dedupe=_get(args, "dedupe", bool, True),
-            ledger=ledger, language=_get(args, "language", str))
+            ledger=ledger, language=_get(args, "language", str),
+            include_architecture=_get(args, "include_architecture", bool, True),
+            include_recent=_get(args, "include_recent", bool, True),
+            recent_commits=_get(args, "recent_commits", int, 10),
+            full_code=_get(args, "full_code", bool, False))
         text, data = result["text"], result["data"]
     return {"content": [{"type": "text", "text": text}],
             "structuredContent": data, "isError": False}
