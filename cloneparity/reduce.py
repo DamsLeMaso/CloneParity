@@ -25,6 +25,8 @@ def ddmin(items: Sequence[T], passes: Callable[[list[T]], bool]) -> list[T]:
     of the result makes ``passes`` False (assuming a deterministic test).
     """
     current = list(items)
+    if not current or passes([]):
+        return []
     n = 2
     while len(current) >= 2:
         chunks = _split(current, min(n, len(current)))
@@ -57,6 +59,8 @@ def minimize(items: Sequence[T], passes: Callable[[list[T]], bool]) -> list[T]:
     all, ddmin finishes the work.
     """
     items = list(items)
+    if not items or passes([]):
+        return []
 
     def test(indexes: list[int]) -> bool:
         return passes([items[i] for i in sorted(indexes)])

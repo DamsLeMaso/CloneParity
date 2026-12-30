@@ -74,6 +74,63 @@ class BudgetExceeded(Exception):
     pass
 
 
+MAX_CACHE_FILE_BYTES = 64 * 1024 * 1024
+
+
+def _read_regular(path, limit, allow_larger=False):
+    """Read a regular file through one handle that matches its lstat identity."""
+    path = Path(path)
+    before = path.lstat()
+    if (not stat.S_ISREG(before.st_mode)
+            or (not allow_larger and before.st_size > limit)
+            or getattr(before, "st_file_attributes", 0) & 0x400):
+        raise ValueError("unsafe cache file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        opened = os.fstat(fd)
+        if ((opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
+                or not stat.S_ISREG(opened.st_mode) or opened.st_size != before.st_size
+                or getattr(opened, "st_file_attributes", 0) & 0x400):
+            raise ValueError("cache file changed while reading")
+        chunks = []
+        remaining = limit if allow_larger else limit + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+        after = os.fstat(fd)
+    finally:
+        os.close(fd)
+    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
+    if not allow_larger and len(raw) > limit:
+        raise ValueError("oversized cache file")
+    if stamp(before) != stamp(after):
+        raise ValueError("cache file changed while reading")
+    if not allow_larger and len(raw) != before.st_size:
+        raise ValueError("cache file changed while reading")
+    return raw
+
+
+def _atomic_write(cache, name, text):
+    cache = Path(cache)
+    cache.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=cache)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(tmp, cache / name)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 # Environment variables that select or configure toolchains; their values are
 # part of the persistent cache key (hashed, never stored).
 TOOLCHAIN_VARS = frozenset({
@@ -384,12 +441,9 @@ class Analyzer:
                 if budget <= 0 or len(found) >= 50:
                     break
                 try:
-                    if not stat.S_ISREG(os.lstat(f).st_mode):
-                        continue  # a link, or a FIFO that open() would block on
                     if self.guard.reason(f.relative_to(self.repo).as_posix(), f):
                         continue
-                    with open(f, "rb") as fh:
-                        data = fh.read(SCAN_FILE_BYTES).lower()
+                    data = _read_regular(f, SCAN_FILE_BYTES, allow_larger=True).lower()
                 except (OSError, ValueError):
                     continue
                 budget -= len(data)
@@ -658,7 +712,7 @@ class Analyzer:
         if self._memo is None:
             self._memo = {}
             try:
-                data = json.loads(self._memo_path().read_text(encoding="utf-8"))
+                data = json.loads(_read_regular(self._memo_path(), MAX_CACHE_FILE_BYTES))
                 self._memo, self._memo_time = dict(data["entries"]), int(data["time"])
             except (OSError, ValueError, KeyError, TypeError):
                 pass
@@ -667,10 +721,28 @@ class Analyzer:
         digest = self._memo.get(k)
         if (digest is None or changed is None
                 or max(st.st_mtime_ns, changed) >= self._memo_time - 2_000_000_000):
-            h = hashlib.sha256()
-            with open(p, "rb") as fh:
-                for block in iter(lambda: fh.read(1 << 20), b""):
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+            fd = os.open(p, flags)
+            try:
+                opened = os.fstat(fd)
+                if ((opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino)
+                        or not stat.S_ISREG(opened.st_mode) or opened.st_size != st.st_size
+                        or getattr(opened, "st_file_attributes", 0) & 0x400):
+                    raise ValueError("file changed while reading")
+                h = hashlib.sha256()
+                total = 0
+                while True:
+                    block = os.read(fd, 1 << 20)
+                    if not block:
+                        break
+                    total += len(block)
                     h.update(block)
+                after = os.fstat(fd)
+            finally:
+                os.close(fd)
+            stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_mode)
+            if total != st.st_size or stamp(st) != stamp(after):
+                raise ValueError("file changed while reading")
             digest = h.hexdigest()
         self._memo_used[k] = digest
         return digest
@@ -678,10 +750,8 @@ class Analyzer:
     def _save_memo(self) -> None:
         if self.opts.cache_dir and self._memo_used:
             try:
-                Path(self.opts.cache_dir).mkdir(parents=True, exist_ok=True)
-                tmp = self._memo_path().with_suffix(".tmp")
-                tmp.write_text(json.dumps({"time": time.time_ns(), "entries": self._memo_used}), encoding="utf-8")
-                os.replace(tmp, self._memo_path())
+                _atomic_write(self.opts.cache_dir, self._memo_path().name,
+                              json.dumps({"time": time.time_ns(), "entries": self._memo_used}))
             except OSError:
                 pass
 
@@ -767,7 +837,7 @@ class Analyzer:
             return None
         path = Path(self.opts.cache_dir) / f"{self._disk_key(key)}.json"
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(_read_regular(path, MAX_CACHE_FILE_BYTES))
             return data["phase"], RunOutcome(data["returncode"], data["timed_out"], data["duration"],
                                              data["output_tail"], data.get("error", ""))
         except (OSError, ValueError, KeyError):
@@ -780,14 +850,11 @@ class Analyzer:
             return
         cache = Path(self.opts.cache_dir)
         try:
-            cache.mkdir(parents=True, exist_ok=True)
             data = {"phase": phase, "returncode": out.returncode, "timed_out": out.timed_out,
                     "duration": out.duration, "output_tail": redact(out.output_tail, self._secret_values),
                     "error": out.error}
             target = cache / f"{self._disk_key(key)}.json"
-            tmp = target.with_name(f"{target.stem}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            os.replace(tmp, target)
+            _atomic_write(cache, target.name, json.dumps(data))
         except OSError:
             self.warn("Could not write to the cache directory.")
 

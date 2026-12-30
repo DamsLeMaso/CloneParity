@@ -144,7 +144,8 @@ class DdminTests(unittest.TestCase):
         self.assertIn(result[0], "be")
 
     def test_minimize_needs_few_tests(self):
-        for wanted, limit in (({27}, 7), ({5, 19, 33}, 24), (set(range(40)), 90)):
+        # One extra run checks the empty subset for 1-minimality.
+        for wanted, limit in (({27}, 8), ({5, 19, 33}, 24), (set(range(40)), 90)):
             seen = set()
 
             def passes(subset):

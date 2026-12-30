@@ -246,11 +246,30 @@ class Transfer:
             files.append((src, dest, rel))
 
 
-def _digest(path: str) -> bytes:
-    digest = hashlib.blake2b(digest_size=20)
-    with open(path, "rb", buffering=0) as stream:
-        while block := stream.read(1 << 20):
+def _stamp(st) -> tuple:
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_nlink,
+            st.st_mtime_ns, st.st_ctime_ns, getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
+
+
+def _digest(path: str, expected=None) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        opened = os.fstat(fd)
+        if (not stat.S_ISREG(opened.st_mode)
+                or (expected is not None and _stamp(opened) != _stamp(expected))):
+            raise OSError("file changed while being hashed")
+        digest = hashlib.blake2b(digest_size=20)
+        while True:
+            block = os.read(fd, 1 << 20)
+            if not block:
+                break
             digest.update(block)
+        after = os.fstat(fd)
+    finally:
+        os.close(fd)
+    if expected is not None and _stamp(after) != _stamp(expected):
+        raise OSError("file changed while being hashed")
     return digest.digest()
 
 
@@ -286,7 +305,9 @@ def snapshot(root: Path) -> dict[str, tuple]:
 
     def read(item: tuple[str, str]) -> tuple:
         st = os.lstat(item[1])
-        return "file", *common(st), st.st_size, st.st_nlink, st.st_mtime_ns, _digest(item[1])
+        if not stat.S_ISREG(st.st_mode) or _stamp(st)[-1]:
+            raise OSError("file changed type while snapshotting")
+        return "file", *common(st), st.st_size, st.st_nlink, st.st_mtime_ns, _digest(item[1], st)
     with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
         for (rel, _), state in zip(files, pool.map(read, files, chunksize=64)):
             found[rel] = state
@@ -383,11 +404,19 @@ class Parking:
 
 
 def _is_gitdir_pointer(path: Path) -> bool:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
-        with open(path, "rb") as f:
-            return f.read(8) == b"gitdir: "
+        fd = os.open(path, flags)
     except OSError:
         return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        return os.read(fd, 8) == b"gitdir: "
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 def change_time_ns(path, st: os.stat_result):

@@ -8,6 +8,7 @@ or overwritten. Everything else is returned as a remaining step.
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 from .gitutil import GitError, git, git_returncode
@@ -29,19 +30,63 @@ def _secret(rel: str, src: Path) -> str | None:
     return f"secret-like content ({rule})" if rule else None
 
 
+def _read_worktreeinclude(target: Path):
+    """Return (lstat, text), or (None, "") when absent; never follow a link."""
+    try:
+        st = target.lstat()
+    except FileNotFoundError:
+        return None, ""
+    if (is_link(target) or not stat.S_ISREG(st.st_mode)
+            or getattr(st, "st_file_attributes", 0) & 0x400):
+        raise OSError(f"{target.name} is not a regular file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(target, flags)
+    try:
+        opened = os.fstat(fd)
+        if ((opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino)
+                or not stat.S_ISREG(opened.st_mode)):
+            raise OSError(f"{target.name} changed while reading")
+        chunks = []
+        while chunk := os.read(fd, 1 << 20):
+            chunks.append(chunk)
+        after = os.fstat(fd)
+    finally:
+        os.close(fd)
+    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_mode)
+    if stamp(st) != stamp(after) or after.st_size != len(b"".join(chunks)):
+        raise OSError(f"{target.name} changed while reading")
+    return st, b"".join(chunks).decode("utf-8")
+
+
 def write_worktreeinclude(repo: Path, patterns: list[str]) -> list[str]:
     """Append the patterns missing from ``repo/.worktreeinclude``; return them."""
     target = repo / ".worktreeinclude"
-    try:
-        existing = target.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        existing = ""
+    st, existing = _read_worktreeinclude(target)
     have = {line.strip().lstrip("/") for line in existing.splitlines()}  # `/x` already covers `x`
     new = [p for p in patterns if p not in have]
     if new:
         prefix = "" if not existing or existing.endswith("\n") else "\n"
-        with open(target, "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(prefix + "# added by cloneparity\n" + "\n".join(new) + "\n")
+        payload = (prefix + "# added by cloneparity\n" + "\n".join(new) + "\n").encode("utf-8")
+        nofollow = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        if st is None:
+            try:
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o666)
+            except FileExistsError:
+                raise OSError(f"{target.name} appeared while updating") from None
+        else:
+            fd = os.open(target, os.O_WRONLY | os.O_APPEND | nofollow)
+            opened = os.fstat(fd)
+            if ((opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino)
+                    or not stat.S_ISREG(opened.st_mode)):
+                os.close(fd)
+                raise OSError(f"{target.name} changed while updating")
+        try:
+            view = memoryview(payload)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+        finally:
+            os.close(fd)
     return new
 
 

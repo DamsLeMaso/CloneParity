@@ -376,11 +376,13 @@ class Server:
                 self._reply(mid, {"content": [{"type": "text", "text": "verification interrupted"}],
                                   "isError": True})
         except (GitError, UsageError, ValueError, OSError) as exc:
-            self._reply(mid, {"content": [{"type": "text", "text": f"cloneparity error: {clean_text(str(exc))}"}],
-                              "isError": True})
+            if not event.is_set():
+                self._reply(mid, {"content": [{"type": "text", "text": f"cloneparity error: {clean_text(str(exc))}"}],
+                                  "isError": True})
         except Exception as exc:  # keep the server alive
             traceback.print_exc(file=sys.stderr)
-            self._reply(mid, error={"code": -32603, "message": f"internal error: {clean_text(str(exc))}"})
+            if not event.is_set():
+                self._reply(mid, error={"code": -32603, "message": f"internal error: {clean_text(str(exc))}"})
         finally:
             self._active.pop(json.dumps(mid), None)
 

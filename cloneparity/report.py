@@ -10,6 +10,7 @@ import html
 import json
 import os
 import re
+import stat
 from dataclasses import asdict
 from pathlib import Path
 
@@ -335,13 +336,46 @@ def to_html(result: Result, include_output: bool = True) -> str:
     return "\n".join(out)
 
 
+def _write_report(target: Path, text: str) -> None:
+    if target.parent and not target.parent.exists():
+        os.makedirs(target.parent, exist_ok=True)
+    try:
+        before = target.lstat()
+    except FileNotFoundError:
+        before = None
+    if before is not None:
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                or getattr(before, "st_file_attributes", 0) & 0x400):
+            raise OSError(f"refusing to write report to unsafe path: {target}")
+        flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    else:
+        flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                 | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    fd = os.open(target, flags, 0o666)
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise OSError(f"refusing to write report to unsafe path: {target}")
+        if before is not None and (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            raise OSError(f"report path changed while writing: {target}")
+        os.ftruncate(fd, 0)
+        data = memoryview(text.encode("utf-8"))
+        while data:
+            written = os.write(fd, data)
+            if written <= 0:
+                raise OSError(f"could not write report: {target}")
+            data = data[written:]
+        after = os.fstat(fd)
+        if after.st_size != len(text.encode("utf-8")):
+            raise OSError(f"could not write complete report: {target}")
+    finally:
+        os.close(fd)
+
+
 def write_reports(result: Result, json_path=None, markdown_path=None, html_path=None,
                   include_output: bool = True) -> None:
     for path, render in ((json_path, lambda: to_json(result, include_output) + "\n"),
                          (markdown_path, lambda: to_markdown(result, include_output)),
                          (html_path, lambda: to_html(result, include_output))):
         if path:
-            target = Path(path)
-            if target.parent and not target.parent.exists():
-                os.makedirs(target.parent, exist_ok=True)
-            target.write_text(render(), encoding="utf-8")
+            _write_report(Path(path), render())

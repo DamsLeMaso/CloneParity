@@ -10,12 +10,16 @@ You need Python 3.10 or later and Git. There are no dependencies.
 ```bash
 git clone https://github.com/DamsLeMaso/CloneParity
 cd CloneParity
-python -m unittest discover -s tests -v
+python tests/parallel.py
 python examples/demo.py
 ```
 
-The tests create temporary Git repositories and run real analyses; the full
-suite takes under a minute on Linux and 5 to 10 minutes on Windows, where
+`tests/parallel.py` runs the same tests as `python -m unittest discover -s tests -v`,
+one per worker process. Use `-k TEXT` for some of them and `-j N` to choose the
+number of processes.
+
+The tests create temporary Git repositories and run real analyses. One after the
+other, they take under a minute on Linux and 5 to 10 minutes on Windows, where
 process start-up and file creation are slower. Tests that need symbolic links or Windows
 junctions skip themselves where these are not available.
 

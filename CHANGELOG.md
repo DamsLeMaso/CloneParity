@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Development: `python tests/parallel.py` runs the test suite in several processes.
+- Hardened Git inspection, proof capture, workspace snapshots, secret scanning, reports, attestations, policy/config reads and cache files: strict output validation, bounded reads, identity checks and no following swapped links; cleanup and checkout reuse reject special files, hard links and unsafe roots.
+- Fixed `minimize`/`ddmin` returning a singleton when the predicate already passes on the empty set, and fixed cancellation replies and error paths in MCP and workflow reads.
+
 ## 2.2.0 - 2026-12-25
 
 Found by running `cloneparity check` on well-known open source projects (express, chalk, commander.js, click, itsdangerous, itoa).

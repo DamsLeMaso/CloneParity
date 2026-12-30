@@ -38,7 +38,7 @@ GIT_LOCAL_ENV = (
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
     "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
     "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
-    "GIT_COMMON_DIR",
+    "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_QUARANTINE_PATH",
 )
 
 
@@ -60,19 +60,22 @@ def _env() -> dict:
     env = without_git_locals(dict(os.environ), keep_config=True)
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"
-    env.setdefault("GIT_LFS_SKIP_SMUDGE", "1")
+    env["GIT_LFS_SKIP_SMUDGE"] = "1"
     return env
 
 
-def git(args: list[str], cwd: str | os.PathLike, check: bool = True, input: str | None = None) -> str:
+def git(args: list[str], cwd: str | os.PathLike, check: bool = True, input: str | None = None,
+        *, allowed_returncodes: tuple[int, ...] = (0,)) -> str:
+    # Machine-readable Git output uses NUL records whose fields can contain
+    # literal CR/LF bytes. Text mode would translate newlines and corrupt them.
     proc = subprocess.run(
-        ["git", "-c", "core.quotepath=off", *args], cwd=str(cwd), env=_env(), input=input,
+        ["git", "-c", "core.quotepath=off", *args], cwd=str(cwd), env=_env(),
+        input=None if input is None else input.encode("utf-8"),
         stdin=subprocess.DEVNULL if input is None else None, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, encoding="utf-8", errors="replace",
     )
-    if check and proc.returncode != 0:
-        raise GitError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
-    return proc.stdout
+    if check and proc.returncode not in allowed_returncodes:
+        raise GitError(f"git {' '.join(args)} failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
+    return proc.stdout.decode("utf-8", "replace")
 
 
 def git_returncode(args: list[str], cwd: str | os.PathLike) -> int:
@@ -83,7 +86,7 @@ def git_returncode(args: list[str], cwd: str | os.PathLike) -> int:
 
 def git_version() -> str:
     try:
-        return git(["--version"], ".").strip()
+        return git(["--version"], ".").strip() or "unknown"
     except (GitError, OSError):
         return "unknown"
 
@@ -91,7 +94,10 @@ def git_version() -> str:
 def repo_root(path: str | os.PathLike) -> Path:
     if not os.path.isdir(path):
         raise GitError(f"not a directory: {path}")
-    return Path(git(["rev-parse", "--show-toplevel"], path).strip()).resolve()
+    root = git(["rev-parse", "--show-toplevel"], path).rstrip("\r\n")
+    if not root or not os.path.isabs(root):
+        raise GitError("Git returned an invalid repository root")
+    return Path(root).resolve()
 
 
 def head_commit(repo: Path) -> str:
@@ -99,6 +105,8 @@ def head_commit(repo: Path) -> str:
     if not out:
         raise GitError("the repository has no commit yet, so a fresh clone would be empty and every file "
                        "is local state; commit the project first")
+    if len(out) not in (40, 64) or any(c not in "0123456789abcdef" for c in out):
+        raise GitError("Git returned an invalid HEAD object ID")
     return out
 
 
@@ -113,7 +121,10 @@ def untracked_paths(repo: Path, ignored: bool) -> list[str]:
     args = ["ls-files", "--others", "--exclude-standard", "--directory", "-z"]
     if ignored:
         args.insert(2, "--ignored")
-    return sorted(_z(git(args, repo)))
+    out = git(args, repo)
+    if out and (not out.endswith("\0") or "" in out[:-1].split("\0")):
+        raise GitError("malformed untracked-path inspection output")
+    return sorted(_z(out))
 
 
 def ignored_among(repo: Path, paths: list[str]) -> set[str]:
@@ -121,7 +132,12 @@ def ignored_among(repo: Path, paths: list[str]) -> set[str]:
     ignore. Git does not list ignored files inside untracked directories."""
     if not paths:
         return set()
-    out = git(["check-ignore", "-z", "--stdin"], repo, check=False, input="\0".join(paths) + "\0")
+    # check-ignore exits 1 when no paths match, but other nonzero exits
+    # indicate an inspection failure rather than an empty result.
+    out = git(["check-ignore", "-z", "--stdin"], repo, input="\0".join(paths) + "\0",
+              allowed_returncodes=(0, 1))
+    if out and not out.endswith("\0"):
+        raise GitError("malformed Git ignore inspection output")
     return set(_z(out))
 
 
@@ -129,45 +145,71 @@ def changed_paths(repo: Path) -> list[tuple[str, str]]:
     """(status, path) of tracked paths whose working-tree state differs from HEAD."""
     out = git(["diff", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames",
                "-z", "HEAD", "--"], repo)
-    items = _z(out)
-    return [(items[i][0], items[i + 1]) for i in range(0, len(items) - 1, 2)]
+    if not out:
+        return []
+    if not out.endswith("\0"):
+        raise GitError("malformed Git name-status framing")
+    items = out[:-1].split("\0")
+    if len(items) % 2 or any(not item for item in items):
+        raise GitError("malformed Git name-status framing")
+    if any(len(items[i]) != 1 for i in range(0, len(items), 2)):
+        raise GitError("malformed Git name-status framing")
+    return [(items[i], items[i + 1]) for i in range(0, len(items), 2)]
 
 
 def gitlinks(repo: Path) -> set[str]:
     """Paths of submodules (gitlinks) at HEAD."""
     out = git(["ls-tree", "-r", "-z", "HEAD"], repo)
+    if out and not out.endswith("\0"):
+        raise GitError("incomplete Git tree listing")
     links = set()
-    for entry in _z(out):
-        meta, _, path = entry.partition("\t")
-        if meta.startswith("160000"):
+    for entry in (out[:-1].split("\0") if out else []):
+        meta, sep, path = entry.partition("\t")
+        fields = meta.split(" ")
+        if (not sep or not path or len(fields) != 3
+                or len(fields[2]) not in (40, 64)
+                or any(c not in "0123456789abcdef" for c in fields[2])
+                or (fields[0], fields[1]) not in {
+                    ("100644", "blob"), ("100755", "blob"),
+                    ("120000", "blob"), ("160000", "commit")}):
+            raise GitError("invalid Git tree listing")
+        if fields[0] == "160000":
             links.add(path)
     return links
 
 
 def local_checkout_config(repo: Path) -> list[str]:
     """Repository-local config keys that a fresh clone will not inherit."""
-    out = git(["config", "--local", "--name-only", "--list"], repo, check=False)
+    out = git(["config", "--local", "--name-only", "--list"], repo)
     keys = sorted({k for k in out.splitlines() if k.lower().startswith(CHECKOUT_CONFIG_PREFIXES)})
     return keys
 
 
 def is_shallow(repo: Path) -> bool:
-    return git(["rev-parse", "--is-shallow-repository"], repo, check=False).strip() == "true"
+    out = git(["rev-parse", "--is-shallow-repository"], repo).strip()
+    if out not in ("true", "false"):
+        raise GitError("unexpected shallow repository inspection result")
+    return out == "true"
 
 
 def is_linked_worktree(repo: Path) -> bool:
-    git_dir = git(["rev-parse", "--absolute-git-dir"], repo, check=False).strip()
-    common = git(["rev-parse", "--git-common-dir"], repo, check=False).strip()
+    git_dir = git(["rev-parse", "--absolute-git-dir"], repo).strip()
+    common = git(["rev-parse", "--git-common-dir"], repo).strip()
     if not git_dir or not common:
-        return False
+        raise GitError("Git worktree inspection returned an empty directory")
     common_path = Path(common) if os.path.isabs(common) else (repo / common)
     return Path(git_dir).resolve() != common_path.resolve()
 
 
 def uses_lfs(repo: Path) -> bool:
-    out = git(["grep", "-I", "-l", "filter=lfs", "HEAD", "--", ".gitattributes", "*/.gitattributes"],
-              repo, check=False)
-    return bool(out.strip())
+    # grep distinguishes a successful match (0), no match (1) and errors.
+    # Do not let a failed inspection masquerade as an unsupported-feature check
+    # that passed. Quiet mode avoids collecting all matching path names.
+    code = git_returncode(["grep", "-I", "-F", "-q", "-e", "filter=lfs", "HEAD", "--",
+                           ".gitattributes", "*/.gitattributes"], repo)
+    if code not in (0, 1):
+        raise GitError(f"Git LFS attribute inspection failed (exit {code})")
+    return code == 0
 
 
 def make_seed(repo: Path, dest: Path) -> None:
@@ -194,37 +236,57 @@ def git_state(dest: Path) -> str:
     HEAD (commit and branch), refs (including the stash), configuration,
     shallow boundary, index flags hidden from `git status`, hooks and info files."""
     h = hashlib.sha256()
-    with ThreadPoolExecutor(8) as pool:  # starting git is slow on Windows
-        *values, index, shallow_path, hooks, info = pool.map(lambda args: git(args, dest, check=False), (
-            ["rev-parse", "HEAD"], ["symbolic-ref", "-q", "HEAD"],
-            ["for-each-ref", "--format=%(refname) %(objectname)"], ["config", "--list", "-z"],
-            ["ls-files", "-v", "-z"], *(["rev-parse", "--git-path", n] for n in ("shallow", "hooks", "info"))))
-    for value in values:
+    # Runs twice per experiment and starting git is slow on Windows: one process
+    # answers all rev-parse questions. %(HEAD) marks the ref HEAD points to, and
+    # the HEAD file names it even when that branch has no commit yet, so HEAD
+    # itself is fingerprinted through refs and the HEAD file (works when unborn).
+    with ThreadPoolExecutor(4) as pool:
+        parsed, refs, config, index = pool.map(lambda args: git(args, dest), (
+            ["rev-parse", *(a for n in ("HEAD", "shallow", "hooks", "info") for a in ("--git-path", n))],
+            ["for-each-ref", "--format=%(HEAD) %(refname) %(objectname)"], ["config", "--list", "-z"],
+            ["ls-files", "-v", "-z"]))
+    head_path, shallow_path, hooks, info = (parsed.split("\n", 4) + [""] * 4)[:4]
+    for value in (refs, config):
         h.update(value.encode("utf-8", "replace") + b"\0")
     # skip-worktree (S) and assume-unchanged (lowercase) entries survive `reset --hard`.
     flags = [e for e in _z(index) if e[:1] == "S" or e[:1].islower()]
     h.update("\0".join(flags).encode("utf-8", "replace") + b"\0")
-    shallow = Path(dest, shallow_path.strip())
-    try:
-        h.update(shallow.read_bytes())
-    except OSError:
-        h.update(b"not shallow")
+    for name, path in (("HEAD", head_path), ("shallow", shallow_path)):
+        try:
+            h.update(Path(dest, path.strip()).read_bytes() + b"\0")
+        except FileNotFoundError:
+            h.update(f"no {name}\0".encode())
     for name, path in (("hooks", hooks), ("info", info)):
         folder = Path(dest, path.strip())
         try:
-            for entry in sorted(os.scandir(folder), key=lambda e: e.name):
-                st = entry.stat(follow_symlinks=False)
-                h.update(f"{name}/{entry.name}|{st.st_size}|{st.st_mtime_ns}\n".encode())
-        except OSError:
+            entries = sorted(os.scandir(folder), key=lambda e: e.name)
+        except FileNotFoundError:
             h.update(f"{name}: missing\n".encode())
+            continue
+        for entry in entries:
+            st = entry.stat(follow_symlinks=False)
+            h.update(f"{name}/{entry.name}|{st.st_mode}|{st.st_size}|{st.st_mtime_ns}\n".encode())
+            if stat.S_ISREG(st.st_mode):
+                with open(entry.path, "rb") as stream:
+                    content = hashlib.sha256()
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        content.update(block)
+                h.update(content.digest())
     return h.hexdigest()
-
 
 def _scan_tree(root: Path, writable: bool) -> bool:
     """True if the tree holds a link, a junction or another reparse point,
     a directory that cannot be listed, or (when ``writable``) a read-only entry
     outside the top-level `.git`, where git keeps its objects read-only.
     Uses os.scandir: on Windows, DirEntry.stat needs no extra system call."""
+    try:
+        root_stat = root.lstat()
+    except OSError:
+        return True
+    if (not stat.S_ISDIR(root_stat.st_mode)
+            or getattr(root_stat, "st_file_attributes", 0) & 0x400
+            or (writable and not root_stat.st_mode & stat.S_IWUSR)):
+        return True
     git_dir = os.path.join(str(root), ".git")
     stack = [(str(root), writable)]
     while stack:
@@ -233,7 +295,11 @@ def _scan_tree(root: Path, writable: bool) -> bool:
             with os.scandir(folder) as entries:
                 for entry in entries:
                     st = entry.stat(follow_symlinks=False)
-                    if entry.is_symlink() or getattr(st, "st_file_attributes", 0) & 0x400:
+                    if (entry.is_symlink() or getattr(st, "st_file_attributes", 0) & 0x400
+                            or not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode))):
+                        return True
+                    # Resetting a hardlinked working file can affect another checkout or path.
+                    if stat.S_ISREG(st.st_mode) and st.st_nlink != 1:
                         return True
                     if check_writable and not st.st_mode & stat.S_IWUSR:
                         return True
@@ -260,14 +326,21 @@ def reset_checkout(dest: Path, commit: str) -> bool:
         git(["clean", "-ffdxq"], dest)
         git(["reset", "--hard", "--quiet", commit], dest)
         return git(["status", "--porcelain", "--ignored", "-z"], dest) == ""
-    except GitError:
+    except (GitError, OSError):
         return False
 
 
 def tracked_changes(dest: Path) -> list[str]:
     """Tracked files a command modified in a checkout."""
-    out = git(["status", "--porcelain", "-z", "--untracked-files=no"], dest, check=False)
-    return [entry[3:] for entry in _z(out)]
+    out = git(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--no-renames"], dest)
+    if not out:
+        return []
+    if not out.endswith("\0"):
+        raise GitError("malformed Git porcelain status output")
+    rows = out[:-1].split("\0")
+    if any(len(row) < 4 or row[2] != " " for row in rows):
+        raise GitError("malformed Git porcelain status output")
+    return [row[3:] for row in rows]
 
 
 def _is_link(path: str | os.PathLike) -> bool:
@@ -302,7 +375,10 @@ def _writable_handler(root: str | os.PathLike):
             parent = os.path.dirname(os.path.abspath(path))
             if (parent == top or parent.startswith(top + os.sep)) and not _is_link(parent):
                 os.chmod(parent, os.lstat(parent).st_mode | stat.S_IRWXU)
-            os.chmod(path, stat.S_IRWXU if os.path.isdir(path) else stat.S_IWRITE | stat.S_IREAD)
+            # chmod on a hardlink changes the shared inode, potentially outside root.
+            st = os.lstat(path)
+            if not (stat.S_ISREG(st.st_mode) and st.st_nlink > 1):
+                os.chmod(path, stat.S_IRWXU if stat.S_ISDIR(st.st_mode) else stat.S_IWRITE | stat.S_IREAD)
             func(path)
         except OSError:
             pass
@@ -312,20 +388,28 @@ def _writable_handler(root: str | os.PathLike):
 def remove_tree(path: str | os.PathLike, attempts: int = 5) -> bool:
     """Remove a directory tree, retrying for files briefly locked (Windows).
     Returns False if the tree could not be fully removed."""
+    if attempts < 1:
+        raise ValueError("cleanup attempts must be positive")
     for attempt in range(attempts):
         if not os.path.lexists(path):
             return True
-        if _is_link(path) or os.path.isfile(path):
+        # A FIFO or socket is not a directory either; unlink it without traversal.
+        if _is_link(path) or not os.path.isdir(path):
             try:
                 _unlink_link(path)
             except OSError:
                 pass
         else:
-            if sys.version_info >= (3, 12):
-                shutil.rmtree(path, onexc=_writable_handler(path))
-            else:  # pragma: no cover - depends on interpreter version
-                shutil.rmtree(path, onerror=_writable_handler(path))
+            try:
+                if sys.version_info >= (3, 12):
+                    shutil.rmtree(path, onexc=_writable_handler(path))
+                else:  # pragma: no cover - depends on interpreter version
+                    shutil.rmtree(path, onerror=_writable_handler(path))
+            except (OSError, RecursionError):
+                # Preserve the cleanup contract even when traversal itself fails.
+                pass
         if not os.path.lexists(path):
             return True
-        time.sleep(0.2 * (attempt + 1))
+        if attempt + 1 < attempts:
+            time.sleep(0.2 * (attempt + 1))
     return not os.path.lexists(path)

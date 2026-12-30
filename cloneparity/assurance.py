@@ -34,12 +34,37 @@ def _external(root, path):
 def _read(root, path, limit):
     p = _external(root, path)
     st = p.lstat()
-    if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+    if (not stat.S_ISREG(st.st_mode) or st.st_size > limit or st.st_nlink != 1
+            or getattr(st, "st_file_attributes", 0) & 0x400):
         raise UsageError("expected bounded regular file")
-    with p.open("rb") as stream:
-        raw = stream.read(limit + 1)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(p, flags)
+    except OSError as exc:
+        raise UsageError("expected bounded regular file") from exc
+    try:
+        opened = os.fstat(fd)
+        if ((opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino)
+                or not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or opened.st_size != st.st_size):
+            raise UsageError("expected bounded regular file")
+        chunks = []
+        remaining = limit + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+        after = os.fstat(fd)
+    finally:
+        os.close(fd)
+    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_mode)
     if len(raw) > limit:
         raise UsageError("file exceeds size budget")
+    if len(raw) != st.st_size or stamp(st) != stamp(after):
+        raise UsageError("file changed while reading")
     return raw
 
 
