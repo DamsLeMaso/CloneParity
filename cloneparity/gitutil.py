@@ -300,7 +300,10 @@ def git_state(dest: Path) -> str:
         for entry in entries:
             st = entry.stat(follow_symlinks=False)
             h.update(f"{name}/{entry.name}|{st.st_mode}|{st.st_size}|{st.st_mtime_ns}\n".encode())
-            if (stat.S_ISREG(st.st_mode)
+            if stat.S_ISLNK(st.st_mode):
+                # A command can repoint a link while preserving its timestamp.
+                h.update(os.fsencode(os.readlink(entry.path)) + b"\0")
+            elif (stat.S_ISREG(st.st_mode)
                     and not getattr(st, "st_file_attributes", 0) & 0x400):
                 h.update(_read_hook(entry.path, st))
     return h.hexdigest()

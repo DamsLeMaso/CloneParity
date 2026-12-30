@@ -56,3 +56,29 @@ class GitStateContentTests(unittest.TestCase):
                 with self.assertRaises(OSError):
                     git_state(root)
             self.assertTrue(replaced)
+
+    def test_hook_symlink_target_change_is_detected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture",
+                            "-c", "user.email=fixture@example.invalid", "commit",
+                            "--allow-empty", "-qm", "fixture"], check=True)
+            hook = root / ".git" / "hooks" / "pre-commit"
+            first, second = root / "a.sh", root / "b.sh"
+            first.write_bytes(b"exit 0\n")
+            second.write_bytes(b"exit 1\n")
+            try:
+                hook.symlink_to(first)
+                link_stat = hook.lstat()
+                before = git_state(root)
+                hook.unlink()
+                hook.symlink_to(second)
+                try:
+                    os.utime(hook, ns=(link_stat.st_atime_ns, link_stat.st_mtime_ns),
+                             follow_symlinks=False)
+                except (NotImplementedError, OSError):
+                    pass
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            self.assertNotEqual(before, git_state(root))
