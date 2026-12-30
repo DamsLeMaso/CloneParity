@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added an experimental read-only code-understanding engine (zero dependencies): multi-language token/symbol/import extraction, safe file discovery, parse/index caches, import and call graph, Python AST and token-pattern search, hybrid BM25F + symbol/path/graph ranking with weighted/RRF fusion, repository map, symbol lookup, progressive budgeted context, session deduplication and five CLI commands (`map`, `search`, `symbol`, `ast`, `context`) plus five MCP tools (`cloneparity_map`, `cloneparity_search`, `cloneparity_symbol`, `cloneparity_ast`, `cloneparity_context`). Includes a reproducible local A/B/C benchmark for 500, 1000 and 2000 files.
 - Development: `python tests/parallel.py` runs the test suite in several processes.
 - Hardened Git inspection, proof capture, workspace snapshots, secret scanning, reports, attestations, policy/config reads and cache files: strict output validation, bounded reads, identity checks and no following swapped links; cleanup and checkout reuse reject special files, hard links and unsafe roots.
 - Fixed `minimize`/`ddmin` returning a singleton when the predicate already passes on the empty set, and fixed cancellation replies and error paths in MCP and workflow reads.

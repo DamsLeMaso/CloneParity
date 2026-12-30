@@ -6,6 +6,11 @@ cloneparity verify [options] -- COMMAND [ARGS...]
 cloneparity check  [options] -- COMMAND [ARGS...]
 cloneparity list   [options] [--json]
 cloneparity mcp
+cloneparity map      [options]
+cloneparity search   QUERY [options]
+cloneparity symbol   NAME [options]
+cloneparity ast      PATTERN [options]
+cloneparity context  QUERY [options]
 ```
 
 - `verify` is the fast gate. It runs the command once in a fresh checkout of
@@ -97,6 +102,29 @@ Set `CLONEPARITY_SCREEN=0` or `1` to choose. For scripts, use `--json`.
 | `--no-output` | | Leave command output out of reports. |
 | `--quiet` | | No progress on stderr. |
 | `--write-worktreeinclude` | | After a confirmed `broken` result (nothing is written otherwise), append the `copy` items (ignored, non-secret files) to the repository's `.worktreeinclude`, keeping existing lines. This is the only option besides `--baseline-in-place` that writes to your repository. |
+
+## Code understanding (`map`, `search`, `symbol`, `ast`, `context`)
+
+Experimental, read-only, zero-dependency commands backed by the engine
+described in [CODE-UNDERSTANDING.md](CODE-UNDERSTANDING.md). They never import
+or execute the analysed code.
+
+| Command | Meaning |
+|---|---|
+| `map` | Bounded repository map of languages, files and symbols. |
+| `search QUERY` | Hybrid BM25F + symbol/path/graph search. Query accepts `lang:`, `kind:` and `path:` filters. |
+| `symbol NAME` | Locate a symbol by name/qualified name and show bounded detail. |
+| `ast PATTERN` | Python AST patterns (`$name`, `$*name`) or token patterns for other languages. |
+| `context QUERY` | Progressive task context with optional `--focus` and dependency hints. |
+
+Common options: `--repo PATH`, repeatable `--include GLOB`/`--exclude GLOB`,
+`--json`, `--budget N` (clamped to 64..200000), `--detail
+summary|signature|snippet|code`, `--fusion weighted|rrf`, `--language LANG`,
+`--kind KIND`, `--path PREFIX`, `--limit N`, `--focus PATH_OR_SYMBOL`,
+`--no-dependencies`, `--no-dedupe`. Invalid usage exits with code 4. Tokens are
+estimated as `ceil(chars / 4)` and metrics report tokens used, a naive baseline
+and the saved percentage. The MCP tools of the same names are documented in
+[MCP.md](MCP.md).
 
 ## Exit codes
 
