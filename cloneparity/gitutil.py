@@ -128,7 +128,11 @@ def changed_paths(repo: Path) -> list[tuple[str, str]]:
     """(status, path) of tracked paths whose working-tree state differs from HEAD."""
     out = git(["diff", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames",
                "-z", "HEAD", "--"], repo)
-    items = _z(out)
+    if not out:
+        return []
+    items = out.split("\0")
+    if items[-1] != "" or (len(items) - 1) % 2 or not all(items[:-1]):
+        raise GitError("Malformed git diff --name-status output")
     return [(items[i][0], items[i + 1]) for i in range(0, len(items) - 1, 2)]
 
 
