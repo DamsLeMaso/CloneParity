@@ -196,6 +196,8 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("mcp", help="run the Model Context Protocol server on stdio")
     from .workflow import add_parsers
     add_parsers(sub, _seconds)
+    from .codecli import add_parsers as add_code_parsers
+    add_code_parsers(sub)
     return p
 
 
@@ -369,6 +371,9 @@ def _same_run(args, command: list[str]) -> str:
 
 def _run(args) -> int:
     try:
+        if args.action in {"map", "search", "symbol", "ast", "context"}:
+            from .codecli import run as run_code
+            return run_code(args)
         if args.action in {"doctor", "compare", "gate", "verify-fix", "gui", "init", "run", "agents", "prove", "guardian", "guardian-hook", "verify-patch", "repair-missing", "battle", "assure", "hunt", "perf", "infer", "commit-gate", "coverage-plan"}:
             from .workflow import run
             return run(args)
