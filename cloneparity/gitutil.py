@@ -265,21 +265,59 @@ def _read_hook(path: str, st: os.stat_result) -> bytes:
     return content.digest()
 
 
+def _git_path(repo: Path, name: str) -> str:
+    """One Git path without ambiguity from newlines in the path itself.
+
+    `git rev-parse --git-path` ends every answer with exactly one newline.
+    Querying one path per process lets us remove only that terminator: a
+    repository path or hooks directory may contain newlines, including a
+    trailing one, and must not be split or stripped."""
+    out = git(["rev-parse", "--git-path", name], repo)
+    if os.name == "nt" and out.endswith("\r\n"):
+        out = out[:-2]
+    elif out.endswith("\n"):
+        out = out[:-1]
+    if not out:
+        raise GitError("Git returned an empty repository path")
+    return out
+
+
+def _git_paths(repo: Path, names: tuple[str, ...]) -> list[str]:
+    """Ask all paths in one Git process when their newline framing is unambiguous.
+
+    Each answer ends with one newline, so the output holds exactly one newline
+    per name only when no path itself contains a newline. Ambiguous output is
+    queried one path per process instead of guessing where lines split."""
+    out = git(["rev-parse", *(a for n in names for a in ("--git-path", n))], repo)
+    if out.endswith("\n") and out.count("\n") == len(names):
+        paths = out[:-1].split("\n")
+        if os.name == "nt":
+            paths = [path[:-1] if path.endswith("\r") else path for path in paths]
+        if all(paths):
+            return paths
+    return [_git_path(repo, name) for name in names]
+
+
 def git_state(dest: Path) -> str:
     """Fingerprint of the git state a command could change in a checkout:
     HEAD (commit and branch), refs (including the stash), configuration,
     shallow boundary, index flags hidden from `git status`, hooks and info files."""
     h = hashlib.sha256()
-    # Runs twice per experiment and starting git is slow on Windows: one process
-    # answers all rev-parse questions. %(HEAD) marks the ref HEAD points to, and
-    # the HEAD file names it even when that branch has no commit yet, so HEAD
-    # itself is fingerprinted through refs and the HEAD file (works when unborn).
+    # Runs twice per experiment and starting git is slow on Windows: run the
+    # independent read-only inspections together. Paths are queried one by one
+    # so a newline in a repository or hooks path cannot be confused with the
+    # output framing. %(HEAD) marks the ref HEAD points to, and the HEAD file
+    # names it even when that branch has no commit yet, so HEAD itself is
+    # fingerprinted through refs and the HEAD file (works when unborn).
+    names = ("HEAD", "shallow", "hooks", "info")
     with ThreadPoolExecutor(4) as pool:
-        parsed, refs, config, index = pool.map(lambda args: git(args, dest), (
-            ["rev-parse", *(a for n in ("HEAD", "shallow", "hooks", "info") for a in ("--git-path", n))],
-            ["for-each-ref", "--format=%(HEAD) %(refname) %(objectname)"], ["config", "--list", "-z"],
-            ["ls-files", "-v", "-z"]))
-    head_path, shallow_path, hooks, info = (parsed.split("\n", 4) + [""] * 4)[:4]
+        paths_future = pool.submit(_git_paths, dest, names)
+        refs_future = pool.submit(git, ["for-each-ref", "--format=%(HEAD) %(refname) %(objectname)"], dest)
+        config_future = pool.submit(git, ["config", "--list", "-z"], dest)
+        index_future = pool.submit(git, ["ls-files", "-v", "-z"], dest)
+        head_path, shallow_path, hooks, info = paths_future.result()
+        refs, config, index = (future.result() for future in
+                               (refs_future, config_future, index_future))
     for value in (refs, config):
         h.update(value.encode("utf-8", "replace") + b"\0")
     # skip-worktree (S) and assume-unchanged (lowercase) entries survive `reset --hard`.
@@ -287,11 +325,11 @@ def git_state(dest: Path) -> str:
     h.update("\0".join(flags).encode("utf-8", "replace") + b"\0")
     for name, path in (("HEAD", head_path), ("shallow", shallow_path)):
         try:
-            h.update(Path(dest, path.strip()).read_bytes() + b"\0")
+            h.update(Path(dest, path).read_bytes() + b"\0")
         except FileNotFoundError:
             h.update(f"no {name}\0".encode())
     for name, path in (("hooks", hooks), ("info", info)):
-        folder = Path(dest, path.strip())
+        folder = Path(dest, path)
         try:
             entries = sorted(os.scandir(folder), key=lambda e: e.name)
         except FileNotFoundError:
