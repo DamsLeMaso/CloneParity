@@ -164,6 +164,29 @@ call. Both run tools are annotated as running arbitrary commands
 (`destructiveHint: true`): CloneParity does not modify the repository, but the
 command itself runs with the user's rights and can.
 
+### Code-understanding tools (experimental)
+
+Five additional read-only tools expose the local code-understanding engine
+described in [CODE-UNDERSTANDING.md](CODE-UNDERSTANDING.md). They never import
+or execute the analysed code, refuse symlinks and binary files, and clamp all
+budgets and result counts. Results are advisory navigation, not proof.
+
+| Tool | Arguments (all optional except `repo`) | Meaning |
+|---|---|---|
+| `cloneparity_map` | `repo`, `budget`, `max_files`, `max_symbols`, `include`, `exclude` | Bounded repository map: languages, files and top-level symbols. |
+| `cloneparity_search` | `repo`, `query`, `limit`, `budget`, `detail`, `fusion`, `include`, `exclude` | Hybrid BM25F + symbol/path/graph ranking; supports `lang:`, `kind:`, `path:` filters in `query`. |
+| `cloneparity_symbol` | `repo`, `name`, `budget`, `detail`, `include_dependencies`, `include`, `exclude` | Find a symbol definition by name or qualified name and return bounded detail. |
+| `cloneparity_ast` | `repo`, `pattern`, `language`, `limit`, `include`, `exclude` | Structural AST search (Python, `$name`/`$*name`) or token-pattern search for other languages. |
+| `cloneparity_context` | `repo`, `query`, `focus`, `budget`, `detail`, `fusion`, `language`, `include_dependencies`, `include_architecture`, `include_recent`, `recent_commits`, `full_code`, `dedupe`, `include`, `exclude` | Progressive context for a task, with budget, optional focus, dependency hints, architecture/cycle summary, recent Git changes, session continuity and optional full-file code. |
+
+All return text content and `structuredContent` with `metrics` (budget, tokens
+used, naive baseline, saved percentage). Detail levels are `summary`,
+`signature`, `snippet` and `code`; `fusion` is `rrf` (default) or `weighted`.
+The server keeps a per-session, per-repository deduplication/continuity ledger:
+a code block already sent in the session for that repository is replaced by a
+short marker, and context responses can include recent session files/queries. Tokens are estimated as
+`ceil(chars / 4)`.
+
 ## What the agent should know
 
 - The tool does not modify the repository; it works in temporary checkouts.

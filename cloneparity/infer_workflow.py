@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 from pathlib import Path, PurePosixPath
 import sys
 
 from .engine import UsageError
-from .gitutil import git, repo_root
+from .gitutil import git, repo_root, stat_change_ns
 from .inference import (MAX_FILES, MAX_BYTES, MAX_FILE_BYTES, python_graph,
                         dotnet_graph, owners, describe)
 from .proof import _capture, _path, _relative
@@ -32,13 +33,37 @@ def _roots(values):
 def _read(root, name, remaining):
     path = _path(root, name)
     before = path.lstat()
-    if not stat.S_ISREG(before.st_mode) or before.st_size > min(MAX_FILE_BYTES, remaining):
+    limit = min(MAX_FILE_BYTES, remaining)
+    if (not stat.S_ISREG(before.st_mode) or before.st_size > limit
+            or getattr(before, "st_file_attributes", 0) & 0x400):
         raise UsageError("inference requires regular files within the byte budget")
-    with path.open("rb") as stream:
-        raw = stream.read(min(MAX_FILE_BYTES, remaining) + 1)
-    after = path.lstat()
-    stamp = lambda st: (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_mode)
-    if (len(raw) != before.st_size or stamp(before) != stamp(after) or is_link(path)):
+    before_change = stat_change_ns(before, path=path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise UsageError("inference input changed during reading") from exc
+    try:
+        opened = os.fstat(fd)
+        if ((opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
+                or not stat.S_ISREG(opened.st_mode) or opened.st_size != before.st_size):
+            raise UsageError("inference input changed during reading")
+        chunks = []
+        remaining_bytes = limit + 1
+        while remaining_bytes > 0:
+            chunk = os.read(fd, min(remaining_bytes, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining_bytes -= len(chunk)
+        raw = b"".join(chunks)
+        after = os.fstat(fd)
+        after_change = stat_change_ns(after, fd=fd)
+    finally:
+        os.close(fd)
+    stamp = lambda st, change: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, change, st.st_mode)
+    if (len(raw) > limit or len(raw) != before.st_size
+            or stamp(before, before_change) != stamp(after, after_change)):
         raise UsageError("inference input changed during reading")
     return raw
 

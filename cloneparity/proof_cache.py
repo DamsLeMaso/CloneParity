@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from .gitutil import stat_change_ns
 
 FORMAT = "cloneparity-local-proof-v1"
 FILENAME = "cloneparity-proof-v1.json"
@@ -43,11 +44,37 @@ def _regular(path, limit, private=False):
             or getattr(before, "st_file_attributes", 0) & 0x400
             or (private and os.name != "nt" and before.st_mode & 0o077)):
         raise ValueError("unsafe proof cache input")
-    with path.open("rb") as stream:
-        raw = stream.read(limit + 1)
-    after = path.lstat()
-    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_mode)
-    if len(raw) != before.st_size or stamp(before) != stamp(after):
+    before_change = stat_change_ns(before, path=path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError("unsafe proof cache input") from exc
+    try:
+        opened = os.fstat(fd)
+        if ((opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
+                or not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or opened.st_size != before.st_size or opened.st_size > limit
+                or getattr(opened, "st_file_attributes", 0) & 0x400
+                or (private and os.name != "nt" and opened.st_mode & 0o077)):
+            raise ValueError("unsafe proof cache input")
+        chunks = []
+        remaining = limit + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+        after = os.fstat(fd)
+        after_change = stat_change_ns(after, fd=fd)
+    finally:
+        os.close(fd)
+    stamp = lambda s, change: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, change, s.st_mode)
+    if len(raw) > limit:
+        raise ValueError("unsafe proof cache input")
+    if len(raw) != before.st_size or stamp(before, before_change) != stamp(after, after_change):
         raise ValueError("proof cache input changed")
     return raw
 

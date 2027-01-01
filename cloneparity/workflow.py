@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 from .engine import Analyzer, Options, UsageError
-from .gitutil import git, gitlinks, head_commit, ignored_among, is_linked_worktree, is_shallow, local_checkout_config, repo_root, uses_lfs
+from .gitutil import git, gitlinks, head_commit, ignored_among, is_linked_worktree, is_shallow, local_checkout_config, repo_root, uses_lfs, stat_change_ns
 from .report import clean_text, to_dict
 from .engine import stderr_logger
 from .workspace import is_link, safe_rel
@@ -43,16 +43,51 @@ def _safe_path(root, relative):
         return None
 
 
+def _read_regular(p, limit, before=None, before_change=None):
+    """Read a bounded regular file, checking the opened handle matches ``before``."""
+    if before is None:
+        before = p.lstat()
+    if before_change is None:
+        before_change = stat_change_ns(before, path=p)
+    if (not stat.S_ISREG(before.st_mode) or before.st_size > limit
+            or getattr(before, "st_file_attributes", 0) & 0x400):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(p, flags)
+    try:
+        opened = os.fstat(fd)
+        if ((opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
+                or not stat.S_ISREG(opened.st_mode) or opened.st_size != before.st_size):
+            return None
+        chunks = []
+        remaining = limit + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        after = os.fstat(fd)
+        after_change = stat_change_ns(after, fd=fd)
+    finally:
+        os.close(fd)
+    stamp = lambda s, change: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, change, s.st_mode)
+    if (len(data) > limit or len(data) != before.st_size
+            or stamp(before, before_change) != stamp(after, after_change)):
+        return None
+    return data, after
+
+
 def _read_manifest(root, name):
     p = _safe_path(root, name)
     try:
-        if p is None or not stat.S_ISREG(p.lstat().st_mode):
+        if p is None:
             return None
-        with p.open("rb") as f:
-            data = f.read(MANIFEST_LIMIT + 1)
-        if len(data) > MANIFEST_LIMIT:
+        result = _read_regular(p, MANIFEST_LIMIT)
+        if result is None:
             return None
-        return data.decode("utf-8")
+        return result[0].decode("utf-8")
     except (OSError, UnicodeError):
         return None
 
@@ -246,15 +281,17 @@ def _signature(analyzer, relative):
         return None
     try:
         st = p.lstat()
-        if not stat.S_ISREG(st.st_mode) or st.st_size > COMPARE_LIMIT:
+        if (not stat.S_ISREG(st.st_mode) or st.st_size > COMPARE_LIMIT
+                or getattr(st, "st_file_attributes", 0) & 0x400):
             return None
+        before_change = stat_change_ns(st, path=p)
         if analyzer.guard.reason(relative, p):
             return None
-        with p.open("rb") as f:
-            data = f.read(COMPARE_LIMIT + 1)
-        if len(data) > COMPARE_LIMIT:
+        result = _read_regular(p, COMPARE_LIMIT, st, before_change)
+        if result is None:
             return None
-        return (hashlib.sha256(data).digest(), bool(st.st_mode & stat.S_IXUSR))
+        data, after = result
+        return (hashlib.sha256(data).digest(), bool(after.st_mode & stat.S_IXUSR))
     except OSError:
         return None
 

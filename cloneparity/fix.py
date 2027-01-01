@@ -8,12 +8,13 @@ or overwritten. Everything else is returned as a remaining step.
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 from .gitutil import GitError, git, git_returncode
 from .recommend import RUNNABLE, _arg, fix_plan
 from .secretscan import is_secret_name, scan_bytes
-from .workspace import is_link
+from .workspace import _digest_bytes, _stamp, atomic_replace, is_link
 
 MAX_STAGED_BYTES = 10 << 20
 
@@ -29,19 +30,54 @@ def _secret(rel: str, src: Path) -> str | None:
     return f"secret-like content ({rule})" if rule else None
 
 
+def _read_worktreeinclude(target: Path):
+    """Return (lstat, text), or (None, "") when absent; never follow a link."""
+    try:
+        st = target.lstat()
+    except FileNotFoundError:
+        return None, ""
+    if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+            or getattr(st, "st_file_attributes", 0) & 0x400):
+        raise OSError(f"{target.name} is not a regular file")
+    expected = _stamp(st, path=target)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(target, flags)
+    except FileNotFoundError:
+        raise OSError(f"{target.name} changed while reading") from None
+    try:
+        opened = os.fstat(fd)
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or getattr(opened, "st_file_attributes", 0) & 0x400
+                or _stamp(opened, fd=fd) != expected):
+            raise OSError(f"{target.name} changed while reading")
+        chunks = []
+        size = 0
+        while chunk := os.read(fd, 1 << 20):
+            chunks.append(chunk)
+            size += len(chunk)
+        after = os.fstat(fd)
+        after_stamp = _stamp(after, fd=fd)
+    finally:
+        os.close(fd)
+    if (not stat.S_ISREG(after.st_mode) or after.st_nlink != 1
+            or getattr(after, "st_file_attributes", 0) & 0x400
+            or after_stamp != expected or after.st_size != size):
+        raise OSError(f"{target.name} changed while reading")
+    return st, b"".join(chunks).decode("utf-8")
+
+
 def write_worktreeinclude(repo: Path, patterns: list[str]) -> list[str]:
     """Append the patterns missing from ``repo/.worktreeinclude``; return them."""
     target = repo / ".worktreeinclude"
-    try:
-        existing = target.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        existing = ""
+    st, existing = _read_worktreeinclude(target)
     have = {line.strip().lstrip("/") for line in existing.splitlines()}  # `/x` already covers `x`
     new = [p for p in patterns if p not in have]
     if new:
         prefix = "" if not existing or existing.endswith("\n") else "\n"
-        with open(target, "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(prefix + "# added by cloneparity\n" + "\n".join(new) + "\n")
+        payload = (existing + prefix + "# added by cloneparity\n" + "\n".join(new) + "\n").encode("utf-8")
+        expected_digest = _digest_bytes(existing.encode("utf-8")) if st is not None else None
+        atomic_replace(target, payload, st, label=target.name, expected_digest=expected_digest)
     return new
 
 

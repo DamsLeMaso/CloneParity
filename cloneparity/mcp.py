@@ -10,6 +10,7 @@ progress token, every experiment is reported with `notifications/progress`.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import math
 import sys
@@ -125,12 +126,15 @@ TOOLS.append({
     "title": "Discover advisory Python, .NET, TypeScript or Rust dependency impact",
     "description": ("Read tracked and non-ignored working files without importing or executing code. "
                     "Infer Python imports or .NET, TypeScript and Cargo manifest edges and report "
-                    "reverse-transitive impact, ambiguous and unknown inputs. Advisory only; "
+                    "reverse-transitive impact, ambiguous and unknown inputs. Set graph=true to also "
+                    "return the bounded static adjacency list (dependencies). Advisory only; "
                     "never skip full validation based on this graph."),
     "inputSchema": {"type": "object", "properties": {
         "repo": {"type": "string"},
         "language": {"type": "string", "enum": ["python", "dotnet", "typescript", "rust"]},
-        "source_roots": {"type": "array", "items": {"type": "string"}}
+        "source_roots": {"type": "array", "items": {"type": "string"}},
+        "graph": {"type": "boolean", "default": False,
+                  "description": "Include the static adjacency list (dependencies) in structuredContent."}
     }, "required": ["repo", "language"], "additionalProperties": False},
     "annotations": {"readOnlyHint": True, "openWorldHint": False}
 })
@@ -171,7 +175,112 @@ TOOLS.append({
         "additionalProperties": False},
     "annotations": {"readOnlyHint": True, "openWorldHint": False}
 })
+_CODE_COMMON = {
+    "repo": {"type": "string", "description": "Local Git repository path."},
+    "include": {"type": "array", "items": {"type": "string"}, "default": [],
+                "description": "Only index matching paths or path prefixes."},
+    "exclude": {"type": "array", "items": {"type": "string"}, "default": [],
+                "description": "Skip matching paths (on top of built-in cache/vendor exclusions)."},
+}
+_CODE_READ = {"readOnlyHint": True, "openWorldHint": False}
+TOOLS.extend([
+    {
+        "name": "cloneparity_map",
+        "title": "Token-bounded repository symbol map",
+        "description": ("Read tracked and non-ignored files without importing or executing code and return a "
+                        "bounded map of files and symbols. Optionally rank files by a query. Token estimates "
+                        "use ceil(chars/4). Read-only; results are advisory navigation, not proof."),
+        "inputSchema": {"type": "object", "properties": {
+            **_CODE_COMMON,
+            "query": {"type": "string", "description": "Optional focus query."},
+            "budget": {"type": "integer", "minimum": 64, "maximum": 200000, "default": 2000},
+            "max_files": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 60},
+            "max_symbols": {"type": "integer", "minimum": 1, "maximum": 100, "default": 8},
+            "language": {"type": "string"},
+            "fusion": {"type": "string", "enum": ["weighted", "rrf"], "default": "rrf"}
+        }, "required": ["repo"], "additionalProperties": False},
+        "annotations": _CODE_READ,
+    },
+    {
+        "name": "cloneparity_search",
+        "title": "Hybrid code search with progressive detail",
+        "description": ("Search a local Git repository with BM25, symbol, path and dependency signals fused "
+                        "into a ranked list. Supports lang:, kind: and path: filters and progressive detail "
+                        "(summary, signature, snippet, code). Output is bounded by a token budget "
+                        "(ceil(chars/4)) and repeated code blocks can be deduplicated across a session. "
+                        "Read-only; code is never imported or executed."),
+        "inputSchema": {"type": "object", "properties": {
+            **_CODE_COMMON,
+            "query": {"type": "string"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 10},
+            "budget": {"type": "integer", "minimum": 64, "maximum": 200000, "default": 2000},
+            "language": {"type": "string"},
+            "kind": {"type": "string"},
+            "path": {"type": "string"},
+            "fusion": {"type": "string", "enum": ["weighted", "rrf"], "default": "rrf"},
+            "detail": {"type": "string", "enum": ["summary", "signature", "snippet", "code"], "default": "summary"},
+            "dedupe": {"type": "boolean", "default": True}
+        }, "required": ["repo", "query"], "additionalProperties": False},
+        "annotations": _CODE_READ,
+    },
+    {
+        "name": "cloneparity_symbol",
+        "title": "Find a symbol definition and its dependencies",
+        "description": ("Locate an exact symbol (case-insensitive fallback, suggestions when absent) and return "
+                        "its bounded definition plus dependency signatures. Read-only; never executes code."),
+        "inputSchema": {"type": "object", "properties": {
+            **_CODE_COMMON,
+            "name": {"type": "string"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 5},
+            "budget": {"type": "integer", "minimum": 64, "maximum": 200000, "default": 2000},
+            "detail": {"type": "string", "enum": ["signature", "code"], "default": "code"},
+            "include_dependencies": {"type": "boolean", "default": True},
+            "dedupe": {"type": "boolean", "default": True}
+        }, "required": ["repo", "name"], "additionalProperties": False},
+        "annotations": _CODE_READ,
+    },
+    {
+        "name": "cloneparity_ast",
+        "title": "Structural AST or token pattern search",
+        "description": ("Search Python structurally with the standard ast module or other supported languages "
+                        "with a bounded token-pattern matcher. $name captures a node/token/balanced group and "
+                        "$*name captures a span; repeated names must agree. Read-only."),
+        "inputSchema": {"type": "object", "properties": {
+            **_CODE_COMMON,
+            "pattern": {"type": "string"},
+            "language": {"type": "string"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 20}
+        }, "required": ["repo", "pattern"], "additionalProperties": False},
+        "annotations": _CODE_READ,
+    },
+    {
+        "name": "cloneparity_context",
+        "title": "Progressive task context under a token budget",
+        "description": ("Assemble focused task context: ranked files and symbols, optional snippets or code, "
+                        "and dependency signatures, bounded by a token budget. Repeated code blocks are "
+                        "deduplicated across calls in the same MCP session. Read-only."),
+        "inputSchema": {"type": "object", "properties": {
+            **_CODE_COMMON,
+            "query": {"type": "string"},
+            "focus": {"type": "array", "items": {"type": "string"}, "default": []},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 8},
+            "budget": {"type": "integer", "minimum": 64, "maximum": 200000, "default": 2000},
+            "detail": {"type": "string", "enum": ["map", "snippets", "code", "auto"], "default": "auto"},
+            "fusion": {"type": "string", "enum": ["weighted", "rrf"], "default": "rrf"},
+            "language": {"type": "string"},
+            "include_dependencies": {"type": "boolean", "default": True},
+            "include_architecture": {"type": "boolean", "default": True},
+            "include_recent": {"type": "boolean", "default": True},
+            "recent_commits": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+            "full_code": {"type": "boolean", "default": False},
+            "dedupe": {"type": "boolean", "default": True}
+        }, "required": ["repo"], "additionalProperties": False},
+        "annotations": _CODE_READ,
+    },
+])
 _TOOL_NAMES = {t["name"] for t in TOOLS}
+_CODE_TOOLS = {"cloneparity_map", "cloneparity_search", "cloneparity_symbol",
+               "cloneparity_ast", "cloneparity_context"}
 
 
 class InvalidParams(ValueError):
@@ -222,12 +331,83 @@ def _compact(result) -> dict:
     return out
 
 
+def _call_code_tool(name: str, repo: str, args: dict) -> dict:
+    from .codesearch import current_ledger, get_retriever
+    includes = _get(args, "include", list, [])
+    excludes = _get(args, "exclude", list, [])
+    _, retriever = get_retriever(repo, includes=includes, excludes=excludes)
+    ledger = current_ledger()
+    if name == "cloneparity_map":
+        result = retriever.repo_map(
+            _get(args, "query", str), budget=_get(args, "budget", int, 2000),
+            max_files=_get(args, "max_files", int, 60),
+            max_symbols=_get(args, "max_symbols", int, 8),
+            fusion=_get(args, "fusion", str, "rrf"),
+            language=_get(args, "language", str), ledger=ledger)
+        text, data = result["text"], result["data"]
+    elif name == "cloneparity_search":
+        query = _get(args, "query", str)
+        if not query or not query.strip():
+            raise InvalidParams("'query' is required")
+        result = retriever.search(
+            query, limit=_get(args, "limit", int, 10), budget=_get(args, "budget", int, 2000),
+            language=_get(args, "language", str), kind=_get(args, "kind", str),
+            path_prefix=_get(args, "path", str), fusion=_get(args, "fusion", str, "rrf"),
+            detail=_get(args, "detail", str, "summary"), dedupe=_get(args, "dedupe", bool, True),
+            ledger=ledger)
+        text, data = result["text"], result["data"]
+    elif name == "cloneparity_symbol":
+        symbol = _get(args, "name", str)
+        if not symbol or not symbol.strip():
+            raise InvalidParams("'name' is required")
+        result = retriever.symbol(
+            symbol, budget=_get(args, "budget", int, 2000), limit=_get(args, "limit", int, 5),
+            detail=_get(args, "detail", str, "code"),
+            include_dependencies=_get(args, "include_dependencies", bool, True),
+            dedupe=_get(args, "dedupe", bool, True), ledger=ledger)
+        text, data = result["text"], result["data"]
+    elif name == "cloneparity_ast":
+        from .astquery import ast_search
+        pattern = _get(args, "pattern", str)
+        if not pattern or not pattern.strip():
+            raise InvalidParams("'pattern' is required")
+        data = ast_search(retriever.index, pattern, language=_get(args, "language", str),
+                          limit=_get(args, "limit", int, 20))
+        lines = [f"# ast: {pattern} ({data['count']} match(es), engine={data['engine']})"]
+        for match in data["matches"]:
+            where = match["symbol"] or match["kind"] or "-"
+            lines.append(f"{match['path']}:{match['line']}-{match['end_line']} {where}")
+            if match.get("snippet"):
+                lines.append(match["snippet"])
+        text = "\n".join(lines)
+    else:  # cloneparity_context
+        query = _get(args, "query", str) or ""
+        focus = _get(args, "focus", list, [])
+        if not query.strip() and not focus:
+            raise InvalidParams("'query' or 'focus' is required")
+        result = retriever.context(
+            query, budget=_get(args, "budget", int, 2000), focus=focus,
+            include_dependencies=_get(args, "include_dependencies", bool, True),
+            detail=_get(args, "detail", str, "auto"), fusion=_get(args, "fusion", str, "rrf"),
+            limit=_get(args, "limit", int, 8), dedupe=_get(args, "dedupe", bool, True),
+            ledger=ledger, language=_get(args, "language", str),
+            include_architecture=_get(args, "include_architecture", bool, True),
+            include_recent=_get(args, "include_recent", bool, True),
+            recent_commits=_get(args, "recent_commits", int, 10),
+            full_code=_get(args, "full_code", bool, False))
+        text, data = result["text"], result["data"]
+    return {"content": [{"type": "text", "text": text}],
+            "structuredContent": data, "isError": False}
+
+
 def call_tool(name: str, args: dict, log=None, cancel=None) -> dict:
     if not isinstance(args, dict):
         raise InvalidParams("'arguments' must be an object")
     repo = args.get("repo")
     if not isinstance(repo, str) or not repo:
         raise InvalidParams("'repo' is required")
+    if name in _CODE_TOOLS:
+        return _call_code_tool(name, repo, args)
     if name == "cloneparity_coverage_plan":
         from types import SimpleNamespace
         from .test_impact import inspect
@@ -249,7 +429,8 @@ def call_tool(name: str, args: dict, log=None, cancel=None) -> dict:
         from .infer_workflow import infer
         from .workflow import _redact
         data = _redact(infer(repo, _get(args, "language", str),
-                             _get(args, "source_roots", list, []), cancel=cancel))
+                             _get(args, "source_roots", list, []),
+                             _get(args, "graph", bool, False), cancel=cancel))
         return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=True)}],
                 "structuredContent": data, "isError": False}
     if name == "cloneparity_assurance_plan":
@@ -293,6 +474,30 @@ class Server:
         self._lock = threading.Lock()
         self._active: dict = {}  # request id (as JSON) -> threading.Event
         self._workers: list[threading.Thread] = []
+        from .codesearch import ContextLedger
+        self._ledger = ContextLedger()
+        # One dedupe ledger per repository root so identical files in two
+        # different projects opened in the same MCP session stay isolated.
+        self._ledgers: dict[str, ContextLedger] = {}
+        self._ContextLedger = ContextLedger
+
+    def _ledger_for(self, repo) -> object:
+        if not isinstance(repo, str) or not repo:
+            return self._ledger
+        try:
+            from .gitutil import repo_root
+            key = str(repo_root(repo))
+        except Exception:
+            import os
+            key = os.path.abspath(repo)
+        with self._lock:
+            ledger = self._ledgers.get(key)
+            if ledger is None:
+                if len(self._ledgers) >= 32:
+                    self._ledgers.clear()
+                ledger = self._ContextLedger()
+                self._ledgers[key] = ledger
+            return ledger
 
     def send(self, message: dict) -> None:
         line = json.dumps(message) + "\n"  # ASCII-only: safe whatever the console code page
@@ -351,7 +556,12 @@ class Server:
                 return
             event = threading.Event()
             self._active[json.dumps(mid)] = event
-            worker = threading.Thread(target=self._call, args=(mid, name, params, event), daemon=True)
+            from .codesearch import bind_ledger
+            args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            ctx = contextvars.copy_context()
+            ctx.run(bind_ledger, self._ledger_for(args.get("repo")))
+            worker = threading.Thread(target=ctx.run,
+                                      args=(self._call, mid, name, params, event), daemon=True)
             self._workers.append(worker)
             worker.start()
         else:
@@ -376,11 +586,13 @@ class Server:
                 self._reply(mid, {"content": [{"type": "text", "text": "verification interrupted"}],
                                   "isError": True})
         except (GitError, UsageError, ValueError, OSError) as exc:
-            self._reply(mid, {"content": [{"type": "text", "text": f"cloneparity error: {clean_text(str(exc))}"}],
-                              "isError": True})
+            if not event.is_set():
+                self._reply(mid, {"content": [{"type": "text", "text": f"cloneparity error: {clean_text(str(exc))}"}],
+                                  "isError": True})
         except Exception as exc:  # keep the server alive
             traceback.print_exc(file=sys.stderr)
-            self._reply(mid, error={"code": -32603, "message": f"internal error: {clean_text(str(exc))}"})
+            if not event.is_set():
+                self._reply(mid, error={"code": -32603, "message": f"internal error: {clean_text(str(exc))}"})
         finally:
             self._active.pop(json.dumps(mid), None)
 

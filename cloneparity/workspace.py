@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import secrets
 import shutil
 import stat
 from concurrent.futures import ThreadPoolExecutor
@@ -22,7 +23,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Sequence
 
-from .gitutil import _unlink_link, remove_tree
+from .gitutil import _unlink_link, remove_tree, stat_change_ns
 from .secretscan import SecretGuard
 
 _REPARSE_POINT = 0x400
@@ -57,7 +58,8 @@ def matches(path: str, patterns: Sequence[str]) -> bool:
 def safe_rel(rel: str) -> str:
     """Validate a repository-relative POSIX path; raise ValueError otherwise."""
     p = PurePosixPath(rel)
-    if (not rel or p.is_absolute() or ".." in p.parts or rel.startswith(("/", "\\"))
+    if (not rel or not p.parts or p.is_absolute() or ".." in p.parts
+            or rel.startswith(("/", "\\"))
             or ":" in p.parts[0] or "\\" in rel):
         raise ValueError(f"unsafe path: {rel!r}")
     return p.as_posix()
@@ -246,11 +248,164 @@ class Transfer:
             files.append((src, dest, rel))
 
 
-def _digest(path: str) -> bytes:
-    digest = hashlib.blake2b(digest_size=20)
-    with open(path, "rb", buffering=0) as stream:
-        while block := stream.read(1 << 20):
-            digest.update(block)
+def _stamp(st, path=None, fd=None) -> tuple:
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_nlink,
+            st.st_mtime_ns, stat_change_ns(st, path=path, fd=fd),
+            getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
+
+
+def _digest_bytes(payload: bytes) -> bytes:
+    return hashlib.blake2b(payload, digest_size=20).digest()
+
+
+def _unsafe_expected(st) -> bool:
+    return (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+            or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_POINT))
+
+
+def atomic_replace(target: Path, payload: bytes, expected, *, label: str,
+                   expected_digest: bytes | None = None) -> None:
+    """Replace ``target`` atomically, only if it still matches ``expected``.
+    ``expected`` is the lstat result read by the caller, or None if absent.
+    When given, ``expected_digest`` is the content digest of the existing
+    file at the time ``expected`` was read.  Without it the current content
+    is fingerprinted before writing so a concurrent in-place edit is still
+    detected.  A rename never writes through a link or into a shared inode,
+    and the target is re-checked immediately before it is replaced."""
+    expected_stamp = None
+    if expected is not None:
+        if _unsafe_expected(expected):
+            raise OSError(f"refusing to write {label} to unsafe path: {target}")
+        if not expected.st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH):
+            raise PermissionError(f"could not write {label}: {target}")
+        expected_stamp = _stamp(expected, path=target)
+        if expected_digest is None:
+            expected_digest = _digest(str(target), expected)
+    nofollow = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = None
+    tmp = None
+    try:
+        for _ in range(10):
+            candidate = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp")
+            try:
+                fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o666)
+                tmp = candidate
+                break
+            except FileExistsError:
+                continue
+        if fd is None:
+            raise OSError(f"could not write {label}: {target}")
+        view = memoryview(payload)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError(f"could not write {label}: {target}")
+            view = view[written:]
+        opened = os.fstat(fd)
+        if opened.st_size != len(payload):
+            raise OSError(f"could not write complete {label}: {target}")
+        if expected is not None:
+            mode = stat.S_IMODE(expected.st_mode)
+            fchmod = getattr(os, "fchmod", None)
+            if fchmod is not None:
+                fchmod(fd, mode)
+            else:
+                os.chmod(tmp, mode)
+        os.close(fd)
+        fd = None
+        try:
+            current = target.lstat()
+        except FileNotFoundError:
+            current = None
+        if expected is None:
+            if current is not None:
+                raise OSError(f"{label} path appeared while writing: {target}")
+            # Publish without clobbering a path that appears after the check.
+            # Linking (POSIX and NTFS) or renaming on Windows refuses an
+            # existing destination atomically; the temporary name is removed
+            # by the finally block below.
+            try:
+                os.link(tmp, target)
+            except FileExistsError:
+                raise OSError(f"{label} path appeared while writing: {target}") from None
+            except OSError as exc:
+                if os.name != "nt":
+                    raise
+                try:
+                    os.rename(tmp, target)
+                except FileExistsError:
+                    raise OSError(f"{label} path appeared while writing: {target}") from None
+                except OSError:
+                    raise exc from None
+                tmp = None
+            return
+        else:
+            if (current is None or _unsafe_expected(current)
+                    or _stamp(current, path=target) != expected_stamp):
+                raise OSError(f"{label} path changed while writing: {target}")
+            try:
+                unchanged = _digest(str(target), expected) == expected_digest
+            except OSError:
+                unchanged = False
+            if not unchanged:
+                raise OSError(f"{label} content changed while writing: {target}")
+            try:
+                final = target.lstat()
+            except FileNotFoundError:
+                final = None
+            if (final is None or _unsafe_expected(final)
+                    or _stamp(final, path=target) != expected_stamp):
+                raise OSError(f"{label} path changed while writing: {target}")
+        os.replace(tmp, target)
+        tmp = None
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+
+
+def _digest(path: str, expected=None) -> bytes:
+    expected_stamp = _stamp(expected, path=path) if expected is not None else None
+    fd = os.open(path, _READ_FLAGS)
+    try:
+        opened = os.fstat(fd)
+        if (not stat.S_ISREG(opened.st_mode)
+                or getattr(opened, "st_file_attributes", 0) & _REPARSE_POINT
+                or (expected_stamp is not None and _stamp(opened, fd=fd) != expected_stamp)):
+            raise OSError("file changed while being hashed")
+        digest = hashlib.blake2b(digest_size=20)
+        if expected is not None:
+            # The stamp comparison below catches growth, truncation or any
+            # replacement, so the expected length can be read without probing EOF.
+            remaining = expected.st_size
+            while remaining > 0:
+                block = os.read(fd, min(1 << 20, remaining))
+                if not block:
+                    break
+                remaining -= len(block)
+                digest.update(block)
+            if remaining:
+                raise OSError("file changed while being hashed")
+        else:
+            while True:
+                block = os.read(fd, 1 << 20)
+                if not block:
+                    break
+                digest.update(block)
+        after = os.fstat(fd)
+        after_stamp = _stamp(after, fd=fd)
+    finally:
+        os.close(fd)
+    if (getattr(after, "st_file_attributes", 0) & _REPARSE_POINT
+            or (expected_stamp is not None and after_stamp != expected_stamp)):
+        raise OSError("file changed while being hashed")
     return digest.digest()
 
 
@@ -271,8 +426,13 @@ def snapshot(root: Path) -> dict[str, tuple]:
         with os.scandir(folder) as entries:
             for entry in entries:
                 rel = prefix + entry.name
-                st = entry.stat(follow_symlinks=False)
-                if entry.is_symlink():
+                # On POSIX the directory entry type is known without a stat;
+                # regular files are statted when they are hashed below.
+                if os.name != "nt" and entry.is_file(follow_symlinks=False):
+                    files.append((rel, entry.path))
+                    continue
+                st = os.lstat(entry.path)
+                if stat.S_ISLNK(st.st_mode):
                     found[rel] = ("link", os.readlink(entry.path))
                 elif getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
                     found[rel] = ("reparse point", st.st_mode, st.st_size, st.st_mtime_ns)
@@ -286,10 +446,21 @@ def snapshot(root: Path) -> dict[str, tuple]:
 
     def read(item: tuple[str, str]) -> tuple:
         st = os.lstat(item[1])
-        return "file", *common(st), st.st_size, st.st_nlink, st.st_mtime_ns, _digest(item[1])
+        if (not stat.S_ISREG(st.st_mode)
+                or getattr(st, "st_file_attributes", 0) & _REPARSE_POINT):
+            raise OSError("file changed type while snapshotting")
+        return "file", *common(st), st.st_size, st.st_nlink, st.st_mtime_ns, _digest(item[1], st)
+
+    def read_batch(batch: list[tuple[str, str]]) -> list[tuple[str, tuple]]:
+        return [(rel, read((rel, path))) for rel, path in batch]
+
+    # Submit a bounded number of batches instead of one future per file:
+    # installed packages can hold thousands of tiny files.
+    batches = [files[i:i + 64] for i in range(0, len(files), 64)]
     with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
-        for (rel, _), state in zip(files, pool.map(read, files, chunksize=64)):
-            found[rel] = state
+        for batch in pool.map(read_batch, batches):
+            for rel, state in batch:
+                found[rel] = state
     return found
 
 
@@ -383,44 +554,24 @@ class Parking:
 
 
 def _is_gitdir_pointer(path: Path) -> bool:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
-        with open(path, "rb") as f:
-            return f.read(8) == b"gitdir: "
+        fd = os.open(path, flags)
     except OSError:
         return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        return os.read(fd, 8) == b"gitdir: "
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 def change_time_ns(path, st: os.stat_result):
-    """Time of the last change to a file's content or metadata, or None.
+    """Time of the last change to a file's content or metadata.
 
     POSIX: st_ctime. Windows: the NTFS ChangeTime (st_ctime there is the
-    creation time), read with GetFileInformationByHandleEx(FileBasicInfo)."""
-    if os.name != "nt":
-        return st.st_ctime_ns
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.CreateFileW.restype = wintypes.HANDLE
-        k32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
-        k32.GetFileInformationByHandleEx.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
-                                                     wintypes.DWORD)
-        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        info = (ctypes.c_int64 * 5)()  # FILE_BASIC_INFO: 4 times + attributes (padded)
-        # FILE_READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING,
-        # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
-        handle = k32.CreateFileW(str(path), 0x80, 7, None, 3, 0x02000000 | 0x00200000, None)
-        if handle in (None, wintypes.HANDLE(-1).value):
-            return None
-        try:
-            if not k32.GetFileInformationByHandleEx(handle, 0, info, ctypes.sizeof(info)):
-                return None
-        finally:
-            k32.CloseHandle(handle)
-        # ChangeTime counts 100 ns units since 1601; convert to the Unix epoch
-        # of st_mtime_ns and time.time_ns(), which it is compared with.
-        return (info[3] - 116_444_736_000_000_000) * 100
-    except (OSError, AttributeError, ImportError):
-        return None
+    creation time), read from a handle to ``path``."""
+    return stat_change_ns(st, path=path)

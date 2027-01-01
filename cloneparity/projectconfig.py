@@ -10,6 +10,7 @@ from pathlib import Path
 from .engine import UsageError
 from .secretscan import scan_bytes, secret_env_values
 from .workspace import is_link
+from .gitutil import stat_change_ns
 
 CONFIG_NAME = "cloneparity.json"
 CONFIG_LIMIT = 65536
@@ -46,7 +47,8 @@ def _regular(path: Path):
         st = path.lstat()
     except FileNotFoundError:
         return None
-    if not stat.S_ISREG(st.st_mode):
+    if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+            or getattr(st, "st_file_attributes", 0) & 0x400):
         raise UsageError(f"not a regular file: {path.name}")
     return st
 
@@ -57,10 +59,37 @@ def _read(path: Path, limit: int):
         return None
     if st.st_size > limit:
         raise UsageError(f"file is too large: {path.name}")
-    with path.open("rb") as f:
-        data = f.read(limit + 1)
+    before_change = stat_change_ns(st, path=path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise UsageError(f"cannot read safely: {path.name}") from exc
+    try:
+        opened = os.fstat(fd)
+        if ((opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino)
+                or not stat.S_ISREG(opened.st_mode) or opened.st_size != st.st_size
+                or opened.st_nlink != 1
+                or getattr(opened, "st_file_attributes", 0) & 0x400):
+            raise UsageError(f"{path.name} changed while reading")
+        chunks = []
+        remaining = limit + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        after = os.fstat(fd)
+        after_change = stat_change_ns(after, fd=fd)
+    finally:
+        os.close(fd)
+    stamp = lambda s, change: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, change, s.st_mode)
     if len(data) > limit:
         raise UsageError(f"file is too large: {path.name}")
+    if len(data) != st.st_size or stamp(st, before_change) != stamp(after, after_change):
+        raise UsageError(f"{path.name} changed while reading")
     return data
 
 

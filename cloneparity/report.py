@@ -10,12 +10,14 @@ import html
 import json
 import os
 import re
+import stat
 from dataclasses import asdict
 from pathlib import Path
 
 from .engine import BASELINE_FAILED, BROKEN, INCONCLUSIVE, INTERRUPTED, PARITY, Result
 from .recommend import suspect_link
 from .secretscan import redact, secret_env_values
+from .workspace import atomic_replace
 
 TITLES = {
     PARITY: "Parity OK",
@@ -335,13 +337,24 @@ def to_html(result: Result, include_output: bool = True) -> str:
     return "\n".join(out)
 
 
+def _write_report(target: Path, text: str) -> None:
+    if target.parent and not target.parent.exists():
+        os.makedirs(target.parent, exist_ok=True)
+    try:
+        before = target.lstat()
+    except FileNotFoundError:
+        before = None
+    if before is not None:
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                or getattr(before, "st_file_attributes", 0) & 0x400):
+            raise OSError(f"refusing to write report to unsafe path: {target}")
+    atomic_replace(target, text.encode("utf-8"), before, label="report")
+
+
 def write_reports(result: Result, json_path=None, markdown_path=None, html_path=None,
                   include_output: bool = True) -> None:
     for path, render in ((json_path, lambda: to_json(result, include_output) + "\n"),
                          (markdown_path, lambda: to_markdown(result, include_output)),
                          (html_path, lambda: to_html(result, include_output))):
         if path:
-            target = Path(path)
-            if target.parent and not target.parent.exists():
-                os.makedirs(target.parent, exist_ok=True)
-            target.write_text(render(), encoding="utf-8")
+            _write_report(Path(path), render())

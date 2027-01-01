@@ -9,6 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .gitutil import stat_change_ns
 from .inference import (Graph, MAX_EDGES, MAX_ISSUES, MAX_LINKED_INPUTS,
                         MAX_FILE_BYTES, FACT_WARNINGS, python_facts, python_graph)
 
@@ -103,14 +104,42 @@ def _regular(path):
     if (not stat.S_ISREG(st.st_mode) or st.st_size > MAX_CACHE_BYTES or st.st_nlink != 1
             or getattr(st, "st_file_attributes", 0) & 0x400):
         raise ValueError("unsafe or oversized graph cache")
+    return st
 
 
 def _load(path):
-    _regular(path)
-    with path.open("rb") as stream:
-        raw = stream.read(MAX_CACHE_BYTES + 1)
+    before = _regular(path)
+    before_change = stat_change_ns(before, path=path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError("unsafe or oversized graph cache") from exc
+    try:
+        opened = os.fstat(fd)
+        if ((opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
+                or not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or opened.st_size != before.st_size or opened.st_size > MAX_CACHE_BYTES
+                or getattr(opened, "st_file_attributes", 0) & 0x400):
+            raise ValueError("unsafe or oversized graph cache")
+        chunks = []
+        remaining = MAX_CACHE_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+        after = os.fstat(fd)
+        after_change = stat_change_ns(after, fd=fd)
+    finally:
+        os.close(fd)
+    stamp = lambda st, change: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, change, st.st_mode)
     if len(raw) > MAX_CACHE_BYTES:
         raise ValueError("oversized graph cache")
+    if len(raw) != before.st_size or stamp(before, before_change) != stamp(after, after_change):
+        raise ValueError("graph cache changed while reading")
     envelope = json.loads(raw)
     if not isinstance(envelope, dict) or envelope.get("format") != MAGIC:
         raise ValueError("not a CloneParity graph cache")

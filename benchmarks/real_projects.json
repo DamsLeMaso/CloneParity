@@ -1,0 +1,1042 @@
+{
+  "description": "Independent real-project retrieval benchmark. Repositories are pinned at release tags/commits; queries are written from public feature descriptions and README/API semantics, and relevant files (grade 2 = primary definition, grade 1 = supporting) were identified from the repositories independently of the CloneParity engine. Structural AST tasks use Python standard-library ast as an independent oracle.",
+  "repos": [
+    {
+      "name": "flask",
+      "url": "https://github.com/pallets/flask.git",
+      "tag": "3.1.2",
+      "commit": "2c1b30d0503cfb064f1cb252e6614a06915a362a",
+      "language": "python",
+      "tasks": [
+        {
+          "id": "flask-session-cookie",
+          "kind": "concept",
+          "query": "signed session cookie serialization and validation",
+          "relevant": {
+            "src/flask/sessions.py": 2,
+            "src/flask/app.py": 1,
+            "src/flask/json/tag.py": 1
+          }
+        },
+        {
+          "id": "flask-blueprint-register",
+          "kind": "concept",
+          "query": "blueprint registration name prefix deferred functions",
+          "relevant": {
+            "src/flask/sansio/blueprints.py": 2,
+            "src/flask/blueprints.py": 1,
+            "src/flask/sansio/app.py": 1
+          }
+        },
+        {
+          "id": "flask-context-teardown",
+          "kind": "concept",
+          "query": "request context push pop teardown callbacks",
+          "relevant": {
+            "src/flask/ctx.py": 2,
+            "src/flask/globals.py": 1,
+            "src/flask/app.py": 1
+          }
+        },
+        {
+          "id": "flask-json-provider",
+          "kind": "concept",
+          "query": "custom json provider dumps loads encoder",
+          "relevant": {
+            "src/flask/json/provider.py": 2,
+            "src/flask/json/__init__.py": 1,
+            "src/flask/json/tag.py": 1
+          }
+        },
+        {
+          "id": "flask-cli-app",
+          "kind": "concept",
+          "query": "command line interface discover application FLASK_APP",
+          "relevant": {
+            "src/flask/cli.py": 2,
+            "src/flask/helpers.py": 1
+          }
+        },
+        {
+          "id": "flask-test-client",
+          "kind": "concept",
+          "query": "test client request response cookie session transaction",
+          "relevant": {
+            "src/flask/testing.py": 2,
+            "src/flask/wrappers.py": 1,
+            "src/flask/sessions.py": 1
+          }
+        },
+        {
+          "id": "flask-symbol-full-dispatch",
+          "kind": "symbol",
+          "query": "full_dispatch_request",
+          "relevant": {
+            "src/flask/app.py": 2
+          }
+        },
+        {
+          "id": "flask-symbol-url-for",
+          "kind": "symbol",
+          "query": "url_for",
+          "relevant": {
+            "src/flask/helpers.py": 2
+          }
+        }
+      ],
+      "structural": [
+        {
+          "id": "flask-ast-runtime-error",
+          "pattern": "raise RuntimeError($msg)",
+          "files": [
+            "src/flask/app.py",
+            "src/flask/blueprints.py",
+            "src/flask/config.py",
+            "src/flask/ctx.py",
+            "src/flask/helpers.py",
+            "src/flask/sessions.py",
+            "src/flask/testing.py",
+            "tests/test_basic.py"
+          ],
+          "expected_count": 13
+        },
+        {
+          "id": "flask-ast-type-error",
+          "pattern": "raise TypeError($msg)",
+          "files": [
+            "src/flask/app.py",
+            "src/flask/json/provider.py",
+            "src/flask/sansio/app.py",
+            "src/flask/sansio/scaffold.py",
+            "src/flask/testing.py",
+            "tests/test_cli.py"
+          ],
+          "expected_count": 10
+        },
+        {
+          "id": "flask-ast-value-error",
+          "pattern": "raise ValueError($msg)",
+          "files": [
+            "src/flask/app.py",
+            "src/flask/blueprints.py",
+            "src/flask/sansio/app.py",
+            "src/flask/sansio/blueprints.py",
+            "src/flask/sansio/scaffold.py",
+            "tests/test_appctx.py"
+          ],
+          "expected_count": 14
+        }
+      ]
+    },
+    {
+      "name": "click",
+      "url": "https://github.com/pallets/click.git",
+      "tag": "8.1.8",
+      "commit": "934813e4d421071a1b3db3973c02fe2721359a6e",
+      "language": "python",
+      "tasks": [
+        {
+          "id": "click-command-group",
+          "kind": "concept",
+          "query": "command group subcommand dispatch context",
+          "relevant": {
+            "src/click/core.py": 2,
+            "src/click/decorators.py": 1,
+            "src/click/globals.py": 1
+          }
+        },
+        {
+          "id": "click-option-parser",
+          "kind": "concept",
+          "query": "option parser POSIX interspersed arguments",
+          "relevant": {
+            "src/click/parser.py": 2,
+            "src/click/core.py": 1
+          }
+        },
+        {
+          "id": "click-shell-completion",
+          "kind": "concept",
+          "query": "shell completion scripts bash zsh fish",
+          "relevant": {
+            "src/click/shell_completion.py": 2,
+            "src/click/core.py": 1
+          }
+        },
+        {
+          "id": "click-prompt-confirm",
+          "kind": "concept",
+          "query": "prompt confirmation input validation terminal",
+          "relevant": {
+            "src/click/termui.py": 2,
+            "src/click/types.py": 1
+          }
+        },
+        {
+          "id": "click-param-types",
+          "kind": "concept",
+          "query": "parameter type conversion choices path file",
+          "relevant": {
+            "src/click/types.py": 2,
+            "src/click/core.py": 1
+          }
+        },
+        {
+          "id": "click-testing-runner",
+          "kind": "concept",
+          "query": "test runner invoke isolated filesystem streams",
+          "relevant": {
+            "src/click/testing.py": 2,
+            "src/click/core.py": 1
+          }
+        },
+        {
+          "id": "click-symbol-context",
+          "kind": "symbol",
+          "query": "Context",
+          "relevant": {
+            "src/click/core.py": 2
+          }
+        },
+        {
+          "id": "click-symbol-path",
+          "kind": "symbol",
+          "query": "Path",
+          "relevant": {
+            "src/click/types.py": 2
+          }
+        }
+      ],
+      "structural": [
+        {
+          "id": "click-ast-value-error",
+          "pattern": "raise ValueError($msg)",
+          "files": [
+            "src/click/_compat.py",
+            "src/click/_winconsole.py",
+            "src/click/core.py",
+            "src/click/parser.py",
+            "src/click/testing.py"
+          ],
+          "expected_count": 12
+        },
+        {
+          "id": "click-ast-runtime-error",
+          "pattern": "raise RuntimeError($msg)",
+          "files": [
+            "src/click/_compat.py",
+            "src/click/_termui_impl.py",
+            "src/click/core.py",
+            "src/click/decorators.py",
+            "src/click/globals.py",
+            "src/click/types.py"
+          ],
+          "expected_count": 12
+        },
+        {
+          "id": "click-ast-type-error",
+          "pattern": "raise TypeError($msg)",
+          "files": [
+            "src/click/_termui_impl.py",
+            "src/click/core.py",
+            "src/click/decorators.py",
+            "src/click/formatting.py",
+            "src/click/parser.py",
+            "src/click/termui.py",
+            "src/click/testing.py",
+            "src/click/types.py",
+            "src/click/utils.py"
+          ],
+          "expected_count": 27
+        }
+      ]
+    },
+    {
+      "name": "express",
+      "url": "https://github.com/expressjs/express.git",
+      "tag": "4.21.2",
+      "commit": "1faf228935aa0a13111f92c28ee795be64ce3f0f",
+      "language": "javascript",
+      "tasks": [
+        {
+          "id": "express-route-layer",
+          "kind": "concept",
+          "query": "route parameter matching path regexp layer",
+          "relevant": {
+            "lib/router/layer.js": 2,
+            "lib/router/index.js": 1,
+            "lib/router/route.js": 1
+          }
+        },
+        {
+          "id": "express-query-middleware",
+          "kind": "concept",
+          "query": "query string parser middleware extended",
+          "relevant": {
+            "lib/middleware/query.js": 2,
+            "lib/utils.js": 1
+          }
+        },
+        {
+          "id": "express-view-render",
+          "kind": "concept",
+          "query": "view template engine rendering cache",
+          "relevant": {
+            "lib/view.js": 2,
+            "lib/application.js": 1
+          }
+        },
+        {
+          "id": "express-send-file",
+          "kind": "concept",
+          "query": "response send file content type headers",
+          "relevant": {
+            "lib/response.js": 2,
+            "lib/utils.js": 1
+          }
+        },
+        {
+          "id": "express-accepts",
+          "kind": "concept",
+          "query": "request accepts content negotiation charset encoding",
+          "relevant": {
+            "lib/request.js": 2,
+            "lib/utils.js": 1
+          }
+        },
+        {
+          "id": "express-app-settings",
+          "kind": "concept",
+          "query": "application settings defaults etag trust proxy",
+          "relevant": {
+            "lib/application.js": 2,
+            "lib/express.js": 1,
+            "lib/utils.js": 1
+          }
+        },
+        {
+          "id": "express-symbol-route",
+          "kind": "symbol",
+          "query": "Route",
+          "relevant": {
+            "lib/router/route.js": 2
+          }
+        },
+        {
+          "id": "express-symbol-sendfile",
+          "kind": "symbol",
+          "query": "sendFile",
+          "relevant": {
+            "lib/response.js": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "hono",
+      "url": "https://github.com/honojs/hono.git",
+      "tag": "v4.6.14",
+      "commit": "4eb101dd03e66e20dfda86e6e5ebce8045d61d05",
+      "language": "typescript",
+      "tasks": [
+        {
+          "id": "hono-router-pattern",
+          "kind": "concept",
+          "query": "router matching parameter patterns regular expression trie",
+          "relevant": {
+            "src/router/reg-exp-router/router.ts": 2,
+            "src/router/smart-router/router.ts": 1,
+            "src/router/trie-router/router.ts": 1,
+            "src/router/pattern-router/router.ts": 1
+          }
+        },
+        {
+          "id": "hono-context-headers",
+          "kind": "concept",
+          "query": "context request response header set get status",
+          "relevant": {
+            "src/context.ts": 2,
+            "src/request.ts": 1
+          }
+        },
+        {
+          "id": "hono-compose-middleware",
+          "kind": "concept",
+          "query": "compose middleware chain dispatch next",
+          "relevant": {
+            "src/compose.ts": 2,
+            "src/hono-base.ts": 1
+          }
+        },
+        {
+          "id": "hono-cookie-helper",
+          "kind": "concept",
+          "query": "cookie helper set get signed options",
+          "relevant": {
+            "src/helper/cookie/index.ts": 2,
+            "src/utils/cookie.ts": 1
+          }
+        },
+        {
+          "id": "hono-jwt",
+          "kind": "concept",
+          "query": "jwt sign verify token payload",
+          "relevant": {
+            "src/utils/jwt/jwt.ts": 2,
+            "src/middleware/jwt/jwt.ts": 1,
+            "src/utils/jwt/jws.ts": 1
+          }
+        },
+        {
+          "id": "hono-jsx-render",
+          "kind": "concept",
+          "query": "jsx render html string streaming",
+          "relevant": {
+            "src/jsx/base.ts": 2,
+            "src/jsx/index.ts": 1,
+            "src/jsx/streaming.ts": 1
+          }
+        },
+        {
+          "id": "hono-cache-middleware",
+          "kind": "concept",
+          "query": "cache middleware cache control etag",
+          "relevant": {
+            "src/middleware/cache/index.ts": 2,
+            "src/middleware/etag/index.ts": 1
+          }
+        },
+        {
+          "id": "hono-basic-auth",
+          "kind": "concept",
+          "query": "basic auth middleware bearer authorization",
+          "relevant": {
+            "src/middleware/basic-auth/index.ts": 2,
+            "src/utils/basic-auth.ts": 1,
+            "src/middleware/bearer-auth/index.ts": 1
+          }
+        },
+        {
+          "id": "hono-symbol-hono",
+          "kind": "symbol",
+          "query": "Hono",
+          "relevant": {
+            "src/hono.ts": 2,
+            "src/hono-base.ts": 1
+          }
+        },
+        {
+          "id": "hono-symbol-compose",
+          "kind": "symbol",
+          "query": "compose",
+          "relevant": {
+            "src/compose.ts": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "gin",
+      "url": "https://github.com/gin-gonic/gin.git",
+      "tag": "v1.10.0",
+      "commit": "75ccf94d605a05fe24817fc2f166f6f2959d5cea",
+      "language": "go",
+      "tasks": [
+        {
+          "id": "gin-radix-tree",
+          "kind": "concept",
+          "query": "radix tree route insertion lookup wildcard",
+          "relevant": {
+            "tree.go": 2,
+            "gin.go": 1,
+            "routergroup.go": 1
+          }
+        },
+        {
+          "id": "gin-context-binding",
+          "kind": "concept",
+          "query": "context json query form binding",
+          "relevant": {
+            "context.go": 2,
+            "binding/json.go": 1,
+            "binding/query.go": 1,
+            "binding/form.go": 1
+          }
+        },
+        {
+          "id": "gin-middleware-chain",
+          "kind": "concept",
+          "query": "middleware chain next abort handler",
+          "relevant": {
+            "context.go": 2,
+            "gin.go": 1,
+            "routergroup.go": 1
+          }
+        },
+        {
+          "id": "gin-recovery",
+          "kind": "concept",
+          "query": "recovery middleware panic stack trace",
+          "relevant": {
+            "recovery.go": 2,
+            "gin.go": 1
+          }
+        },
+        {
+          "id": "gin-logger",
+          "kind": "concept",
+          "query": "logger middleware colored latency output",
+          "relevant": {
+            "logger.go": 2,
+            "gin.go": 1
+          }
+        },
+        {
+          "id": "gin-client-ip",
+          "kind": "concept",
+          "query": "trusted proxy client ip forwarded",
+          "relevant": {
+            "context.go": 2,
+            "gin.go": 1
+          }
+        },
+        {
+          "id": "gin-html-render",
+          "kind": "concept",
+          "query": "html template rendering multipart render",
+          "relevant": {
+            "render/html.go": 2,
+            "render/render.go": 1,
+            "context.go": 1
+          }
+        },
+        {
+          "id": "gin-validator",
+          "kind": "concept",
+          "query": "binding default validator validation errors",
+          "relevant": {
+            "binding/default_validator.go": 2,
+            "binding/binding.go": 1
+          }
+        },
+        {
+          "id": "gin-symbol-engine",
+          "kind": "symbol",
+          "query": "Engine",
+          "relevant": {
+            "gin.go": 2
+          }
+        },
+        {
+          "id": "gin-symbol-context",
+          "kind": "symbol",
+          "query": "Context",
+          "relevant": {
+            "context.go": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "ripgrep",
+      "url": "https://github.com/BurntSushi/ripgrep.git",
+      "tag": "14.1.1",
+      "commit": "4649aa9700619f94cf9c66876e9549d83420e16c",
+      "language": "rust",
+      "tasks": [
+        {
+          "id": "ripgrep-gitignore",
+          "kind": "concept",
+          "query": "gitignore matching precedence rules",
+          "relevant": {
+            "crates/ignore/src/gitignore.rs": 2,
+            "crates/ignore/src/dir.rs": 1,
+            "crates/ignore/src/walk.rs": 1
+          }
+        },
+        {
+          "id": "ripgrep-globset",
+          "kind": "concept",
+          "query": "glob pattern compilation matching wildcards",
+          "relevant": {
+            "crates/globset/src/glob.rs": 2,
+            "crates/globset/src/lib.rs": 1
+          }
+        },
+        {
+          "id": "ripgrep-literal",
+          "kind": "concept",
+          "query": "regex literal extraction prefilter",
+          "relevant": {
+            "crates/regex/src/literal.rs": 2,
+            "crates/regex/src/ast.rs": 1,
+            "crates/regex/src/matcher.rs": 1
+          }
+        },
+        {
+          "id": "ripgrep-line-buffer",
+          "kind": "concept",
+          "query": "line buffer search multiline binary detection",
+          "relevant": {
+            "crates/searcher/src/line_buffer.rs": 2,
+            "crates/searcher/src/searcher/core.rs": 1,
+            "crates/searcher/src/lines.rs": 1
+          }
+        },
+        {
+          "id": "ripgrep-json-printer",
+          "kind": "concept",
+          "query": "json lines printer output message",
+          "relevant": {
+            "crates/printer/src/json.rs": 2,
+            "crates/printer/src/jsont.rs": 1
+          }
+        },
+        {
+          "id": "ripgrep-decompress",
+          "kind": "concept",
+          "query": "decompress gzip bzip2 xz stream",
+          "relevant": {
+            "crates/cli/src/decompress.rs": 2,
+            "crates/cli/src/lib.rs": 1
+          }
+        },
+        {
+          "id": "ripgrep-walk",
+          "kind": "concept",
+          "query": "parallel directory walker threads ignore",
+          "relevant": {
+            "crates/ignore/src/walk.rs": 2,
+            "crates/ignore/src/dir.rs": 1
+          }
+        },
+        {
+          "id": "ripgrep-flags",
+          "kind": "concept",
+          "query": "flag parsing command line overrides config",
+          "relevant": {
+            "crates/core/flags/parse.rs": 2,
+            "crates/core/flags/hiargs.rs": 1,
+            "crates/core/flags/config.rs": 1,
+            "crates/core/flags/lowargs.rs": 1
+          }
+        },
+        {
+          "id": "ripgrep-symbol-gitignore",
+          "kind": "symbol",
+          "query": "Gitignore",
+          "relevant": {
+            "crates/ignore/src/gitignore.rs": 2
+          }
+        },
+        {
+          "id": "ripgrep-symbol-walkbuilder",
+          "kind": "symbol",
+          "query": "WalkBuilder",
+          "relevant": {
+            "crates/ignore/src/walk.rs": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "jq",
+      "url": "https://github.com/jqlang/jq.git",
+      "tag": "jq-1.7.1",
+      "commit": "71c2ab509a8628dbbad4bc7b3f98a64aa90d3297",
+      "language": "c",
+      "tasks": [
+        {
+          "id": "jq-json-parser",
+          "kind": "concept",
+          "query": "json parser streaming tokens",
+          "relevant": {
+            "src/jv_parse.c": 2,
+            "src/jv.c": 1
+          }
+        },
+        {
+          "id": "jq-language-parser",
+          "kind": "concept",
+          "query": "jq language parser lexer grammar",
+          "relevant": {
+            "src/parser.c": 2,
+            "src/lexer.c": 1
+          }
+        },
+        {
+          "id": "jq-compiler",
+          "kind": "concept",
+          "query": "bytecode compiler blocks expressions",
+          "relevant": {
+            "src/compile.c": 2,
+            "src/bytecode.c": 1
+          }
+        },
+        {
+          "id": "jq-vm-execute",
+          "kind": "concept",
+          "query": "virtual machine opcode execute program",
+          "relevant": {
+            "src/execute.c": 2,
+            "src/bytecode.c": 1
+          }
+        },
+        {
+          "id": "jq-builtins",
+          "kind": "concept",
+          "query": "builtin functions map path select",
+          "relevant": {
+            "src/builtin.c": 2,
+            "src/execute.c": 1
+          }
+        },
+        {
+          "id": "jq-unicode",
+          "kind": "concept",
+          "query": "utf8 unicode validation escape",
+          "relevant": {
+            "src/jv_unicode.c": 2,
+            "src/jv.c": 1,
+            "src/jv_print.c": 1
+          }
+        },
+        {
+          "id": "jq-printer",
+          "kind": "concept",
+          "query": "pretty print json indentation formatting",
+          "relevant": {
+            "src/jv_print.c": 2,
+            "src/jv.c": 1
+          }
+        },
+        {
+          "id": "jq-linker",
+          "kind": "concept",
+          "query": "library linker module loading search path",
+          "relevant": {
+            "src/linker.c": 2,
+            "src/main.c": 1
+          }
+        },
+        {
+          "id": "jq-symbol-parse",
+          "kind": "symbol",
+          "query": "jv_parse",
+          "relevant": {
+            "src/jv_parse.c": 2
+          }
+        },
+        {
+          "id": "jq-symbol-compile",
+          "kind": "symbol",
+          "query": "jq_compile",
+          "relevant": {
+            "src/execute.c": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "gson",
+      "url": "https://github.com/google/gson.git",
+      "tag": "gson-parent-2.11.0",
+      "commit": "828a97be0f8d58108b140b77df8dc76b657f4a87",
+      "language": "java",
+      "tasks": [
+        {
+          "id": "gson-reflective-adapter",
+          "kind": "concept",
+          "query": "reflective type adapter field serialization",
+          "relevant": {
+            "gson/src/main/java/com/google/gson/internal/bind/ReflectiveTypeAdapterFactory.java": 2,
+            "gson/src/main/java/com/google/gson/Gson.java": 1,
+            "gson/src/main/java/com/google/gson/internal/Excluder.java": 1
+          }
+        },
+        {
+          "id": "gson-json-reader",
+          "kind": "concept",
+          "query": "json reader streaming tokenizer parser",
+          "relevant": {
+            "gson/src/main/java/com/google/gson/stream/JsonReader.java": 2,
+            "gson/src/main/java/com/google/gson/stream/JsonWriter.java": 1,
+            "gson/src/main/java/com/google/gson/internal/bind/JsonTreeReader.java": 1
+          }
+        },
+        {
+          "id": "gson-builder",
+          "kind": "concept",
+          "query": "gson builder factories configuration",
+          "relevant": {
+            "gson/src/main/java/com/google/gson/GsonBuilder.java": 2,
+            "gson/src/main/java/com/google/gson/Gson.java": 1
+          }
+        },
+        {
+          "id": "gson-field-naming",
+          "kind": "concept",
+          "query": "field naming policy lower case with underscores",
+          "relevant": {
+            "gson/src/main/java/com/google/gson/FieldNamingPolicy.java": 2,
+            "gson/src/main/java/com/google/gson/GsonBuilder.java": 1
+          }
+        },
+        {
+          "id": "gson-json-adapter",
+          "kind": "concept",
+          "query": "json adapter annotation type adapter factory",
+          "relevant": {
+            "gson/src/main/java/com/google/gson/internal/bind/JsonAdapterAnnotationTypeAdapterFactory.java": 2,
+            "gson/src/main/java/com/google/gson/annotations/JsonAdapter.java": 1
+          }
+        },
+        {
+          "id": "gson-date-adapter",
+          "kind": "concept",
+          "query": "date parsing formatting adapter iso8601",
+          "relevant": {
+            "gson/src/main/java/com/google/gson/internal/bind/DefaultDateTypeAdapter.java": 2,
+            "gson/src/main/java/com/google/gson/internal/bind/TypeAdapters.java": 1,
+            "gson/src/main/java/com/google/gson/internal/bind/util/ISO8601Utils.java": 1
+          }
+        },
+        {
+          "id": "gson-excluder",
+          "kind": "concept",
+          "query": "excluder transient static since until modifiers",
+          "relevant": {
+            "gson/src/main/java/com/google/gson/internal/Excluder.java": 2,
+            "gson/src/main/java/com/google/gson/internal/bind/ReflectiveTypeAdapterFactory.java": 1
+          }
+        },
+        {
+          "id": "gson-typetoken",
+          "kind": "concept",
+          "query": "generic type token resolution parameterized",
+          "relevant": {
+            "gson/src/main/java/com/google/gson/reflect/TypeToken.java": 2,
+            "gson/src/main/java/com/google/gson/internal/$Gson$Types.java": 1
+          }
+        },
+        {
+          "id": "gson-symbol-gson",
+          "kind": "symbol",
+          "query": "Gson",
+          "relevant": {
+            "gson/src/main/java/com/google/gson/Gson.java": 2
+          }
+        },
+        {
+          "id": "gson-symbol-typeadapter",
+          "kind": "symbol",
+          "query": "TypeAdapter",
+          "relevant": {
+            "gson/src/main/java/com/google/gson/TypeAdapter.java": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "humanizer",
+      "url": "https://github.com/Humanizr/Humanizer.git",
+      "tag": "v2.14.1",
+      "commit": "3ebc38de585fc641a04b0e78ed69468453b0f8a1",
+      "language": "csharp",
+      "tasks": [
+        {
+          "id": "humanizer-number-words",
+          "kind": "concept",
+          "query": "number to words english converter",
+          "relevant": {
+            "src/Humanizer/NumberToWordsExtension.cs": 2,
+            "src/Humanizer/Localisation/NumberToWords/EnglishNumberToWordsConverter.cs": 1,
+            "src/Humanizer/Configuration/NumberToWordsConverterRegistry.cs": 1
+          }
+        },
+        {
+          "id": "humanizer-timespan",
+          "kind": "concept",
+          "query": "humanize timespan relative time ago",
+          "relevant": {
+            "src/Humanizer/TimeSpanHumanizeExtensions.cs": 2,
+            "src/Humanizer/DateTimeHumanizeStrategy/DateTimeHumanizeAlgorithms.cs": 1,
+            "src/Humanizer/DateHumanizeExtensions.cs": 1
+          }
+        },
+        {
+          "id": "humanizer-bytesize",
+          "kind": "concept",
+          "query": "byte size humanize kilobyte megabyte",
+          "relevant": {
+            "src/Humanizer/Bytes/ByteSize.cs": 2,
+            "src/Humanizer/Bytes/ByteSizeExtensions.cs": 1,
+            "src/Humanizer/Bytes/ByteRate.cs": 1
+          }
+        },
+        {
+          "id": "humanizer-ordinalize",
+          "kind": "concept",
+          "query": "ordinalize numbers first second third",
+          "relevant": {
+            "src/Humanizer/OrdinalizeExtensions.cs": 2,
+            "src/Humanizer/Configuration/OrdinalizerRegistry.cs": 1
+          }
+        },
+        {
+          "id": "humanizer-inflector",
+          "kind": "concept",
+          "query": "pluralize singularize vocabulary inflection",
+          "relevant": {
+            "src/Humanizer/InflectorExtensions.cs": 2,
+            "src/Humanizer/Inflections/Vocabulary.cs": 1,
+            "src/Humanizer/Inflections/Vocabularies.cs": 1
+          }
+        },
+        {
+          "id": "humanizer-articles",
+          "kind": "concept",
+          "query": "english article prefix a or an",
+          "relevant": {
+            "src/Humanizer/Articles.cs": 2,
+            "src/Humanizer/ArticlePrefixSort.cs": 1
+          }
+        },
+        {
+          "id": "humanizer-truncate",
+          "kind": "concept",
+          "query": "truncate string fixed length characters words",
+          "relevant": {
+            "src/Humanizer/TruncateExtensions.cs": 2,
+            "src/Humanizer/Truncation/FixedLengthTruncator.cs": 1,
+            "src/Humanizer/Truncation/FixedNumberOfCharactersTruncator.cs": 1,
+            "src/Humanizer/Truncation/Truncator.cs": 1
+          }
+        },
+        {
+          "id": "humanizer-enum",
+          "kind": "concept",
+          "query": "enum humanize dehumanize description",
+          "relevant": {
+            "src/Humanizer/EnumHumanizeExtensions.cs": 2,
+            "src/Humanizer/EnumDehumanizeExtensions.cs": 1
+          }
+        },
+        {
+          "id": "humanizer-symbol-bytesize",
+          "kind": "symbol",
+          "query": "ByteSize",
+          "relevant": {
+            "src/Humanizer/Bytes/ByteSize.cs": 2
+          }
+        },
+        {
+          "id": "humanizer-symbol-truncator",
+          "kind": "symbol",
+          "query": "Truncator",
+          "relevant": {
+            "src/Humanizer/Truncation/Truncator.cs": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "fmt",
+      "url": "https://github.com/fmtlib/fmt.git",
+      "tag": "11.0.2",
+      "commit": "0c9fce2ffefecfdce794e1859584e25877b7b592",
+      "language": "cpp",
+      "tasks": [
+        {
+          "id": "fmt-format-string",
+          "kind": "concept",
+          "query": "format string parsing argument formatting output",
+          "relevant": {
+            "include/fmt/format.h": 2,
+            "include/fmt/base.h": 1,
+            "src/format.cc": 1
+          }
+        },
+        {
+          "id": "fmt-compile-time",
+          "kind": "concept",
+          "query": "compile time format string checking",
+          "relevant": {
+            "include/fmt/compile.h": 2,
+            "include/fmt/format.h": 1
+          }
+        },
+        {
+          "id": "fmt-printf",
+          "kind": "concept",
+          "query": "printf style formatting width precision",
+          "relevant": {
+            "include/fmt/printf.h": 2,
+            "include/fmt/format.h": 1
+          }
+        },
+        {
+          "id": "fmt-chrono",
+          "kind": "concept",
+          "query": "chrono duration time formatting calendar",
+          "relevant": {
+            "include/fmt/chrono.h": 2,
+            "include/fmt/format.h": 1
+          }
+        },
+        {
+          "id": "fmt-ranges",
+          "kind": "concept",
+          "query": "ranges tuple container formatting",
+          "relevant": {
+            "include/fmt/ranges.h": 2,
+            "include/fmt/format.h": 1
+          }
+        },
+        {
+          "id": "fmt-color",
+          "kind": "concept",
+          "query": "terminal color styling text emphasis",
+          "relevant": {
+            "include/fmt/color.h": 2,
+            "include/fmt/format.h": 1
+          }
+        },
+        {
+          "id": "fmt-xchar",
+          "kind": "concept",
+          "query": "wide character formatting unicode",
+          "relevant": {
+            "include/fmt/xchar.h": 2,
+            "include/fmt/format.h": 1
+          }
+        },
+        {
+          "id": "fmt-os",
+          "kind": "concept",
+          "query": "operating system error file printing",
+          "relevant": {
+            "include/fmt/os.h": 2,
+            "src/os.cc": 1
+          }
+        },
+        {
+          "id": "fmt-symbol-format-string",
+          "kind": "symbol",
+          "query": "basic_format_string",
+          "relevant": {
+            "include/fmt/base.h": 2
+          }
+        },
+        {
+          "id": "fmt-symbol-formatter",
+          "kind": "symbol",
+          "query": "formatter",
+          "relevant": {
+            "include/fmt/base.h": 2
+          }
+        }
+      ]
+    }
+  ]
+}

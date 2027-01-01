@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from cloneparity import engine  # noqa: E402
+from cloneparity import engine, gitutil  # noqa: E402
 from cloneparity.engine import Analyzer, Options, UsageError, analyze  # noqa: E402
 from cloneparity.report import to_html, to_json, to_markdown, to_text  # noqa: E402
 
@@ -490,6 +490,43 @@ class EngineTests(unittest.TestCase):
                 self.assertNotIn("pushed", refs)
                 self.assertNotIn("cp-mark", refs)
 
+    def test_git_state_sees_every_kind_of_change_with_few_processes(self):
+        repo = self.make("local/\n", tracked={"t.txt": "t"})
+        git(repo.path, "branch", "other")
+        git(repo.path, "checkout", "-q", "--detach")
+        head = (repo.path / ".git/HEAD").read_text().strip()
+        changes = {  # what a command may do, and how to undo it
+            "attached": (["checkout", "-q", "other"], ["checkout", "-q", "--detach"]),
+            "unborn": (["symbolic-ref", "HEAD", "refs/heads/none"], ["update-ref", "--no-deref", "HEAD", head]),
+            "tag": (["tag", "mark"], ["tag", "-d", "mark"]),
+            "config": (["config", "cp.mark", "1"], ["config", "--remove-section", "cp"]),
+            "hidden": (["update-index", "--skip-worktree", "t.txt"], ["update-index", "--no-skip-worktree", "t.txt"]),
+            "commit": (["commit", "-q", "--allow-empty", "-m", "x"], ["checkout", "-q", head]),
+        }
+        clean = gitutil.git_state(repo.path)
+        for name, (change, undo) in changes.items():
+            with self.subTest(change=name):
+                git(repo.path, *change)
+                self.assertNotEqual(gitutil.git_state(repo.path), clean)
+                git(repo.path, *undo)
+                self.assertEqual(gitutil.git_state(repo.path), clean)
+        for name in ("shallow", "hooks/pre-commit", "info/attributes"):
+            with self.subTest(file=name):
+                extra = repo.path / ".git" / name
+                extra.parent.mkdir(exist_ok=True)
+                extra.write_text(head + "\n")
+                self.assertNotEqual(gitutil.git_state(repo.path), clean)
+                extra.unlink()
+                self.assertEqual(gitutil.git_state(repo.path), clean)
+        with mock.patch.object(gitutil.subprocess, "run", wraps=subprocess.run) as run:
+            gitutil.git_state(repo.path)
+        self.assertLessEqual(run.call_count, 4)
+        # Two branches without a commit differ only by the name in HEAD.
+        git(repo.path, "symbolic-ref", "HEAD", "refs/heads/none")
+        unborn = gitutil.git_state(repo.path)
+        git(repo.path, "symbolic-ref", "HEAD", "refs/heads/none2")
+        self.assertNotEqual(gitutil.git_state(repo.path), unborn)
+
     def test_reused_checkout_with_outside_link_is_discarded(self):
         repo = self.make("local/\n", local=DEMO_LOCAL)
         outside = Path(repo.tmp) / "victim"
@@ -713,7 +750,10 @@ class DiagnosisTests(unittest.TestCase):
         bogus = str(Path(repo.tmp) / "nowhere.git")
         cmd = py("import os, subprocess, sys; sys.exit(0 if 'GIT_DIR' not in os.environ and "
                  "subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True).returncode == 0 else 1)")
-        with mock.patch.dict(os.environ, {"GIT_DIR": bogus, "GIT_CONFIG_KEY_0": "x"}):
+        # Keep the test independent of Git configuration variables inherited
+        # from the caller (e.g. credential helpers in CI/dev shells).
+        with mock.patch.dict(os.environ, {"GIT_DIR": bogus, "GIT_CONFIG_COUNT": "0",
+                                          "GIT_CONFIG_KEY_0": "x"}):
             result = analyze(repo.path, Options(command=cmd))
         self.assertEqual(result.status, engine.PARITY, result.message)
         self.assertTrue(any("GIT_DIR" in w for w in result.warnings))

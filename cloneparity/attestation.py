@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from .gitutil import stat_change_ns
 
 TYPE = 'application/vnd.in-toto+json'
 STATEMENT = 'https://in-toto.io/Statement/v1'
@@ -43,16 +44,48 @@ def decode(raw):
                       parse_constant=lambda _: (_ for _ in ()).throw(ValueError('invalid JSON constant')))
 
 
+def _stamp(st, change):
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_nlink,
+            st.st_mtime_ns, change, getattr(st, 'st_file_attributes', 0) & 0x400)
+
+
+def _unsafe(st, limit, private):
+    return (not stat.S_ISREG(st.st_mode) or st.st_size > limit or st.st_nlink != 1
+            or getattr(st, 'st_file_attributes', 0) & 0x400
+            or (private and os.name != 'nt' and st.st_mode & 0o077))
+
+
 def read(path, limit=LIMIT, private=False):
     path = Path(path)
     st = path.lstat()
-    if (not stat.S_ISREG(st.st_mode) or st.st_size > limit or st.st_nlink != 1
-            or getattr(st, 'st_file_attributes', 0) & 0x400
-            or (private and os.name != 'nt' and st.st_mode & 0o077)):
+    if _unsafe(st, limit, private):
         raise ValueError('unsafe evidence or key file')
-    with path.open('rb') as stream:
-        raw = stream.read(limit + 1)
-    if len(raw) != st.st_size:
+    before_change = stat_change_ns(st, path=path)
+    before_stamp = _stamp(st, before_change)
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError('unsafe evidence or key file') from exc
+    try:
+        opened = os.fstat(fd)
+        if (_unsafe(opened, limit, private)
+                or _stamp(opened, stat_change_ns(opened, fd=fd)) != before_stamp):
+            raise ValueError('unsafe evidence or key file')
+        chunks = []
+        remaining = limit + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b''.join(chunks)
+        after = os.fstat(fd)
+        after_stamp = _stamp(after, stat_change_ns(after, fd=fd))
+    finally:
+        os.close(fd)
+    if len(raw) != st.st_size or len(raw) > limit or after_stamp != before_stamp:
         raise ValueError('input changed or exceeds size limit')
     return raw
 

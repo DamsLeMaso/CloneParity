@@ -7,18 +7,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import stat
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from . import __version__
 from .engine import BASE_ENV, UsageError
-from .gitutil import GitError, changed_paths, git, gitlinks, head_commit, remove_tree, repo_root, uses_lfs, without_git_locals
+from .gitutil import GitError, changed_paths, git, gitlinks, head_commit, remove_tree, repo_root, uses_lfs, without_git_locals, stat_change_ns
 from .process import run_command
 from .report import clean_text
 from .secretscan import MAX_SCAN_BYTES, is_secret_name, scan_bytes, secret_env_values
@@ -32,7 +34,7 @@ REUSE_MAX_ENTRIES = 100000
 REUSE_SCAN_SECONDS = 2.0
 REUSE_TOTAL_SECONDS = 4.0
 RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
-    prefix + str(i) for prefix in ("COM", "LPT") for i in range(1, 10)
+    prefix + str(i) for prefix in ("COM", "LPT") for i in (*range(1, 10), "¹", "²", "³")
 }
 
 
@@ -60,8 +62,9 @@ class Snapshot:
 def _relative(value):
     parts = value.split("/")
     if (not value or any(not part or part in {".", ".."} or part.lower() == ".git"
-                         or part.rstrip(" .").split(".", 1)[0].upper() in RESERVED
+                         or part.split(".", 1)[0].rstrip(" ").upper() in RESERVED
                          or part.endswith((" ", "."))
+                         or any(0xD800 <= ord(c) <= 0xDFFF for c in part)
                          or any(c in part for c in '\\:*?"<>|')
                          or any(ord(c) < 32 or ord(c) == 127 or c == "\ufffd" for c in part)
                          for part in parts)
@@ -70,46 +73,86 @@ def _relative(value):
     return parts
 
 
-def _path(root, relative):
+def _path(root, relative, parts=None):
+    parts = _relative(relative) if parts is None else parts
     current = root
-    for part in _relative(relative):
-        if current.exists() and not current.is_dir():
-            raise UsageError("file/directory transition is not supported by proof snapshots")
+    try:
+        root_stat = os.stat(current)
+    except FileNotFoundError:
+        root_stat = None
+    if root_stat is not None and not stat.S_ISDIR(root_stat.st_mode):
+        raise UsageError("file/directory transition is not supported by proof snapshots")
+    for index, part in enumerate(parts):
         current = current / part
-        if is_link(current):
+        try:
+            st = os.lstat(current)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
             raise UsageError("snapshot contains a symlink or junction: " + clean_text(relative))
+        if index + 1 < len(parts) and not stat.S_ISDIR(st.st_mode):
+            raise UsageError("file/directory transition is not supported by proof snapshots")
     return current
 
 
-def _file_info(path, relative, budget, check_secrets=True):
+def _file_stamp(st, change):
+    return (st.st_size, st.st_mtime_ns, change, st.st_ino, st.st_mode, st.st_dev)
+
+
+def _handle_stamp(st, change):
+    # Windows fstat may omit identity fields exposed by lstat.
+    if os.name == "nt":
+        return (stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns, change)
+    return _file_stamp(st, change)
+
+
+def _file_info(path, relative, budget, check_secrets=True, *, before=None, parts=None,
+               secret_bytes=None):
     try:
-        before = path.lstat()
+        parts = _relative(relative) if parts is None else parts
+        if before is None:
+            before = path.lstat()
         if not stat.S_ISREG(before.st_mode):
             raise UsageError("snapshot requires regular files: " + clean_text(relative))
         if before.st_size > budget:
             raise UsageError("snapshot exceeds the byte limit; review changes or raise --max-mib")
-        if check_secrets and any(is_secret_name(part) for part in _relative(relative)):
+        if check_secrets and any(is_secret_name(part) for part in parts):
             raise UsageError("snapshot withheld a possible secret: " + clean_text(relative))
+        if check_secrets and secret_bytes is None:
+            secret_bytes = tuple(value.encode("utf-8") for value in secret_env_values())
+        before_change = stat_change_ns(before, path=path)
+        before_stamp = _handle_stamp(before, before_change)
         h = hashlib.sha256()
-        total = 0
         with path.open("rb") as f:
+            fd = f.fileno()
+            opened = os.fstat(fd)
+            if _handle_stamp(opened, stat_change_ns(opened, fd=fd)) != before_stamp:
+                raise UsageError("a working file changed while being captured: " + clean_text(relative))
             first = f.read(min(MAX_SCAN_BYTES, budget + 1))
-            if check_secrets and (scan_bytes(first) or any(
-                    value.encode("utf-8") in first for value in secret_env_values())):
+            if check_secrets and (scan_bytes(first) or any(value in first for value in secret_bytes)):
                 raise UsageError("snapshot withheld possible secret contents: " + clean_text(relative))
             total = len(first)
+            if total > budget:
+                raise UsageError("snapshot exceeds the byte limit")
             h.update(first)
             while True:
-                block = f.read(CHUNK)
+                # Read at most one byte beyond the remaining budget.
+                block = f.read(min(CHUNK, max(1, budget - total + 1)))
                 if not block:
                     break
                 total += len(block)
                 if total > budget:
                     raise UsageError("snapshot exceeds the byte limit")
                 h.update(block)
+            after_handle = os.fstat(fd)
+            if _handle_stamp(after_handle, stat_change_ns(after_handle, fd=fd)) != before_stamp:
+                raise UsageError("a working file changed while being captured: " + clean_text(relative))
         after = path.lstat()
-        stamp = lambda st: (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_mode)
-        if (stamp(before) != stamp(after) or total != before.st_size or is_link(path)):
+        after_change = stat_change_ns(after, path=path)
+        if (_file_stamp(before, before_change) != _file_stamp(after, after_change)
+                or total != before.st_size
+                or stat.S_ISLNK(after.st_mode)
+                or getattr(after, "st_file_attributes", 0) & 0x400):
             raise UsageError("a working file changed while being captured: " + clean_text(relative))
         executable = os.name != "nt" and bool(before.st_mode & stat.S_IXUSR)
         return total, h.hexdigest(), executable
@@ -117,45 +160,118 @@ def _file_info(path, relative, budget, check_secrets=True):
         raise UsageError("cannot read snapshot file: " + clean_text(relative)) from exc
 
 
-def _capture(root, limit):
-    commit = head_commit(root)
-    if gitlinks(root) or uses_lfs(root):
-        raise UsageError("proof snapshots do not yet support repositories with submodules or Git LFS")
-    staged = git(["ls-files", "--stage", "-z"], root)
-    for row in staged.split("\0"):
-        if row:
-            meta = row.split("\t", 1)[0].split()
-            if len(meta) != 3 or meta[0] == "160000" or meta[2] != "0":
-                raise UsageError("proof requires a resolved index without submodules")
-    for row in git(["ls-files", "-v", "-z"], root).split("\0"):
-        if row and (row[0] == "S" or row[0].islower()):
+def _checked_index(root, include_untracked=False):
+    """Read stages and visibility flags together; preserve the stage-only digest."""
+    args = ["ls-files", "--stage", "-v", "-z"]
+    if include_untracked:
+        args.extend(["--others", "--exclude-standard"])
+    raw = git(args, root)
+    if raw and not raw.endswith("\0"):
+        raise UsageError("proof received an incomplete index listing")
+    rows = raw[:-1].split("\0") if raw else []
+    untracked = set()
+    staged = []
+    seen_paths = set()
+    for row in rows:
+        if not row:
+            raise UsageError("proof received an empty index record")
+        if include_untracked and row.startswith("? "):
+            path = row[2:]
+            if not path:
+                raise UsageError("proof received an empty untracked path")
+            untracked.add(path)
+            continue
+        if row[0] == "S" or row[0].islower():
             raise UsageError("proof does not support sparse or assume-unchanged index entries")
-    modified = {path for _, path in changed_paths(root)}
-    untracked = {path for path in git(["ls-files", "--others", "--exclude-standard", "-z"], root).split("\0") if path}
-    paths = sorted(modified | untracked)
+        if len(row) < 3 or row[:2] != "H ":
+            raise UsageError("proof requires a resolved index without submodules")
+        entry = row[2:]
+        header, separator, path = entry.partition("\t")
+        meta = header.split()
+        if (not separator or not path or len(meta) != 3
+                or meta[0] not in {"100644", "100755", "120000"}
+                or len(meta[1]) not in (40, 64)
+                or any(c not in "0123456789abcdef" for c in meta[1])
+                or meta[2] != "0"):
+            raise UsageError("proof requires a resolved index without submodules")
+        if path in seen_paths:
+            raise UsageError("proof index contains duplicate paths")
+        seen_paths.add(path)
+        staged.append(entry)
+    digest_input = "\0".join(staged) + ("\0" if staged else "")
+    return (digest_input, untracked) if include_untracked else digest_input
+
+
+def _check_case_collisions(paths):
+    """Reject aliases of directory prefixes as well as complete paths."""
+    seen = {}
+    for path in paths:
+        parts = path.split("/")
+        for i in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:i])
+            previous = seen.setdefault(prefix.casefold(), prefix)
+            if previous != prefix:
+                raise UsageError("case-colliding changed paths cannot be represented safely")
+
+
+def _reject_replace_refs(root):
+    # Replacement objects are not transferred by the private seed clone.
+    # A stable HEAD SHA alone therefore does not establish tree parity.
+    if git(["for-each-ref", "--count=1", "--format=%(refname)", "refs/replace/"], root).strip():
+        raise UsageError("proof does not support Git replacement refs")
+
+
+def _capture(root, limit):
+    # Read-only inspections are independent; run them together so starting
+    # Git once per question does not serialize snapshot capture.
+    with ThreadPoolExecutor(6) as pool:
+        replace_future = pool.submit(_reject_replace_refs, root)
+        commit_future = pool.submit(head_commit, root)
+        links_future = pool.submit(gitlinks, root)
+        lfs_future = pool.submit(uses_lfs, root)
+        index_future = pool.submit(_checked_index, root, include_untracked=True)
+        changed_future = pool.submit(changed_paths, root)
+        replace_future.result()
+        commit = commit_future.result()
+        if links_future.result() or lfs_future.result():
+            raise UsageError("proof snapshots do not yet support repositories with submodules or Git LFS")
+        staged, untracked = index_future.result()
+        modified = {path for _, path in changed_future.result()}
+    paths = modified | untracked
     if len(paths) > MAX_FILES:
         raise UsageError("proof snapshot exceeds the 10000 changed-path limit")
-    if os.name == "nt" and len({path.casefold() for path in paths}) != len(paths):
-        raise UsageError("case-colliding changed paths cannot be represented safely")
+    paths = sorted(paths)
+    if os.name == "nt":
+        _check_case_collisions(paths)
     entries = []
     remaining = limit
+    secret_bytes = None
     for relative in paths:
-        path = _path(root, relative)
+        parts = _relative(relative)
         try:
-            path.lstat()
+            path = _path(root, relative, parts)
+            before = path.lstat()
         except FileNotFoundError:
             if relative in untracked:
                 raise UsageError("untracked file disappeared during capture")
             entries.append(Entry(relative, "deleted"))
             continue
-        size, digest, executable = _file_info(path, relative, remaining)
+        except OSError as exc:
+            raise UsageError("cannot inspect snapshot file: " + clean_text(relative)) from exc
+        if secret_bytes is None:
+            secret_bytes = tuple(value.encode("utf-8") for value in secret_env_values())
+        size, digest, executable = _file_info(
+            path, relative, remaining, before=before, parts=parts, secret_bytes=secret_bytes)
         entries.append(Entry(relative, "untracked" if relative in untracked else "changed",
                              size, digest, executable))
         remaining -= size
-    if head_commit(root) != commit or git(["ls-files", "--stage", "-z"], root) != staged:
-        raise UsageError("HEAD or index changed during snapshot capture")
+    # Check HEAD again after reading the index: it can move during that scan.
+    with ThreadPoolExecutor(1) as pool:
+        replace_future = pool.submit(_reject_replace_refs, root)
+        if head_commit(root) != commit or _checked_index(root) != staged or head_commit(root) != commit:
+            raise UsageError("HEAD or index changed during snapshot capture")
+        replace_future.result()
     return Snapshot(commit, tuple(entries), hashlib.sha256(staged.encode("utf-8")).hexdigest())
-
 
 def _private_seed(root, work, commit):
     seed = work / "seed.git"
@@ -166,7 +282,7 @@ def _private_seed(root, work, commit):
     if git(["rev-parse", "--verify", "--quiet", "HEAD"], seed, check=False).strip() != commit:
         git(["fetch", "--quiet", str(root), "HEAD"], seed)
     git(["update-ref", "refs/heads/cloneparity-proof", commit], seed)
-    git(["remote", "remove", "origin"], seed, check=False)
+    git(["remote", "remove", "origin"], seed)
     return seed
 
 
@@ -237,7 +353,7 @@ def _make_checkout(seed, dest, commit, copy_objects):
         try:
             _copy_checkout_objects(seed, dest, commit)
             return "object_copy"
-        except (OSError, ValueError, GitError):
+        except (OSError, ValueError, GitError, RecursionError):
             if not remove_tree(dest):
                 raise UsageError("could not remove incomplete object-copy checkout")
             _checkout(seed, dest, commit)
@@ -256,23 +372,27 @@ def _reuse_fingerprint(root, diagnostics=None, max_seconds=REUSE_SCAN_SECONDS):
     digest = hashlib.sha256()
     remaining = REUSE_MAX_BYTES
     count = 0
+    if not math.isfinite(max_seconds) or max_seconds < 0:
+        if diagnostics is not None:
+            diagnostics.append("invalid reuse time budget")
+        return None
     deadline = time.monotonic() + max_seconds
 
     def check_time():
         if time.monotonic() >= deadline:
             raise ValueError("reuse time budget exceeded")
 
-    def stamp(st):
-        return (st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
+    def stamp(st, change):
+        return (st.st_mode, st.st_size, st.st_mtime_ns, change,
                 st.st_ino, st.st_dev, st.st_nlink, getattr(st, "st_file_attributes", 0))
 
-    def open_stamp(st):
+    def open_stamp(st, change):
         # Windows fstat may omit fields available via lstat (notably file
         # attributes). Keep the full path stamp before/after, but compare
         # only portable handle fields on Windows.
         if os.name == "nt":
-            return (stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns)
-        return stamp(st)
+            return (stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns, change)
+        return stamp(st, change)
 
     def visit(path, relative):
         nonlocal remaining, count
@@ -283,7 +403,9 @@ def _reuse_fingerprint(root, diagnostics=None, max_seconds=REUSE_SCAN_SECONDS):
         before = path.lstat()
         if stat.S_ISLNK(before.st_mode) or getattr(before, "st_file_attributes", 0) & 0x400:
             raise ValueError("linked checkout entry")
-        digest.update(json.dumps([relative, stamp(before)], ensure_ascii=True,
+        before_change = stat_change_ns(before, path=path)
+        before_stamp = stamp(before, before_change)
+        digest.update(json.dumps([relative, before_stamp], ensure_ascii=True,
                                  separators=(",", ":")).encode() + b"\0")
         if stat.S_ISDIR(before.st_mode):
             with os.scandir(path) as entries:
@@ -300,8 +422,11 @@ def _reuse_fingerprint(root, diagnostics=None, max_seconds=REUSE_SCAN_SECONDS):
                 raise ValueError("reuse byte limit")
             h = hashlib.sha256()
             size = 0
+            expected_handle = open_stamp(before, before_change)
             with path.open("rb") as stream:
-                if open_stamp(os.fstat(stream.fileno())) != open_stamp(before):
+                fd = stream.fileno()
+                opened = os.fstat(fd)
+                if open_stamp(opened, stat_change_ns(opened, fd=fd)) != expected_handle:
                     raise ValueError("checkout file changed")
                 while True:
                     check_time()
@@ -312,7 +437,8 @@ def _reuse_fingerprint(root, diagnostics=None, max_seconds=REUSE_SCAN_SECONDS):
                     if size > before.st_size:
                         raise ValueError("checkout file changed")
                     h.update(block)
-                if open_stamp(os.fstat(stream.fileno())) != open_stamp(before):
+                after_handle = os.fstat(fd)
+                if open_stamp(after_handle, stat_change_ns(after_handle, fd=fd)) != expected_handle:
                     raise ValueError("checkout file changed")
             if size != before.st_size:
                 raise ValueError("checkout file changed")
@@ -320,7 +446,8 @@ def _reuse_fingerprint(root, diagnostics=None, max_seconds=REUSE_SCAN_SECONDS):
             digest.update(h.digest())
         else:
             raise ValueError("unsupported checkout entry")
-        if stamp(path.lstat()) != stamp(before):
+        after = path.lstat()
+        if stamp(after, stat_change_ns(after, path=path)) != before_stamp:
             raise ValueError("checkout changed during fingerprint")
 
     try:
@@ -414,12 +541,17 @@ def _prove(args, command, setup, cancel=None):
     timings = dict.fromkeys(("capture", "seed", "checkout", "overlay", "execution",
                             "revalidation", "reuse_check", "cleanup"), 0.0)
     root = repo_root(args.repo)
-    if not 1 <= args.max_mib <= 8192:
+    if type(args.max_mib) is not int or not 1 <= args.max_mib <= 8192:
         raise UsageError("--max-mib must be between 1 and 8192")
-    if not 1 <= args.repeat <= 3:
+    if type(args.repeat) is not int or not 1 <= args.repeat <= 3:
         raise UsageError("--repeat must be between 1 and 3")
+    if args.expect_snapshot is not None:
+        expected = args.expect_snapshot.lower()
+        if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
+            raise UsageError("--expect-snapshot requires a 64-digit SHA-256")
     limit = args.max_mib * 1024 * 1024
     snapshot = _timed(timings, "capture", _capture, root, limit)
+    _check_cancel(cancel)
     env = without_git_locals(dict(os.environ))
     if args.isolate_env:
         allowed = {name.upper() for name in BASE_ENV}
@@ -464,9 +596,6 @@ def _prove(args, command, setup, cancel=None):
         data["timing_seconds"]["total"] = round(time.monotonic() - started, 6)
 
     if args.expect_snapshot is not None:
-        expected = args.expect_snapshot.lower()
-        if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
-            raise UsageError("--expect-snapshot requires a 64-digit SHA-256")
         data["expected_snapshot_matches"] = expected == snapshot.fingerprint
         if not data["expected_snapshot_matches"]:
             data["snapshot_status"] = "stale_evidence"
@@ -537,7 +666,7 @@ def _prove(args, command, setup, cancel=None):
                 # Revalidate working bytes and staging after every command.
                 try:
                     stable = _timed(timings, "revalidation", _capture, root, limit) == snapshot
-                except (UsageError, OSError):
+                except (UsageError, OSError, GitError):
                     stable = False
                 if not stable:
                     data["snapshot_status"] = "source_changed"
