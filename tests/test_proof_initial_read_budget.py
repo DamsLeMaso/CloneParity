@@ -12,6 +12,8 @@ class InitialReadBudgetTests(unittest.TestCase):
             path = Path(tmp) / "sample.txt"
             path.write_bytes(b"a")
             with patch.object(Path, "open", mock_open(read_data=b"ab")), \
-                    patch("cloneparity.proof.os.fstat", return_value=path.lstat()):
+                    patch("cloneparity.proof.os.fstat", return_value=path.lstat()), \
+                    patch("cloneparity.proof.stat_change_ns",
+                          side_effect=lambda st, **kw: st.st_ctime_ns):
                 with self.assertRaisesRegex(UsageError, "byte limit"):
                     _file_info(path, "sample.txt", 1, check_secrets=False)

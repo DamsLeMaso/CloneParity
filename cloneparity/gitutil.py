@@ -293,6 +293,34 @@ def _nt_path_change_time_ns(path):
         return None
 
 
+def _path_is_reparse(path) -> bool:
+    """True only if ``path`` itself is a reparse point, without following it.
+
+    ``lstat`` already reports the attributes, but a path swapped after that
+    check could still be opened through its target on Windows (no
+    ``O_NOFOLLOW``). Reading the attributes from a handle opened with
+    ``FILE_FLAG_OPEN_REPARSE_POINT`` closes that gap. Unknown/failed reads
+    return False so callers keep their existing checks."""
+    if os.name != "nt":
+        return False
+    try:
+        ctypes, wintypes, k32 = _nt_api()
+        # FILE_READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING,
+        # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        handle = k32.CreateFileW(os.fsdecode(path), 0x80, 7, None, 3, 0x02000000 | 0x00200000, None)
+        if handle in (None, wintypes.HANDLE(-1).value):
+            return False
+        try:
+            info = (ctypes.c_uint32 * 2)()  # FILE_ATTRIBUTE_TAG_INFO
+            if not k32.GetFileInformationByHandleEx(handle, 9, info, ctypes.sizeof(info)):
+                return False
+            return bool(info[0] & 0x400)
+        finally:
+            k32.CloseHandle(handle)
+    except (OSError, AttributeError, ImportError, TypeError, ValueError):
+        return False
+
+
 def stat_change_ns(st, path=None, fd=None) -> int:
     """Comparable change time for path lstat and open-handle fstat results.
 

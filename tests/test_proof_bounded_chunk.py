@@ -19,6 +19,8 @@ class SnapshotReadBoundTests(unittest.TestCase):
             with patch.object(Path, "open", return_value=stream), \
                     patch("cloneparity.proof.MAX_SCAN_BYTES", 4), \
                     patch("cloneparity.proof.os.fstat", return_value=path.lstat()), \
+                    patch("cloneparity.proof.stat_change_ns",
+                          side_effect=lambda st, **kw: st.st_ctime_ns), \
                     patch.object(stream, "read", wraps=stream.read) as read:
                 with self.assertRaisesRegex(UsageError, "byte limit"):
                     _file_info(path, "fixture.txt", 5, check_secrets=False)

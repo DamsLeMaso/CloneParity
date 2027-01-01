@@ -77,6 +77,43 @@ class GitStateMetadataTests(unittest.TestCase):
         with patch("cloneparity.gitutil.os", SimpleNamespace(name="posix")):
             self.assertEqual(stat_change_ns(handle_st), 200)
 
+    def test_windows_path_reparse_check_reads_attributes_without_following(self):
+        import ctypes
+        from ctypes import wintypes
+        from cloneparity import gitutil
+
+        class FakeKernel32:
+            def __init__(self, attributes):
+                self.attributes = attributes
+                self.flags = None
+                self.info_class = None
+                self.closed = None
+
+            def CreateFileW(self, path, access, share, sa, disposition, flags, template):
+                self.flags = flags
+                return 1234
+
+            def GetFileInformationByHandleEx(self, handle, cls, buf, size):
+                self.info_class = (cls, size)
+                buf[0] = self.attributes
+                return 1
+
+            def CloseHandle(self, handle):
+                self.closed = handle
+
+        for attributes, expected in ((0x400, True), (0x80, False)):
+            fake = FakeKernel32(attributes)
+            with patch("cloneparity.gitutil.os",
+                       SimpleNamespace(name="nt", fsdecode=os.fsdecode)), \
+                    patch("cloneparity.gitutil._nt_api",
+                          return_value=(ctypes, wintypes, fake)):
+                self.assertIs(gitutil._path_is_reparse("p"), expected)
+            self.assertEqual(fake.flags, 0x02000000 | 0x00200000)
+            self.assertEqual(fake.info_class, (9, 8))
+            self.assertEqual(fake.closed, 1234)
+        with patch("cloneparity.gitutil.os", SimpleNamespace(name="posix")):
+            self.assertFalse(gitutil._path_is_reparse("p"))
+
     def test_windows_change_time_uses_unix_epoch_nanoseconds(self):
         import ctypes
         from cloneparity import gitutil

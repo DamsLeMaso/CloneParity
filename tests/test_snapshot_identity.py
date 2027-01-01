@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -70,14 +71,20 @@ class SnapshotIdentityTests(unittest.TestCase):
             victim = root / "state.txt"
             victim.write_text("local state", encoding="utf-8")
             real_lstat = os.lstat
+            scanned = [False]
 
             def lying_lstat(path):
                 st = real_lstat(path)
-                if Path(path) == victim:
+                if Path(path) == victim and scanned[0]:
                     return stat_view(st, st_file_attributes=0x400)
                 return st
 
-            with patch("cloneparity.workspace.os.lstat", side_effect=lying_lstat):
+            def pool(*args, **kwargs):
+                scanned[0] = True
+                return ThreadPoolExecutor(*args, **kwargs)
+
+            with patch("cloneparity.workspace.os.lstat", side_effect=lying_lstat), \
+                    patch("cloneparity.workspace.ThreadPoolExecutor", side_effect=pool):
                 with self.assertRaises(OSError):
                     snapshot(root)
 

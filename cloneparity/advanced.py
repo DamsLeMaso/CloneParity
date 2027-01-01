@@ -19,7 +19,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .engine import UsageError
-from .gitutil import GitError, _env, git, head_commit, remove_tree, repo_root, stat_change_ns
+from .gitutil import (GitError, _env, _path_is_reparse, git, head_commit, remove_tree,
+                      repo_root, stat_change_ns)
 from .projectconfig import load_config
 from .proof import _capture, _file_info, _make_checkout, _path, _private_seed, prove
 from .workspace import is_link
@@ -72,7 +73,8 @@ def _read_bounded(path, limit, label):
     before = path.lstat()
     if (not stat.S_ISREG(before.st_mode) or before.st_size > limit
             or before.st_nlink != 1
-            or getattr(before, "st_file_attributes", 0) & 0x400):
+            or getattr(before, "st_file_attributes", 0) & 0x400
+            or _path_is_reparse(path)):
         raise UsageError(label)
     before_change = stat_change_ns(before, path=path)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
@@ -102,7 +104,8 @@ def _read_bounded(path, limit, label):
         os.close(fd)
     stamp = lambda st, change: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, change, st.st_mode)
     if (len(raw) > limit or len(raw) != before.st_size
-            or stamp(before, before_change) != stamp(after, after_change)):
+            or stamp(before, before_change) != stamp(after, after_change)
+            or _path_is_reparse(path)):
         raise UsageError(label)
     return raw
 

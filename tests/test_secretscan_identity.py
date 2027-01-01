@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +37,9 @@ class SecretGuardIdentityTests(unittest.TestCase):
         guard = SecretGuard()
         self.assertIsNone(guard.reason("notes.txt", target))
         before = target.stat()
+        if os.name == "nt":
+            # NTFS ChangeTime advances on the coarse Windows clock (~15 ms).
+            time.sleep(0.05)
         target.write_text(FAKE_AWS, encoding="utf-8")
         os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
         self.assertEqual(guard.reason("notes.txt", target), "secret-like content (aws-access-key)")
